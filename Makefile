@@ -1,4 +1,4 @@
-.PHONY: build build-ui build-backend run clean docker-build docker-push test
+.PHONY: all build build-ui build-backend run clean docker-build docker-push test cover lint tools fmt fmt-check vet vuln dev dev-ui deps typecheck lint-ui
 
 # Variables
 APP_NAME := middleware-manager
@@ -17,10 +17,11 @@ build-ui:
 	@echo "Building UI..."
 	cd ui && npm install && npm run build
 
-# Build backend
+# Build backend. The binary is static: the SQLite driver is pure Go, so no C
+# toolchain is involved and the result runs on an image without a libc.
 build-backend:
 	@echo "Building backend..."
-	go build -o $(APP_NAME) .
+	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o $(APP_NAME) .
 
 # Run the application
 run: build
@@ -30,8 +31,8 @@ run: build
 # Clean build artifacts
 clean:
 	@echo "Cleaning..."
-	rm -f $(APP_NAME)
-	rm -rf ui/dist
+	$(RM) $(APP_NAME) coverage.out
+	$(RM) -r ui/dist
 
 # Build Docker image
 docker-build: build
@@ -43,10 +44,46 @@ docker-push: docker-build
 	@echo "Pushing Docker image..."
 	docker push $(DOCKER_REPO)/$(APP_NAME):$(DOCKER_TAG)
 
-# Run tests
+# Run tests. The race detector is not optional here: the watchers, the config
+# generator and the proxy cache all run concurrently.
 test:
 	@echo "Running tests..."
-	go test -v ./...
+	go test -race -covermode=atomic -coverprofile=coverage.out ./...
+
+# Show coverage per package.
+cover: test
+	@go tool cover -func=coverage.out
+
+# Everything the CI lint job runs, in the same order, so a failure shows up
+# here first. The tools are built from source with this module's toolchain: a
+# published binary compiled with an older Go refuses to analyse it.
+lint: fmt-check vet
+	@echo "Linting..."
+	golangci-lint run --timeout=10m
+	staticcheck -checks U1000 ./...
+	@out="$$(deadcode -test ./...)"; \
+	if [ -n "$$out" ]; then echo "Unreachable code:"; echo "$$out"; exit 1; fi
+
+# Install the analysis tools at the versions CI uses.
+tools:
+	go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
+	go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
+	go install golang.org/x/tools/cmd/deadcode@v0.54.0
+	go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+
+fmt:
+	gofmt -w $(GO_FILES)
+
+fmt-check:
+	@out="$$(gofmt -l $(GO_FILES))"; \
+	if [ -n "$$out" ]; then echo "Not gofmt output:"; echo "$$out"; exit 1; fi
+
+vet:
+	go vet ./...
+
+# Report known vulnerabilities that the code actually reaches.
+vuln:
+	govulncheck ./...
 
 # Run the application in development mode
 dev:

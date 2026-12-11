@@ -6,6 +6,14 @@ on:
   pull_request:
     branches: [main, dev, dev-refactor]
 
+# The Go version is declared once. go.mod says `go 1.27.0`, and a tool built
+# with an older Go refuses to analyse a module that targets a newer one, which
+# is why every job below builds its tools with this toolchain rather than
+# downloading a prebuilt binary of unknown provenance.
+env:
+  GO_VERSION: '1.27.5'
+  GOTOOLCHAIN: local
+
 jobs:
   test:
     name: Run Tests
@@ -18,14 +26,17 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.27.5'
+          go-version: ${{ env.GO_VERSION }}
           cache: true
 
       - name: Download dependencies
         run: go mod download
 
       - name: Run tests
-        run: go test -v -race -coverprofile=coverage.out ./...
+        run: go test -race -covermode=atomic -coverprofile=coverage.out ./...
+
+      - name: Report coverage per package
+        run: go tool cover -func=coverage.out | tail -n 40
 
       - name: Upload coverage report
         uses: actions/upload-artifact@v4
@@ -45,19 +56,124 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.27.5'
+          go-version: ${{ env.GO_VERSION }}
           cache: true
 
+      - name: Check formatting
+        run: |
+          unformatted="$(gofmt -l . | grep -v '^ui/' || true)"
+          if [ -n "$unformatted" ]; then
+            echo "These files are not gofmt output:"
+            echo "$unformatted"
+            exit 1
+          fi
+
+      - name: Run go vet
+        run: go vet ./...
+
+      # Built from source with the toolchain above: the published binaries are
+      # compiled with whichever Go the release used, and one older than this
+      # module's language version refuses to run at all.
+      - name: Install analysis tools
+        run: |
+          go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.16.0
+          go install honnef.co/go/tools/cmd/staticcheck@v0.8.2
+          go install golang.org/x/tools/cmd/deadcode@v0.54.0
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+
       - name: Run golangci-lint
-        uses: golangci/golangci-lint-action@v4
-        with:
-          version: latest
-          args: --timeout=5m
+        run: golangci-lint run --timeout=10m
+
+      - name: Check for unused identifiers
+        run: staticcheck -checks U1000 ./...
+
+      - name: Check for unreachable code
+        run: |
+          output="$(deadcode -test ./...)"
+          if [ -n "$output" ]; then
+            echo "Unreachable code must be deleted, not left in place:"
+            echo "$output"
+            exit 1
+          fi
+
+      - name: Check for known vulnerabilities
+        run: govulncheck ./...
+
+  hygiene:
+    name: Repository hygiene
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Changelog
+        run: ./scripts/check-changelog.sh
+
+      - name: No assistant artefacts
+        run: |
+          for path in .claude CLAUDE.md AGENTS.md .cursorrules .github/copilot-instructions.md; do
+            if [ -e "$path" ]; then
+              echo "$path must not be committed"
+              exit 1
+            fi
+          done
+
+      - name: Markdown files in the public tree
+        run: |
+          found="$(git ls-files '*.md' | sort)"
+          expected="$(printf 'CHANGELOG.md\nREADME.md\nSECURITY.md\n')"
+          if [ "$found" != "$expected" ]; then
+            echo "The public tree holds exactly three markdown files plus LICENSE."
+            echo "Found:"
+            echo "$found"
+            exit 1
+          fi
+
+      # These two paths hold the patterns themselves, so they are excluded
+      # from every scan below or each one would match its own source.
+      - name: No CGO and one SQLite driver
+        run: |
+          if git grep -n -E 'CGO_ENABLED=1' -- . ':!.github/workflows/test.yml'; then
+            echo "The build is CGO-free."
+            exit 1
+          fi
+          drivers="$(git grep -l -E 'go-sqlite3/driver|modernc\.org/sqlite' -- '*.go' | wc -l)"
+          if [ "$drivers" -ne 1 ]; then
+            echo "Exactly one file may register a SQLite driver, found $drivers"
+            exit 1
+          fi
+
+      - name: No shared default HTTP client
+        run: |
+          if git grep -n 'http.DefaultClient' -- '*.go'; then
+            echo "Use the pooled client with an explicit timeout."
+            exit 1
+          fi
+
+      - name: No assistant attribution in the tree
+        run: |
+          # The bare word "cursor" is deliberately absent from this pattern:
+          # it appears in every Tailwind class name such as cursor-pointer, so
+          # scanning for it reports the stylesheet rather than attribution.
+          # The editor's own artefacts are covered by the check above.
+          if git grep -in -E 'co-authored-by|generated with|claude|copilot|chatgpt|openai|anthropic' \
+              -- . ':!.github/workflows/test.yml' ':!scripts/check-changelog.sh'; then
+            echo "Attribution and assistant references do not belong in the tree."
+            exit 1
+          fi
+
+      - name: No parked or commented-out code
+        run: |
+          if git grep -n -E '_unused|if false \{' -- '*.go'; then
+            echo "Dead code is deleted, not parked."
+            exit 1
+          fi
 
   build:
     name: Build
     runs-on: ubuntu-latest
-    needs: [test, lint]
+    needs: [test, lint, hygiene]
 
     steps:
       - name: Checkout code
@@ -66,8 +182,18 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: '1.27.5'
+          go-version: ${{ env.GO_VERSION }}
           cache: true
 
-      - name: Build
-        run: go build -v ./...
+      - name: Build a static binary
+        env:
+          CGO_ENABLED: '0'
+        run: go build -trimpath -ldflags="-s -w" -o middleware-manager .
+
+      - name: Confirm the binary is static
+        run: |
+          file middleware-manager
+          if ldd middleware-manager 2>&1 | grep -qv 'not a dynamic executable'; then
+            echo "The binary must not be dynamically linked."
+            exit 1
+          fi
