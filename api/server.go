@@ -7,11 +7,11 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/gin-contrib/cors"
-	"github.com/gin-contrib/static"
 	"github.com/gin-gonic/gin"
 	"github.com/hhftechnology/middleware-manager/api/handlers"
 	"github.com/hhftechnology/middleware-manager/database"
@@ -294,31 +294,43 @@ func (s *Server) setupRoutes(uiPath string) {
 		v1.GET("/traefik-config/status", s.proxyHandler.GetProxyStatus)
 	}
 
-	// Serve the React app (Vite build output)
+	// Serve the React app (Vite build output).
 	uiPathToUse := uiPath
 	if uiPathToUse == "" {
-		// Default UI path
-		uiPathToUse = "/app/ui/dist"
+		uiPathToUse = defaultUIPath
 	}
 
-	// Check if UI path exists and is a directory
-	if stat, err := os.Stat(uiPathToUse); err == nil && stat.IsDir() {
-		s.router.Use(static.Serve("/", static.LocalFile(uiPathToUse, false)))
-
-		// Handle all other routes by serving the index.html file
-		s.router.NoRoute(func(c *gin.Context) {
-			// API routes should 404 when not found
-			if len(c.Request.URL.Path) >= 4 && c.Request.URL.Path[:4] == "/api" {
-				c.JSON(http.StatusNotFound, gin.H{"error": "API endpoint not found"})
-				return
-			}
-
-			// Non-API routes serve the SPA
-			c.File(uiPathToUse + "/index.html")
-		})
-	} else {
-		log.Printf("Warning: UI path %s doesn't exist or is not a directory. Web UI will not be available.", uiPathToUse)
+	ui, err := newStaticFileServer(uiPathToUse)
+	if err != nil {
+		log.Printf("Warning: web UI will not be served from %s: %v", uiPathToUse, err)
 	}
+
+	// One handler owns every path no API route claimed. An unknown path under
+	// /api is a 404 the client can parse; anything else belongs to the
+	// client-side router, so it gets index.html and a deep link survives a
+	// reload. Registering this unconditionally means an absent UI directory
+	// changes what /some/page returns, not whether /api/nope is still JSON.
+	s.router.NoRoute(func(c *gin.Context) {
+		if isAPIPath(c.Request.URL.Path) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "API endpoint not found"})
+			return
+		}
+		if ui == nil {
+			c.String(http.StatusNotFound, "web UI is not available")
+			return
+		}
+		ui.ServeHTTP(c.Writer, c.Request)
+	})
+}
+
+// defaultUIPath is where the Docker image places the built UI.
+const defaultUIPath = "/app/ui/dist"
+
+// isAPIPath reports whether p addresses the API rather than the UI. It matches
+// "/api" itself and every path beneath it, and deliberately does not match a
+// path such as "/apifoo", which belongs to the client-side router.
+func isAPIPath(p string) bool {
+	return p == "/api" || strings.HasPrefix(p, "/api/")
 }
 
 // Start starts the API server with graceful shutdown

@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Continuous integration runs tests, lint and build on Go 1.27.5 instead of Go 1.22.
 - SQLite is served by a single pure-Go driver, so the binary is static and the image needs no C toolchain or glibc.
 - Every direct dependency is on its latest release, which clears the outstanding security advisories (#116).
+- The built web UI is served by an in-repo handler rather than a third-party one, so an unknown path under `/api` always answers with JSON while every other unknown path serves the application and a deep link survives a reload.
 
 ### Removed
 
@@ -24,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The `services` test package compiles again, so `go test ./...` reports its coverage and `golangci-lint` reports its findings instead of a single typecheck error.
 - The resource watcher's start/stop test synchronises on the watcher's own upstream request rather than on a fixed delay, so it no longer passes or fails by timing.
+
+### Security
+
+- Static file serving resolves every request path against the UI directory and refuses anything outside it, symlink targets included.
 
 ### Migration
 
