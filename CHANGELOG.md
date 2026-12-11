@@ -11,12 +11,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Builds target Go 1.27 with `GOTOOLCHAIN=local`, replacing Go 1.24 and the pinned toolchain directive.
 - Continuous integration runs tests, lint and build on Go 1.27.5 instead of Go 1.22.
+- SQLite is served by a single pure-Go driver, so the binary is static and the image needs no C toolchain or glibc.
+- Every direct dependency is on its latest release, which clears the outstanding security advisories (#116).
 
 ### Removed
 
 - The `docs/` directory and the Next.js documentation site it built are gone; the README carries the quick start and the environment-variable reference, and maintainer documentation lives in a private repository.
 
 ### Fixed
+
+- The database is opened with write-ahead logging and a busy timeout actually in effect on every pooled connection; a build without CGO previously fell back to a rollback journal and no timeout, turning lock contention into errors instead of waits.
 
 - The `services` test package compiles again, so `go test ./...` reports its coverage and `golangci-lint` reports its findings instead of a single typecheck error.
 - The resource watcher's start/stop test synchronises on the watcher's own upstream request rather than on a fixed delay, so it no longer passes or fails by timing.
