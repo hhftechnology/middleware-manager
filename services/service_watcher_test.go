@@ -1,7 +1,6 @@
 package services
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -28,19 +27,6 @@ func setActiveDataSourceForServices(t *testing.T, cm *ConfigManager, name string
 	if err := cm.SetActiveDataSource(name); err != nil {
 		t.Fatalf("failed to set active data source: %v", err)
 	}
-}
-
-// mockServiceFetcher implements ServiceFetcher for testing
-type mockServiceFetcher struct {
-	services *models.ServiceCollection
-	err      error
-}
-
-func (m *mockServiceFetcher) FetchServices(ctx context.Context) (*models.ServiceCollection, error) {
-	if m.err != nil {
-		return nil, m.err
-	}
-	return m.services, nil
 }
 
 // TestNewServiceWatcher tests service watcher creation

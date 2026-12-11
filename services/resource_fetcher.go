@@ -227,9 +227,3 @@ func extractHostSNIRegexp(rule string) string {
 func joinEntrypoints(entrypoints []string) string {
 	return strings.Join(entrypoints, ",")
 }
-
-// Helper function to extract TLS domains into a comma-separated string
-func joinTLSDomains(domains []models.TraefikTLSDomain) string {
-	// Call the function from the models package
-	return models.JoinTLSDomains(domains)
-}

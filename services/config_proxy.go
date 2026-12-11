@@ -1176,19 +1176,6 @@ func (cp *ConfigProxy) sanitizeMTLSWhitelist(config *ProxiedTraefikConfig) {
 	}
 }
 
-// SetPangolinURL updates the Pangolin API URL
-func (cp *ConfigProxy) SetPangolinURL(url string) {
-	cp.pangolinURL = url
-	cp.InvalidateCache()
-}
-
-// SetCacheDuration updates the cache duration
-func (cp *ConfigProxy) SetCacheDuration(duration time.Duration) {
-	cp.cacheMutex.Lock()
-	defer cp.cacheMutex.Unlock()
-	cp.cacheDuration = duration
-}
-
 // normalizeRouterOrder converts all HTTP routers to OrderedRouter structs
 // to ensure consistent JSON field ordering matching Pangolin's output.
 func (cp *ConfigProxy) normalizeRouterOrder(config *ProxiedTraefikConfig) {

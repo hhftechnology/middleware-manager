@@ -68,16 +68,3 @@ func (db *DB) WithTimeoutTransaction(ctx context.Context, timeout time.Duration,
 		return err
 	}
 }
-
-// BatchTransaction executes multiple operations in a single transaction
-// All operations must succeed or the transaction is rolled back
-func (db *DB) BatchTransaction(operations []TxFn) error {
-	return db.WithTransaction(func(tx *sql.Tx) error {
-		for i, op := range operations {
-			if err := op(tx); err != nil {
-				return fmt.Errorf("operation %d failed: %w", i, err)
-			}
-		}
-		return nil
-	})
-}

@@ -13,19 +13,6 @@ import (
 	"github.com/hhftechnology/middleware-manager/models"
 )
 
-// mockResourceFetcher implements ResourceFetcher for testing
-type mockResourceFetcher struct {
-	resources *models.ResourceCollection
-	err       error
-}
-
-func (m *mockResourceFetcher) FetchResources(ctx context.Context) (*models.ResourceCollection, error) {
-	if m.err != nil {
-		return nil, m.err
-	}
-	return m.resources, nil
-}
-
 // setActiveDataSource updates the config manager to point to a test data source
 func setActiveDataSource(t *testing.T, cm *ConfigManager, name string, url string, username string, password string) {
 	t.Helper()
