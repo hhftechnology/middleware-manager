@@ -147,7 +147,7 @@ func (h *PluginHandler) mergeWithLocalConfig(apiPlugins []models.PluginResponse,
 	for i := range apiPlugins {
 		apiPluginMap[apiPlugins[i].Name] = &apiPlugins[i]
 	}
-	
+
 	// Also track which plugins are confirmed enabled (from API with status=enabled)
 	enabledPlugins := make(map[string]bool)
 	for _, plugin := range apiPlugins {
@@ -172,7 +172,7 @@ func (h *PluginHandler) mergeWithLocalConfig(apiPlugins []models.PluginResponse,
 				Type:        "middleware",
 				IsInstalled: true,
 			}
-			
+
 			// Check if this plugin is actually enabled (might be detected via middleware usage)
 			if enabledPlugins[key] {
 				newPlugin.Status = "enabled"

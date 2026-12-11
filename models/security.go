@@ -6,12 +6,12 @@ import (
 
 // SecurityConfig represents the global security configuration (singleton)
 type SecurityConfig struct {
-	ID                   int       `json:"id"`
-	TLSHardeningEnabled  bool      `json:"tls_hardening_enabled"`
-	SecureHeadersEnabled bool      `json:"secure_headers_enabled"`
+	ID                   int                 `json:"id"`
+	TLSHardeningEnabled  bool                `json:"tls_hardening_enabled"`
+	SecureHeadersEnabled bool                `json:"secure_headers_enabled"`
 	SecureHeaders        SecureHeadersConfig `json:"secure_headers"`
-	CreatedAt            time.Time `json:"created_at"`
-	UpdatedAt            time.Time `json:"updated_at"`
+	CreatedAt            time.Time           `json:"created_at"`
+	UpdatedAt            time.Time           `json:"updated_at"`
 }
 
 // SecureHeadersConfig represents configurable security headers
@@ -40,10 +40,10 @@ func DefaultSecureHeaders() SecureHeadersConfig {
 
 // DuplicateCheckResult represents the result of middleware duplicate detection
 type DuplicateCheckResult struct {
-	HasDuplicates  bool       `json:"has_duplicates"`
+	HasDuplicates  bool        `json:"has_duplicates"`
 	Duplicates     []Duplicate `json:"duplicates"`
-	APIAvailable   bool       `json:"api_available"`
-	WarningMessage string     `json:"warning_message,omitempty"`
+	APIAvailable   bool        `json:"api_available"`
+	WarningMessage string      `json:"warning_message,omitempty"`
 }
 
 // Duplicate represents a detected duplicate middleware

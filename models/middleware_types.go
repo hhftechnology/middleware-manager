@@ -14,12 +14,12 @@ type BufferingProcessor struct{}
 func (p *BufferingProcessor) Process(config map[string]interface{}) map[string]interface{} {
 	// Convert byte size fields from float64 to int
 	byteFields := []string{
-		"maxRequestBodyBytes", 
-		"memRequestBodyBytes", 
-		"maxResponseBodyBytes", 
+		"maxRequestBodyBytes",
+		"memRequestBodyBytes",
+		"maxResponseBodyBytes",
 		"memResponseBodyBytes",
 	}
-	
+
 	for _, field := range byteFields {
 		if val, ok := config[field].(float64); ok {
 			// Convert to int if it's a whole number
@@ -30,29 +30,29 @@ func (p *BufferingProcessor) Process(config map[string]interface{}) map[string]i
 			}
 		}
 	}
-	
+
 	// Process other buffering configuration values with general processor
 	return preserveTraefikValues(config).(map[string]interface{})
 }
 
 // Registry of middleware processors
 var middlewareProcessors = map[string]MiddlewareProcessor{
-	"headers":         &HeadersProcessor{},
-	"basicAuth":       &AuthProcessor{},
-	"forwardAuth":     &AuthProcessor{},
-	"digestAuth":      &AuthProcessor{},
-	"redirectRegex":   &PathProcessor{},
-	"redirectScheme":  &PathProcessor{},
-	"replacePath":     &PathProcessor{},
+	"headers":          &HeadersProcessor{},
+	"basicAuth":        &AuthProcessor{},
+	"forwardAuth":      &AuthProcessor{},
+	"digestAuth":       &AuthProcessor{},
+	"redirectRegex":    &PathProcessor{},
+	"redirectScheme":   &PathProcessor{},
+	"replacePath":      &PathProcessor{},
 	"replacePathRegex": &PathProcessor{},
-	"stripPrefix":     &PathProcessor{},
+	"stripPrefix":      &PathProcessor{},
 	"stripPrefixRegex": &PathProcessor{},
-	"chain":           &ChainProcessor{},
-	"plugin":          &PluginProcessor{},
-	"rateLimit":       &RateLimitProcessor{},
-	"inFlightReq":     &RateLimitProcessor{},
-	"ipAllowList":     &IPFilterProcessor{},
-	"buffering":       &BufferingProcessor{}, // ADD THIS LINE
+	"chain":            &ChainProcessor{},
+	"plugin":           &PluginProcessor{},
+	"rateLimit":        &RateLimitProcessor{},
+	"inFlightReq":      &RateLimitProcessor{},
+	"ipAllowList":      &IPFilterProcessor{},
+	"buffering":        &BufferingProcessor{}, // ADD THIS LINE
 	// Add more middleware types as needed
 }
 
@@ -92,7 +92,7 @@ func (p *HeadersProcessor) Process(config map[string]interface{}) map[string]int
 			}
 		}
 	}
-	
+
 	// Special handling for request headers which might contain empty strings
 	if customRequestHeaders, ok := config["customRequestHeaders"].(map[string]interface{}); ok {
 		for key, value := range customRequestHeaders {
@@ -102,20 +102,20 @@ func (p *HeadersProcessor) Process(config map[string]interface{}) map[string]int
 			}
 		}
 	}
-	
+
 	// Process header fields that are often quoted strings
 	specialStringFields := []string{
-		"customFrameOptionsValue", "contentSecurityPolicy", 
+		"customFrameOptionsValue", "contentSecurityPolicy",
 		"referrerPolicy", "permissionsPolicy",
 	}
-	
+
 	for _, field := range specialStringFields {
 		if value, ok := config[field].(string); ok {
 			// Preserve string exactly, especially if it contains quotes
 			config[field] = value
 		}
 	}
-	
+
 	// Process other header configuration values with general processor
 	return preserveTraefikValues(config).(map[string]interface{})
 }
@@ -130,12 +130,12 @@ func (p *AuthProcessor) Process(config map[string]interface{}) map[string]interf
 		// Preserve address URL exactly
 		config["address"] = address
 	}
-	
+
 	// Process trust settings
 	if trustForward, ok := config["trustForwardHeader"].(bool); ok {
 		config["trustForwardHeader"] = trustForward
 	}
-	
+
 	// Process headers array
 	if headers, ok := config["authResponseHeaders"].([]interface{}); ok {
 		for i, header := range headers {
@@ -144,7 +144,7 @@ func (p *AuthProcessor) Process(config map[string]interface{}) map[string]interf
 			}
 		}
 	}
-	
+
 	// BasicAuth/DigestAuth middleware special handling
 	// Preserve exact format of users array
 	if users, ok := config["users"].([]interface{}); ok {
@@ -154,7 +154,7 @@ func (p *AuthProcessor) Process(config map[string]interface{}) map[string]interf
 			}
 		}
 	}
-	
+
 	// Process other auth configuration values with general processor
 	return preserveTraefikValues(config).(map[string]interface{})
 }
@@ -176,19 +176,19 @@ func (p *PathProcessor) Process(config map[string]interface{}) map[string]interf
 			}
 		}
 	}
-	
+
 	// Special handling for replacement patterns
 	if replacement, ok := config["replacement"].(string); ok {
 		// Preserve replacement pattern exactly
 		config["replacement"] = replacement
 	}
-	
+
 	// Special handling for path values
 	if path, ok := config["path"].(string); ok {
 		// Preserve path exactly
 		config["path"] = path
 	}
-	
+
 	// Special handling for prefixes arrays
 	if prefixes, ok := config["prefixes"].([]interface{}); ok {
 		for i, prefix := range prefixes {
@@ -197,22 +197,22 @@ func (p *PathProcessor) Process(config map[string]interface{}) map[string]interf
 			}
 		}
 	}
-	
+
 	// Special handling for scheme
 	if scheme, ok := config["scheme"].(string); ok {
 		// Preserve scheme exactly
 		config["scheme"] = scheme
 	}
-	
+
 	// Process boolean options
 	if forceSlash, ok := config["forceSlash"].(bool); ok {
 		config["forceSlash"] = forceSlash
 	}
-	
+
 	if permanent, ok := config["permanent"].(bool); ok {
 		config["permanent"] = permanent
 	}
-	
+
 	// Process other path manipulation configuration values with general processor
 	return preserveTraefikValues(config).(map[string]interface{})
 }
@@ -234,7 +234,7 @@ func (p *ChainProcessor) Process(config map[string]interface{}) map[string]inter
 			}
 		}
 	}
-	
+
 	// Process other chain configuration values with general processor
 	return preserveTraefikValues(config).(map[string]interface{})
 }
@@ -248,13 +248,13 @@ func (p *PluginProcessor) Process(config map[string]interface{}) map[string]inte
 	for _, pluginCfg := range config {
 		if pluginConfig, ok := pluginCfg.(map[string]interface{}); ok {
 			// Process special fields in plugin configurations
-			
+
 			// Process API keys and secrets - must be preserved exactly
 			keyFields := []string{
-				"crowdsecLapiKey", "apiKey", "token", "secret", "password", 
+				"crowdsecLapiKey", "apiKey", "token", "secret", "password",
 				"key", "accessKey", "secretKey", "captchaSiteKey", "captchaSecretKey",
 			}
-			
+
 			for _, field := range keyFields {
 				if val, exists := pluginConfig[field]; exists {
 					if strVal, ok := val.(string); ok {
@@ -263,7 +263,7 @@ func (p *PluginProcessor) Process(config map[string]interface{}) map[string]inte
 					}
 				}
 			}
-			
+
 			// Process boolean options
 			boolFields := []string{
 				"enabled", "failureBlock", "unreachableBlock", "insecureVerify",
@@ -271,7 +271,7 @@ func (p *PluginProcessor) Process(config map[string]interface{}) map[string]inte
 				"logApiRequests", "silentStartUp", "forceMonthlyUpdate",
 				"allowUnknownCountries", "blackListMode", "addCountryHeader",
 			}
-			
+
 			for _, field := range boolFields {
 				for configKey, val := range pluginConfig {
 					if strings.Contains(configKey, field) {
@@ -281,12 +281,12 @@ func (p *PluginProcessor) Process(config map[string]interface{}) map[string]inte
 					}
 				}
 			}
-			
+
 			// Process arrays
 			arrayFields := []string{
 				"forwardedHeadersTrustedIPs", "clientTrustedIPs", "countries",
 			}
-			
+
 			for _, field := range arrayFields {
 				for configKey, val := range pluginConfig {
 					if strings.Contains(configKey, field) {
@@ -300,12 +300,12 @@ func (p *PluginProcessor) Process(config map[string]interface{}) map[string]inte
 					}
 				}
 			}
-			
+
 			// Process remaining fields with general processor
 			preserveTraefikValues(pluginConfig)
 		}
 	}
-	
+
 	// Process the entire config with general processor
 	return preserveTraefikValues(config).(map[string]interface{})
 }
@@ -324,7 +324,7 @@ func (p *RateLimitProcessor) Process(config map[string]interface{}) map[string]i
 			config["average"] = average
 		}
 	}
-	
+
 	if burst, ok := config["burst"].(float64); ok {
 		// Convert to int if it's a whole number
 		if burst == float64(int(burst)) {
@@ -333,7 +333,7 @@ func (p *RateLimitProcessor) Process(config map[string]interface{}) map[string]i
 			config["burst"] = burst
 		}
 	}
-	
+
 	if amount, ok := config["amount"].(float64); ok {
 		// Convert to int if it's a whole number
 		if amount == float64(int(amount)) {
@@ -342,7 +342,7 @@ func (p *RateLimitProcessor) Process(config map[string]interface{}) map[string]i
 			config["amount"] = amount
 		}
 	}
-	
+
 	// Process sourceCriterion for inFlightReq
 	if sourceCriterion, ok := config["sourceCriterion"].(map[string]interface{}); ok {
 		// Process IP strategy
@@ -351,7 +351,7 @@ func (p *RateLimitProcessor) Process(config map[string]interface{}) map[string]i
 			if depth, ok := ipStrategy["depth"].(float64); ok {
 				ipStrategy["depth"] = int(depth)
 			}
-			
+
 			// Process excluded IPs
 			if excludedIPs, ok := ipStrategy["excludedIPs"].([]interface{}); ok {
 				for i, ip := range excludedIPs {
@@ -361,13 +361,13 @@ func (p *RateLimitProcessor) Process(config map[string]interface{}) map[string]i
 				}
 			}
 		}
-		
+
 		// Process requestHost boolean
 		if requestHost, ok := sourceCriterion["requestHost"].(bool); ok {
 			sourceCriterion["requestHost"] = requestHost
 		}
 	}
-	
+
 	// Process other rate limiting configuration values with general processor
 	return preserveTraefikValues(config).(map[string]interface{})
 }
@@ -386,7 +386,7 @@ func (p *IPFilterProcessor) Process(config map[string]interface{}) map[string]in
 			}
 		}
 	}
-	
+
 	// Process other IP filtering configuration values with general processor
 	return preserveTraefikValues(config).(map[string]interface{})
 }
@@ -413,7 +413,7 @@ func preserveTraefikValues(data interface{}) interface{} {
 				} else {
 					v[key] = preserveTraefikValues(val)
 				}
-			
+
 			// Regex and replacement patterns
 			case key == "regex" || key == "replacement" || strings.HasSuffix(key, "Regex"):
 				// Ensure regex patterns are preserved exactly
@@ -423,11 +423,11 @@ func preserveTraefikValues(data interface{}) interface{} {
 				} else {
 					v[key] = preserveTraefikValues(val)
 				}
-			
+
 			// API keys and security tokens
-			case key == "key" || key == "token" || key == "secret" || 
-				 strings.Contains(key, "Key") || strings.Contains(key, "Token") || 
-				 strings.Contains(key, "Secret") || strings.Contains(key, "Password"):
+			case key == "key" || key == "token" || key == "secret" ||
+				strings.Contains(key, "Key") || strings.Contains(key, "Token") ||
+				strings.Contains(key, "Secret") || strings.Contains(key, "Password"):
 				// Ensure API keys and tokens are preserved exactly
 				if strVal, ok := val.(string); ok {
 					// Always preserve keys/tokens exactly as-is, even if empty
@@ -435,7 +435,7 @@ func preserveTraefikValues(data interface{}) interface{} {
 				} else {
 					v[key] = preserveTraefikValues(val)
 				}
-			
+
 			// Empty header values (common in security headers middleware)
 			case key == "Server" || key == "X-Powered-By" || strings.HasPrefix(key, "X-"):
 				// Empty string values are often used to remove headers
@@ -445,17 +445,17 @@ func preserveTraefikValues(data interface{}) interface{} {
 				} else {
 					v[key] = preserveTraefikValues(val)
 				}
-			
+
 			// IP addresses and networks
 			case key == "ip" || key == "clientIP" || strings.Contains(key, "IP") ||
-				 key == "sourceRange" || key == "excludedIPs":
+				key == "sourceRange" || key == "excludedIPs":
 				// IP addresses often need exact formatting
 				v[key] = preserveTraefikValues(val)
-			
+
 			// Boolean flags that control behavior
-			case strings.HasPrefix(key, "is") || strings.HasPrefix(key, "has") || 
-				 strings.HasPrefix(key, "enable") || strings.HasSuffix(key, "enabled") ||
-				 strings.HasSuffix(key, "Enabled") || key == "permanent" || key == "forceSlash":
+			case strings.HasPrefix(key, "is") || strings.HasPrefix(key, "has") ||
+				strings.HasPrefix(key, "enable") || strings.HasSuffix(key, "enabled") ||
+				strings.HasSuffix(key, "Enabled") || key == "permanent" || key == "forceSlash":
 				// Ensure boolean values are preserved as actual booleans
 				if boolVal, ok := val.(bool); ok {
 					v[key] = boolVal
@@ -471,38 +471,38 @@ func preserveTraefikValues(data interface{}) interface{} {
 				} else {
 					v[key] = preserveTraefikValues(val)
 				}
-			
+
 			// Integer values like timeouts, ports, limits
-			case key == "amount" || key == "burst" || key == "port" || 
-				 strings.HasSuffix(key, "Seconds") || strings.HasSuffix(key, "Limit") || 
-				 strings.HasSuffix(key, "Timeout") || strings.HasSuffix(key, "Size") ||
-				 key == "depth" || key == "priority" || key == "statusCode" || 
-				 key == "attempts" || key == "responseCode":
+			case key == "amount" || key == "burst" || key == "port" ||
+				strings.HasSuffix(key, "Seconds") || strings.HasSuffix(key, "Limit") ||
+				strings.HasSuffix(key, "Timeout") || strings.HasSuffix(key, "Size") ||
+				key == "depth" || key == "priority" || key == "statusCode" ||
+				key == "attempts" || key == "responseCode":
 				// Handle float64 to int conversion for whole numbers, common in JSON unmarshaling
 				if f, ok := val.(float64); ok && f == float64(int(f)) {
 					v[key] = int(f)
 				} else {
 					v[key] = preserveTraefikValues(val)
 				}
-			
+
 			// Default handling for other keys
 			default:
 				v[key] = preserveTraefikValues(val)
 			}
 		}
 		return v
-	
+
 	case []interface{}:
 		// Process each element in the array
 		for i, item := range v {
 			v[i] = preserveTraefikValues(item)
 		}
 		return v
-	
+
 	case string, int, float64, bool:
 		// Preserve primitive types as they are
 		return v
-	
+
 	default:
 		// For any other type, return as is
 		return v

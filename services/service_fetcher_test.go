@@ -67,8 +67,8 @@ func newWeighted(name string, weight int) *struct {
 }
 
 func newMirroring(name string, percent int, service string) *struct {
-	Service    string `json:"service"`
-	Mirrors    []struct {
+	Service string `json:"service"`
+	Mirrors []struct {
 		Name    string `json:"name"`
 		Percent int    `json:"percent"`
 	} `json:"mirrors,omitempty"`
@@ -77,8 +77,8 @@ func newMirroring(name string, percent int, service string) *struct {
 	HealthCheck interface{} `json:"healthCheck,omitempty"`
 } {
 	return &struct {
-		Service    string `json:"service"`
-		Mirrors    []struct {
+		Service string `json:"service"`
+		Mirrors []struct {
 			Name    string `json:"name"`
 			Percent int    `json:"percent"`
 		} `json:"mirrors,omitempty"`
@@ -301,8 +301,8 @@ func TestTraefikServiceFetcher_FetchServices(t *testing.T) {
 	// Create mock Traefik server
 	httpServices := []models.TraefikService{
 		{
-			Name:     "web-service@docker",
-			Provider: "docker",
+			Name:         "web-service@docker",
+			Provider:     "docker",
 			LoadBalancer: newLoadBalancer("http://backend:8080"),
 		},
 	}
@@ -346,7 +346,7 @@ func TestTraefikServiceFetcher_FetchServices_MapResponse(t *testing.T) {
 	// Some Traefik versions return services as a map
 	httpServices := map[string]models.TraefikService{
 		"web-service@docker": {
-			Provider: "docker",
+			Provider:     "docker",
 			LoadBalancer: newLoadBalancer("http://backend:8080"),
 		},
 	}
@@ -389,8 +389,8 @@ func TestTraefikServiceFetcher_FetchServices_SkipsInternal(t *testing.T) {
 			Provider: "internal",
 		},
 		{
-			Name:     "user-service@docker",
-			Provider: "docker",
+			Name:         "user-service@docker",
+			Provider:     "docker",
 			LoadBalancer: newLoadBalancer("http://backend:8080"),
 		},
 	}
@@ -587,9 +587,9 @@ func TestProcessTraefikService(t *testing.T) {
 		{
 			name: "mirroring service",
 			service: models.TraefikService{
-				Name:       "mirror@file",
-				Provider:   "file",
-				Mirroring:  newMirroring("mirror1", 10, "main-service"),
+				Name:      "mirror@file",
+				Provider:  "file",
+				Mirroring: newMirroring("mirror1", 10, "main-service"),
 			},
 			wantNil:  false,
 			wantType: string(models.MirroringType),

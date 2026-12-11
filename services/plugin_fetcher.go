@@ -393,20 +393,20 @@ func (f *PluginFetcher) InvalidateCache() {
 
 // CataloguePlugin represents a plugin from the Traefik plugin catalogue
 type CataloguePlugin struct {
-	ID           string   `json:"id"`
-	Name         string   `json:"name"`
-	DisplayName  string   `json:"displayName"`
-	Author       string   `json:"author"`
-	Type         string   `json:"type"`
-	Import       string   `json:"import"`
-	Summary      string   `json:"summary"`
-	IconURL      string   `json:"iconUrl,omitempty"`
-	BannerURL    string   `json:"bannerUrl,omitempty"`
-	Readme       string   `json:"readme,omitempty"`
-	LatestVersion string  `json:"latestVersion"`
-	Versions     []string `json:"versions,omitempty"`
-	Stars        int      `json:"stars"`
-	Snippet      struct {
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	DisplayName   string   `json:"displayName"`
+	Author        string   `json:"author"`
+	Type          string   `json:"type"`
+	Import        string   `json:"import"`
+	Summary       string   `json:"summary"`
+	IconURL       string   `json:"iconUrl,omitempty"`
+	BannerURL     string   `json:"bannerUrl,omitempty"`
+	Readme        string   `json:"readme,omitempty"`
+	LatestVersion string   `json:"latestVersion"`
+	Versions      []string `json:"versions,omitempty"`
+	Stars         int      `json:"stars"`
+	Snippet       struct {
 		YAML       string `json:"yaml,omitempty"`
 		TOML       string `json:"toml,omitempty"`
 		Kubernetes string `json:"kubernetes,omitempty"`

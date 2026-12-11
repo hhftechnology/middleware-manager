@@ -228,8 +228,8 @@ func (h *SecurityHandler) UpdateResourceTLSHardening(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{
-		"message":              "TLS hardening updated",
-		"resource_id":          resourceID,
+		"message":               "TLS hardening updated",
+		"resource_id":           resourceID,
 		"tls_hardening_enabled": input.Enabled,
 	})
 }

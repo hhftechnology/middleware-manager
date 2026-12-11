@@ -89,9 +89,9 @@ func TestIsValidMiddlewareType(t *testing.T) {
 // TestSanitizeMiddlewareConfig tests config sanitization
 func TestSanitizeMiddlewareConfig(t *testing.T) {
 	tests := []struct {
-		name   string
-		input  map[string]interface{}
-		check  func(t *testing.T, config map[string]interface{})
+		name  string
+		input map[string]interface{}
+		check func(t *testing.T, config map[string]interface{})
 	}{
 		{
 			name: "remove extra quotes from duration",

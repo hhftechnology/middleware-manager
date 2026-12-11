@@ -477,8 +477,8 @@ func TestPluginFetcher_BuildPluginResponses(t *testing.T) {
 		},
 	}
 
-overview := &models.TraefikPluginOverview{}
-overview.Plugins.Enabled = []string{"badger"}
+	overview := &models.TraefikPluginOverview{}
+	overview.Plugins.Enabled = []string{"badger"}
 
 	plugins := fetcher.buildPluginResponses(middlewares, overview)
 

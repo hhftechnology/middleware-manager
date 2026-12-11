@@ -53,35 +53,34 @@ type ResourceService struct {
 }
 
 type ServiceCollection struct {
-    Services []Service `json:"services"`
+	Services []Service `json:"services"`
 }
-
 
 // LoadBalancerConfig represents the configuration for a LoadBalancer service
 type LoadBalancerConfig struct {
 	Servers []ServerConfig `json:"servers"`
 	// Optional configurations
 	PassHostHeader bool `json:"passHostHeader,omitempty"`
-	
+
 	// Health check configuration
 	HealthCheck *HealthCheckConfig `json:"healthCheck,omitempty"`
-	
+
 	// Sticky sessions
 	Sticky *StickyConfig `json:"sticky,omitempty"`
-	
+
 	// Response forwarding
 	ResponseForwarding *ResponseForwardingConfig `json:"responseForwarding,omitempty"`
-	
+
 	// Servers transport
 	ServersTransport string `json:"serversTransport,omitempty"`
 }
 
 // ServerConfig represents a server in a LoadBalancer
 type ServerConfig struct {
-	URL       string `json:"url"`
-	Weight    *int   `json:"weight,omitempty"`
-	TLS       *bool  `json:"tls,omitempty"`
-	Address   string `json:"address,omitempty"` // For TCP/UDP services
+	URL     string `json:"url"`
+	Weight  *int   `json:"weight,omitempty"`
+	TLS     *bool  `json:"tls,omitempty"`
+	Address string `json:"address,omitempty"` // For TCP/UDP services
 }
 
 // HealthCheckConfig represents health check configuration
@@ -127,12 +126,12 @@ type WeightedServiceConfig struct {
 
 // MirroringConfig represents the configuration for a Mirroring service
 type MirroringConfig struct {
-	Service    string                `json:"service"`
-	Mirrors    []MirrorServiceConfig `json:"mirrors"`
+	Service string                `json:"service"`
+	Mirrors []MirrorServiceConfig `json:"mirrors"`
 	// Optional configuration
-	MirrorBody *bool                `json:"mirrorBody,omitempty"`
-	MaxBodySize *int                `json:"maxBodySize,omitempty"`
-	HealthCheck *HealthCheckConfig  `json:"healthCheck,omitempty"`
+	MirrorBody  *bool              `json:"mirrorBody,omitempty"`
+	MaxBodySize *int               `json:"maxBodySize,omitempty"`
+	HealthCheck *HealthCheckConfig `json:"healthCheck,omitempty"`
 }
 
 // MirrorServiceConfig represents a service in a mirroring setup
@@ -143,8 +142,8 @@ type MirrorServiceConfig struct {
 
 // FailoverConfig represents the configuration for a Failover service
 type FailoverConfig struct {
-	Service     string           `json:"service"`
-	Fallback    string           `json:"fallback"`
+	Service  string `json:"service"`
+	Fallback string `json:"fallback"`
 	// Optional configuration
 	HealthCheck *HealthCheckConfig `json:"healthCheck,omitempty"`
 }

@@ -103,12 +103,12 @@ func ExecuteInTransactionWithResult(c *gin.Context, db *sql.DB, operation string
 
 // allowedTables is the whitelist of table names that can be used in dynamic SQL.
 var allowedTables = map[string]bool{
-	"resources":          true,
-	"services":           true,
-	"middlewares":        true,
-	"resource_services":  true,
-	"mtls_clients":       true,
-	"mtls_config":        true,
+	"resources":         true,
+	"services":          true,
+	"middlewares":       true,
+	"resource_services": true,
+	"mtls_clients":      true,
+	"mtls_config":       true,
 }
 
 // DeleteInTransaction is a specialized helper for delete operations
