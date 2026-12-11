@@ -5,36 +5,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net/url"
 	"os"
 	"path/filepath"
 	"time"
 )
 
-// import "github.com/hhftechnology/middleware-manager/config"
-
 // DB is a wrapper around sql.DB
 type DB struct {
 	*sql.DB
-}
-
-// EnableWALMode configures the SQLite connection for WAL mode and reasonable defaults.
-func (db *DB) EnableWALMode() error {
-	// Set busy timeout to avoid "database is locked" errors under contention.
-	if _, err := db.Exec("PRAGMA busy_timeout = 5000"); err != nil {
-		return fmt.Errorf("failed to set busy_timeout: %w", err)
-	}
-
-	// Enable WAL journal mode.
-	if _, err := db.Exec("PRAGMA journal_mode = WAL"); err != nil {
-		return fmt.Errorf("failed to set journal_mode=WAL: %w", err)
-	}
-
-	// Use NORMAL synchronous mode for better performance while keeping reasonable durability.
-	if _, err := db.Exec("PRAGMA synchronous = NORMAL"); err != nil {
-		return fmt.Errorf("failed to set synchronous=NORMAL: %w", err)
-	}
-
-	return nil
 }
 
 // TraefikConfig represents the structure of the Traefik configuration
@@ -55,25 +34,38 @@ type TraefikConfig struct {
 	} `yaml:"udp,omitempty"`
 }
 
-func NewDB(dbPath string) (*DB, error) {
-	db, err := sql.Open("sqlite3", dbPath)
-	if err != nil {
-		return nil, err
-	}
-
-	dbWrapper := &DB{db}
-
-	// Enable WAL mode and configure for concurrency
-	if err := dbWrapper.EnableWALMode(); err != nil {
-		log.Printf("Warning: Failed to enable WAL mode: %v", err)
-	}
-
-	// Run migrations
-	if err := runMigrations(db); err != nil {
-		return nil, err
-	}
-
-	return dbWrapper, nil
+// sqliteDSN builds the connection string for dbPath.
+//
+// Three things here are easy to get wrong and are all load-bearing.
+//
+// The "file:" prefix is required. Without it the driver treats the whole string
+// as a bare filename and silently discards the query string, leaving the
+// database in its default rollback journal mode. A bare path with "?_pragma=..."
+// appended looks correct and does nothing.
+//
+// The settings are passed as DSN pragmas rather than executed as PRAGMA
+// statements after opening, because busy_timeout and synchronous are
+// per-connection. database/sql keeps a pool, so a PRAGMA issued once through
+// db.Exec configures whichever single connection happened to serve it and
+// leaves the rest on their defaults. DSN pragmas are applied to every
+// connection the pool opens.
+//
+// The pragma names are this driver's spelling. Other SQLite drivers spell them
+// differently -- the CGO-based one takes "_journal" and "_busy_timeout" as
+// separate parameters -- so a DSN written for a different driver is accepted
+// and ignored rather than rejected. TestInitDB_ConnectionPragmas asserts the
+// values that actually take effect, across several pooled connections, so a
+// driver change cannot quietly undo this.
+func sqliteDSN(dbPath string) string {
+	// url.URL renders the path safely, so a path containing a space, "?" or "#"
+	// cannot terminate the path early or be read as part of the query.
+	u := url.URL{Scheme: "file", Opaque: (&url.URL{Path: dbPath}).EscapedPath()}
+	u.RawQuery = url.Values{"_pragma": []string{
+		"busy_timeout(5000)",
+		"journal_mode(wal)",
+		"synchronous(normal)",
+	}}.Encode()
+	return u.String()
 }
 
 // InitDB initializes the database connection
@@ -84,8 +76,8 @@ func InitDB(dbPath string) (*DB, error) {
 		return nil, fmt.Errorf("failed to create directory %s: %w", dir, err)
 	}
 
-	// Open the database with pragmas for better reliability
-	db, err := sql.Open("sqlite3", dbPath+"?_journal=WAL&_busy_timeout=5000")
+	// Open the database with the connection pragmas this application relies on.
+	db, err := sql.Open("sqlite3", sqliteDSN(dbPath))
 	if err != nil {
 		return nil, fmt.Errorf("failed to open database: %w", err)
 	}

@@ -15,14 +15,9 @@ COPY ui/ ./
 # Build the UI
 RUN npm run build
 
-# Build Go stage - using Debian for glibc compatibility with go-sqlite3
-FROM golang:1.24-bookworm AS go-builder
-
-# Install build dependencies for Go with CGO and static linking
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    gcc \
-    libc6-dev \
-    && rm -rf /var/lib/apt/lists/*
+# Build Go stage. The SQLite driver is pure Go, so there is no CGO, no gcc and
+# no glibc requirement, and the Debian base this used to need is gone.
+FROM golang:1.27-alpine AS go-builder
 
 WORKDIR /app
 
@@ -35,18 +30,18 @@ RUN go mod download
 # Copy the Go source code
 COPY . .
 
-# Ensure go.sum is up to date and build the application
-# Using CGO for SQLite support with static linking for Alpine compatibility
-# The -extldflags '-static' creates a statically linked binary
-RUN go mod tidy && \
-    CGO_ENABLED=1 GOOS=linux \
-    go build -ldflags="-s -w -extldflags '-static'" -o middleware-manager .
+# Build a static binary. CGO_ENABLED=0 is what keeps it static; there is no
+# external linker involved, so no -extldflags is needed. go.mod and go.sum are
+# used as committed rather than rewritten by `go mod tidy`, so the image cannot
+# quietly build against different dependency versions than the tests did.
+RUN CGO_ENABLED=0 GOOS=linux \
+    go build -trimpath -ldflags="-s -w" -o middleware-manager .
 
 # Final stage - minimal runtime image
 FROM alpine:3.18
 
 # Install runtime dependencies
-RUN apk add --no-cache ca-certificates sqlite curl tzdata
+RUN apk add --no-cache ca-certificates curl tzdata
 
 WORKDIR /app
 
