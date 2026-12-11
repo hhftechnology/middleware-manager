@@ -1,8 +1,7 @@
 module github.com/hhftechnology/middleware-manager
 
-go 1.24.0
+go 1.27.0
 
-toolchain go1.24.2
 
 require (
 	github.com/gin-contrib/cors v1.4.0

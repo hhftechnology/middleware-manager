@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -72,7 +74,7 @@ func TestNewResourceWatcher(t *testing.T) {
 	if watcher.configManager == nil {
 		t.Error("watcher.configManager is nil")
 	}
-	if watcher.isRunning {
+	if watcher.isRunning.Load() {
 		t.Error("watcher.isRunning should be false initially")
 	}
 	if watcher.httpClient == nil {
@@ -100,7 +102,7 @@ func TestResourceWatcher_Stop(t *testing.T) {
 	// Should not panic when stopping a non-running watcher
 	watcher.Stop()
 
-	if watcher.isRunning {
+	if watcher.isRunning.Load() {
 		t.Error("watcher.isRunning should be false after Stop()")
 	}
 }
@@ -134,7 +136,19 @@ func TestResourceWatcher_StartStop(t *testing.T) {
 	db := newTestDB(t)
 	cm := newTestConfigManager(t)
 
+	// fetched is closed by the first upstream request made after armed is set,
+	// which is Start's initial checkResources call — strictly after the
+	// CompareAndSwap that sets isRunning. Arming matters because constructing
+	// the watcher also talks to the data source, and that earlier request must
+	// not be mistaken for the one Start makes. Synchronising on this instead of
+	// on a sleep means the assertions below cannot race the goroutine.
+	var armed atomic.Bool
+	fetched := make(chan struct{})
+	var fetchOnce sync.Once
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if armed.Load() {
+			fetchOnce.Do(func() { close(fetched) })
+		}
 		json.NewEncoder(w).Encode(models.PangolinTraefikConfig{})
 	}))
 	defer server.Close()
@@ -146,23 +160,34 @@ func TestResourceWatcher_StartStop(t *testing.T) {
 		t.Fatalf("NewResourceWatcher() error = %v", err)
 	}
 
-	// Start in goroutine
-	go watcher.Start(100 * time.Millisecond)
+	// An interval long enough that the ticker never fires during the test, so
+	// the only armed request is the initial one and the test stays deterministic.
+	returned := make(chan struct{})
+	armed.Store(true)
+	go func() {
+		defer close(returned)
+		watcher.Start(time.Hour)
+	}()
 
-	// Wait a bit for it to start
-	time.Sleep(50 * time.Millisecond)
+	select {
+	case <-fetched:
+	case <-time.After(30 * time.Second):
+		t.Fatal("Start() did not reach its initial resource check")
+	}
 
-	if !watcher.isRunning {
+	if !watcher.isRunning.Load() {
 		t.Error("watcher should be running after Start()")
 	}
 
-	// Stop it
 	watcher.Stop()
 
-	// Wait for stop to complete
-	time.Sleep(50 * time.Millisecond)
+	select {
+	case <-returned:
+	case <-time.After(30 * time.Second):
+		t.Fatal("Start() did not return after Stop()")
+	}
 
-	if watcher.isRunning {
+	if watcher.isRunning.Load() {
 		t.Error("watcher should not be running after Stop()")
 	}
 }
