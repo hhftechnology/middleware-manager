@@ -342,6 +342,7 @@ func (cp *ConfigProxy) mergeMiddlewareManagerConfig(config *ProxiedTraefikConfig
 	}
 
 	assignedMiddlewareIDs := make(map[string]struct{})
+	assignedServiceIDs := make(map[string]struct{})
 	hasMTLSResources := false
 	hasTLSHardeningResources := false
 
@@ -354,6 +355,9 @@ func (cp *ConfigProxy) mergeMiddlewareManagerConfig(config *ProxiedTraefikConfig
 		}
 		for _, mw := range res.Middlewares {
 			assignedMiddlewareIDs[mw.ID] = struct{}{}
+		}
+		if res.CustomServiceID.Valid && res.CustomServiceID.String != "" {
+			assignedServiceIDs[res.CustomServiceID.String] = struct{}{}
 		}
 	}
 
@@ -378,6 +382,16 @@ func (cp *ConfigProxy) mergeMiddlewareManagerConfig(config *ProxiedTraefikConfig
 	if len(assignedMiddlewareIDs) > 0 {
 		if err := cp.applyMiddlewares(config, assignedMiddlewareIDs); err != nil {
 			return fmt.Errorf("failed to apply middlewares: %w", err)
+		}
+	}
+
+	// Add the definitions of the services those resources point at. Without
+	// this, applyResourceOverrides sets a router's service to a custom service
+	// id whose definition is nowhere in the config, and Traefik drops the
+	// router for referencing a service it does not know.
+	if len(assignedServiceIDs) > 0 {
+		if err := cp.applyServices(config, assignedServiceIDs); err != nil {
+			return fmt.Errorf("failed to apply services: %w", err)
 		}
 	}
 
@@ -438,8 +452,14 @@ func (cp *ConfigProxy) applyMiddlewares(config *ProxiedTraefikConfig, allowedIDs
 	return rows.Err()
 }
 
-// applyServices adds custom services from the database
-func (cp *ConfigProxy) applyServices(config *ProxiedTraefikConfig) error {
+// applyServices adds the custom services in allowedIDs to the config.
+//
+// Only the services a resource actually points at are added, for the same
+// reason applyMiddlewares restricts itself to assigned middlewares: the
+// services table also holds entries discovered from the upstream provider, and
+// writing all of them back would overwrite the upstream definition of any
+// service whose id collides.
+func (cp *ConfigProxy) applyServices(config *ProxiedTraefikConfig, allowedIDs map[string]struct{}) error {
 	rows, err := cp.db.Query("SELECT id, name, type, config FROM services")
 	if err != nil {
 		return fmt.Errorf("failed to fetch services: %w", err)
@@ -450,6 +470,10 @@ func (cp *ConfigProxy) applyServices(config *ProxiedTraefikConfig) error {
 		var id, name, typ, configStr string
 		if err := rows.Scan(&id, &name, &typ, &configStr); err != nil {
 			log.Printf("Failed to scan service: %v", err)
+			continue
+		}
+
+		if _, ok := allowedIDs[id]; !ok {
 			continue
 		}
 
