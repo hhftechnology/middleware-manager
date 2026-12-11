@@ -220,22 +220,13 @@ func (p *PathProcessor) Process(config map[string]interface{}) map[string]interf
 // ChainProcessor handles chain middleware specific processing
 type ChainProcessor struct{}
 
-// Process implements special handling for chain middleware
+// Process implements special handling for chain middleware.
+//
+// The references in a chain's middlewares list are resolved before they get
+// here: which name Traefik will resolve depends on what the middlewares table
+// holds, which this package cannot see. The loop that used to stand here
+// assigned each reference to itself.
 func (p *ChainProcessor) Process(config map[string]interface{}) map[string]interface{} {
-	// Process middlewares array
-	if middlewares, ok := config["middlewares"].([]interface{}); ok {
-		for i, middleware := range middlewares {
-			if middlewareStr, ok := middleware.(string); ok {
-				// If this is not already a fully qualified middleware reference
-				if !strings.Contains(middlewareStr, "@") {
-					// Assume it's from our file provider
-					middlewares[i] = middlewareStr
-				}
-			}
-		}
-	}
-
-	// Process other chain configuration values with general processor
 	return preserveTraefikValues(config).(map[string]interface{})
 }
 

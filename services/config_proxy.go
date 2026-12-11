@@ -17,6 +17,7 @@ import (
 
 	"github.com/hhftechnology/middleware-manager/database"
 	"github.com/hhftechnology/middleware-manager/models"
+	"github.com/hhftechnology/middleware-manager/util"
 )
 
 // ProxiedTraefikConfig represents the full Traefik config structure (JSON format)
@@ -454,46 +455,28 @@ func (cp *ConfigProxy) mergeMiddlewareManagerConfig(config *ProxiedTraefikConfig
 
 // applyMiddlewares adds custom middlewares from the database
 func (cp *ConfigProxy) applyMiddlewares(config *ProxiedTraefikConfig, allowedIDs map[string]struct{}) error {
-	rows, err := cp.db.Query("SELECT id, name, type, config FROM middlewares")
+	records, index, err := loadMiddlewareRecords(cp.db)
 	if err != nil {
-		return fmt.Errorf("failed to fetch middlewares: %w", err)
+		return err
 	}
-	defer rows.Close()
 
-	for rows.Next() {
-		var id, name, typ, configStr string
-		if err := rows.Scan(&id, &name, &typ, &configStr); err != nil {
-			log.Printf("Failed to scan middleware: %v", err)
+	// A chain is served with the middlewares it references, which are not
+	// themselves assigned to the resource.
+	wanted := withChainMembers(records, index, allowedIDs)
+
+	for _, rec := range records {
+		if _, ok := wanted[rec.ID]; !ok {
 			continue
 		}
 
-		// Skip middlewares not assigned to any resource/router
-		if allowedIDs != nil {
-			if _, ok := allowedIDs[id]; !ok {
-				continue
-			}
-		}
-
-		var middlewareConfig map[string]interface{}
-		if err := json.Unmarshal([]byte(configStr), &middlewareConfig); err != nil {
-			log.Printf("Failed to parse middleware config for %s: %v", name, err)
-			continue
-		}
-
-		// Use the centralized processing logic from models package
-		middlewareConfig = models.ProcessMiddlewareConfig(typ, middlewareConfig)
-
-		// Add middleware using its name as the key (so chain references by name work)
-		config.HTTP.Middlewares[name] = map[string]interface{}{
-			typ: middlewareConfig,
-		}
+		config.HTTP.Middlewares[rec.ObjectName] = middlewareEntryFor(rec, index)
 
 		if shouldLog() {
-			log.Printf("Added middleware %s [%s] (%s) to config", name, id, typ)
+			log.Printf("Added middleware %s [%s] (%s) to config as %q", rec.Name, rec.ID, rec.Type, rec.ObjectName)
 		}
 	}
 
-	return rows.Err()
+	return nil
 }
 
 // applyServices adds the custom services in allowedIDs to the config.
@@ -619,7 +602,7 @@ func (cp *ConfigProxy) applyResourceOverrides(config *ProxiedTraefikConfig, reso
 		if resource.CustomHeaders != "" && resource.CustomHeaders != "{}" && resource.CustomHeaders != "null" {
 			var headersMap map[string]string
 			if err := json.Unmarshal([]byte(resource.CustomHeaders), &headersMap); err == nil && len(headersMap) > 0 {
-				middlewareName := fmt.Sprintf("%s-customheaders", resource.ID)
+				middlewareName := util.TraefikObjectName(fmt.Sprintf("%s-customheaders", resource.ID))
 				config.HTTP.Middlewares[middlewareName] = map[string]interface{}{
 					"headers": map[string]interface{}{"customRequestHeaders": headersMap},
 				}
@@ -634,7 +617,15 @@ func (cp *ConfigProxy) applyResourceOverrides(config *ProxiedTraefikConfig, reso
 		}
 		var allAssigned []middlewareEntry
 		for _, mw := range resource.Middlewares {
-			allAssigned = append(allAssigned, middlewareEntry{Name: mw.Name, Priority: mw.Priority})
+			// The router must name the middleware the way the configuration
+			// declares it, which is the sanitised id. Naming it by its display
+			// name is what left a chain built in the UI pointing at nothing.
+			objectName := util.TraefikObjectName(mw.ID)
+			if objectName == "" {
+				log.Printf("Skipping middleware %q (%s) on resource %s: its id has no characters Traefik accepts in a name", mw.Name, mw.ID, resource.ID)
+				continue
+			}
+			allAssigned = append(allAssigned, middlewareEntry{Name: objectName, Priority: mw.Priority})
 		}
 		for _, ext := range resource.ExternalMiddlewares {
 			allAssigned = append(allAssigned, middlewareEntry(ext))
@@ -776,7 +767,7 @@ func (cp *ConfigProxy) ensureResourceMTLSMiddleware(config *ProxiedTraefikConfig
 		}
 	}
 
-	middlewareName := fmt.Sprintf("%s-mtlsauth", resource.ID)
+	middlewareName := util.TraefikObjectName(fmt.Sprintf("%s-mtlsauth", resource.ID))
 	config.HTTP.Middlewares[middlewareName] = map[string]interface{}{
 		"plugin": map[string]interface{}{
 			"mtlswhitelist": pluginConfig,
@@ -1539,7 +1530,7 @@ func (cp *ConfigProxy) ensureSecureHeadersMiddleware(config *ProxiedTraefikConfi
 		return ""
 	}
 
-	middlewareName := fmt.Sprintf("%s-secureheaders", resource.ID)
+	middlewareName := util.TraefikObjectName(fmt.Sprintf("%s-secureheaders", resource.ID))
 	config.HTTP.Middlewares[middlewareName] = map[string]interface{}{
 		"headers": map[string]interface{}{
 			"customResponseHeaders": customResponseHeaders,

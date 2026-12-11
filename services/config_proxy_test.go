@@ -8,7 +8,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strings"
 	"testing"
 	"time"
 )
@@ -549,7 +551,8 @@ func TestGetMergedConfigStandaloneTraefik(t *testing.T) {
 	if config.HTTP == nil {
 		t.Fatal("the merged config carries no http section")
 	}
-	if _, ok := config.HTTP.Middlewares["Crowdsec Bouncer"]; !ok {
+	// Keyed by the sanitised id, not the display name (#93).
+	if _, ok := config.HTTP.Middlewares[middlewareID]; !ok {
 		t.Errorf("the assigned middleware is missing from the standalone config; middlewares present: %v", middlewareKeys(config))
 	}
 
@@ -574,4 +577,204 @@ func middlewareKeys(config *ProxiedTraefikConfig) []string {
 	}
 	sort.Strings(keys)
 	return keys
+}
+
+// TestConfigProxyWritesChainsByObjectName covers issue #93: a chain assigned
+// in the UI was written out under its display name and referenced its members
+// by theirs, so Traefik had nothing to resolve; the members themselves were
+// never written out at all.
+func TestConfigProxyWritesChainsByObjectName(t *testing.T) {
+	db := newTestDB(t)
+	cm := newTestConfigManager(t)
+
+	const (
+		resourceID = "res-1"
+		routerID   = "router-1"
+		chainID    = "external-chain"
+		allowID    = "allow-list"
+		rateID     = "rate-limit"
+		unusedID   = "in-flight-req"
+	)
+
+	if _, err := db.Exec(
+		`INSERT INTO resources (id, pangolin_router_id, host, service_id, org_id, site_id, status, entrypoints)
+		 VALUES (?, ?, 'app.example.com', 'app-svc', 'org', 'site', 'active', 'websecure')`,
+		resourceID, routerID,
+	); err != nil {
+		t.Fatalf("insert resource: %v", err)
+	}
+
+	middlewares := []struct{ id, name, typ, config string }{
+		{chainID, "External Chain", "chain", `{"middlewares":["Allow List","Rate Limit","chain-internal@file"]}`},
+		{allowID, "Allow List", "ipAllowList", `{"sourceRange":["10.0.0.0/8"]}`},
+		{rateID, "Rate Limit", "rateLimit", `{"average":100,"burst":50}`},
+		{unusedID, "In Flight Req", "inFlightReq", `{"amount":10}`},
+	}
+	for _, mw := range middlewares {
+		if _, err := db.Exec(
+			`INSERT INTO middlewares (id, name, type, config) VALUES (?, ?, ?, ?)`,
+			mw.id, mw.name, mw.typ, mw.config,
+		); err != nil {
+			t.Fatalf("insert middleware %s: %v", mw.id, err)
+		}
+	}
+	// Only the chain is assigned to the resource.
+	if _, err := db.Exec(
+		`INSERT INTO resource_middlewares (resource_id, middleware_id, priority) VALUES (?, ?, 100)`,
+		resourceID, chainID,
+	); err != nil {
+		t.Fatalf("insert resource_middlewares: %v", err)
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"http": map[string]interface{}{
+				"middlewares": map[string]interface{}{},
+				"routers": map[string]interface{}{
+					routerID: map[string]interface{}{
+						"rule":        "Host(`app.example.com`)",
+						"service":     "app-svc",
+						"entryPoints": []string{"websecure"},
+					},
+				},
+				"services": map[string]interface{}{
+					"app-svc": map[string]interface{}{
+						"loadBalancer": map[string]interface{}{
+							"servers": []map[string]string{{"url": "http://10.0.0.1:80"}},
+						},
+					},
+				},
+			},
+		})
+	}))
+	defer server.Close()
+
+	cp := NewConfigProxy(db, cm, server.URL)
+	cp.httpClient = server.Client()
+
+	config, err := cp.GetMergedConfig()
+	if err != nil {
+		t.Fatalf("GetMergedConfig() error = %v", err)
+	}
+
+	// The chain and the middlewares it references are all declared, keyed by id.
+	for _, want := range []string{chainID, allowID, rateID} {
+		if _, ok := config.HTTP.Middlewares[want]; !ok {
+			t.Errorf("middleware %q is missing from the config; middlewares present: %v", want, middlewareKeys(config))
+		}
+	}
+	// A middleware neither assigned nor referenced stays out.
+	if _, ok := config.HTTP.Middlewares[unusedID]; ok {
+		t.Errorf("middleware %q is assigned to nothing and referenced by nothing; it must not be written out", unusedID)
+	}
+
+	// The chain's own references resolve to the declared names.
+	chain, ok := config.HTTP.Middlewares[chainID].(map[string]interface{})
+	if !ok {
+		t.Fatalf("middleware %q = %#v, want a map keyed by middleware type", chainID, config.HTTP.Middlewares[chainID])
+	}
+	chainCfg, ok := chain["chain"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("middleware %q = %#v, want a chain entry", chainID, chain)
+	}
+	gotRefs := toStrings(t, chainCfg["middlewares"])
+	wantRefs := []string{allowID, rateID, "chain-internal@file"}
+	if len(gotRefs) != len(wantRefs) {
+		t.Fatalf("chain references = %v, want %v", gotRefs, wantRefs)
+	}
+	for i := range wantRefs {
+		if gotRefs[i] != wantRefs[i] {
+			t.Errorf("chain reference %d = %q, want %q", i, gotRefs[i], wantRefs[i])
+		}
+	}
+
+	// The router names the chain the way the config declares it.
+	router, ok := config.HTTP.Routers[routerID].(*OrderedRouter)
+	if !ok {
+		t.Fatalf("router %q = %#v, want an *OrderedRouter", routerID, config.HTTP.Routers[routerID])
+	}
+	if len(router.Middlewares) != 1 || router.Middlewares[0] != chainID {
+		t.Errorf("router middlewares = %v, want [%q]", router.Middlewares, chainID)
+	}
+
+	// Nothing emitted may carry a character Traefik will not resolve.
+	assertResolvableNames(t, config)
+}
+
+// toStrings reads a JSON array of strings out of a decoded config.
+func toStrings(t *testing.T, value interface{}) []string {
+	t.Helper()
+	switch typed := value.(type) {
+	case []string:
+		return typed
+	case []interface{}:
+		out := make([]string, 0, len(typed))
+		for _, entry := range typed {
+			s, ok := entry.(string)
+			if !ok {
+				t.Fatalf("list entry %#v is not a string", entry)
+			}
+			out = append(out, s)
+		}
+		return out
+	default:
+		t.Fatalf("value %#v is not a list of strings", value)
+		return nil
+	}
+}
+
+var traefikNamePattern = regexp.MustCompile(`^[A-Za-z0-9._-]+(@[A-Za-z0-9._-]+)?$`)
+
+// assertResolvableNames checks every middleware this service declares, and
+// every reference to one, against the characters Traefik accepts in a name,
+// and checks that each reference resolves to something.
+func assertResolvableNames(t *testing.T, config *ProxiedTraefikConfig) {
+	t.Helper()
+
+	declared := make(map[string]struct{}, len(config.HTTP.Middlewares))
+	for name := range config.HTTP.Middlewares {
+		if !traefikNamePattern.MatchString(name) {
+			t.Errorf("middleware is declared as %q, which Traefik cannot resolve", name)
+		}
+		declared[name] = struct{}{}
+	}
+
+	checkRef := func(where, ref string) {
+		if !traefikNamePattern.MatchString(ref) {
+			t.Errorf("%s references %q, which Traefik cannot resolve", where, ref)
+			return
+		}
+		if strings.Contains(ref, "@") {
+			// Another provider's middleware; this config does not declare it.
+			return
+		}
+		if _, ok := declared[ref]; !ok {
+			t.Errorf("%s references middleware %q, which the config does not declare", where, ref)
+		}
+	}
+
+	for name, entry := range config.HTTP.Middlewares {
+		mw, ok := entry.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		chainCfg, ok := mw["chain"].(map[string]interface{})
+		if !ok {
+			continue
+		}
+		for _, ref := range toStrings(t, chainCfg["middlewares"]) {
+			checkRef(fmt.Sprintf("chain %q", name), ref)
+		}
+	}
+
+	for name, entry := range config.HTTP.Routers {
+		router, ok := entry.(*OrderedRouter)
+		if !ok {
+			continue
+		}
+		for _, ref := range router.Middlewares {
+			checkRef(fmt.Sprintf("router %q", name), ref)
+		}
+	}
 }

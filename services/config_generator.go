@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/hhftechnology/middleware-manager/database"
-	"github.com/hhftechnology/middleware-manager/models" // Correct import for your models
 	"gopkg.in/yaml.v3"
 )
 
@@ -234,39 +233,22 @@ func (cg *ConfigGenerator) generateConfig() error {
 	return nil
 }
 
+// processMiddlewares writes every middleware this service owns into the file
+// configuration, keyed the way Traefik resolves it.
+//
+// The writer and the config proxy share loadMiddlewareRecords so a middleware
+// reaches Traefik under one name whichever path serves it; keying the file by
+// display name and the proxy by something else is how the two drifted apart.
 func (cg *ConfigGenerator) processMiddlewares(config *TraefikConfig) error {
-	rows, err := cg.db.Query("SELECT id, name, type, config FROM middlewares")
+	records, index, err := loadMiddlewareRecords(cg.db)
 	if err != nil {
-		return fmt.Errorf("failed to fetch middlewares: %w", err)
+		return err
 	}
-	defer rows.Close()
 
-	for rows.Next() {
-		var id, name, typ, configStr string
-		if err := rows.Scan(&id, &name, &typ, &configStr); err != nil {
-			// REPLACE: log.Printf("Failed to scan middleware: %v", err)
-			if shouldLog() {
-				log.Printf("Failed to scan middleware: %v", err)
-			}
-			continue
-		}
-		var middlewareConfig map[string]interface{}
-		if err := json.Unmarshal([]byte(configStr), &middlewareConfig); err != nil {
-			// REPLACE: log.Printf("Failed to parse middleware config for %s: %v", name, err)
-			if shouldLog() {
-				log.Printf("Failed to parse middleware config for %s: %v", name, err)
-			}
-			continue
-		}
-
-		// Use the centralized processing logic from models package
-		middlewareConfig = models.ProcessMiddlewareConfig(typ, middlewareConfig)
-
-		config.HTTP.Middlewares[name] = map[string]interface{}{
-			typ: middlewareConfig,
-		}
+	for _, rec := range records {
+		config.HTTP.Middlewares[rec.ObjectName] = middlewareEntryFor(rec, index)
 	}
-	return rows.Err()
+	return nil
 }
 
 // In services/config_generator.go
