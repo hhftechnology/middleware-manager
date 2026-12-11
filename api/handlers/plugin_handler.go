@@ -16,6 +16,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/hhftechnology/middleware-manager/models"
 	"github.com/hhftechnology/middleware-manager/services"
+	"github.com/hhftechnology/middleware-manager/util"
 	"gopkg.in/yaml.v3"
 )
 
@@ -25,7 +26,25 @@ type PluginHandler struct {
 	TraefikStaticConfigPath string
 	ConfigManager           *services.ConfigManager
 	pluginFetcher           *services.PluginFetcher
+
+	// staticConfigRoot is the directory the operator configured, and the only
+	// directory this handler will read or write a static configuration in.
+	//
+	// The path can be changed through the API, and the handler writes YAML to
+	// it. With no authentication in front of that, an unconstrained path means
+	// anyone who can reach the port can have this process overwrite any file
+	// it may write: a crontab, an authorized_keys file, another service's
+	// configuration. Fixing the directory at startup keeps the feature, which
+	// is pointing at a different static configuration in the mounted
+	// directory, and removes the arbitrary write.
+	staticConfigRoot string
 }
+
+// staticConfigExtensions are the formats Traefik reads a static configuration
+// from. Containment alone would still allow a caller to overwrite any file in
+// the configured directory, so the name has to look like a configuration file
+// as well.
+var staticConfigExtensions = []string{".yml", ".yaml", ".toml"}
 
 // NewPluginHandler creates a new plugin handler
 func NewPluginHandler(db *sql.DB, traefikStaticConfigPath string, configManager *services.ConfigManager) *PluginHandler {
@@ -33,6 +52,7 @@ func NewPluginHandler(db *sql.DB, traefikStaticConfigPath string, configManager 
 		DB:                      db,
 		TraefikStaticConfigPath: traefikStaticConfigPath,
 		ConfigManager:           configManager,
+		staticConfigRoot:        staticConfigRootFor(traefikStaticConfigPath),
 	}
 
 	// Initialize plugin fetcher with data source config
@@ -417,8 +437,11 @@ func (h *PluginHandler) UpdateTraefikStaticConfigPath(c *gin.Context) {
 		return
 	}
 
-	cleanPath := filepath.Clean(body.Path)
-	if cleanPath == "" || cleanPath == "." || cleanPath == "/" || strings.HasSuffix(cleanPath, "/") {
+	cleanPath, err := h.resolveStaticConfigPath(body.Path)
+	if err != nil {
+		// The reason is deliberately not echoed: it would tell an unauthenticated
+		// caller where the configured directory is and which paths exist.
+		log.Printf("Rejected static config path %q: %v", body.Path, err)
 		ResponseWithError(c, http.StatusBadRequest, "Invalid configuration path provided.")
 		return
 	}
@@ -431,6 +454,30 @@ func (h *PluginHandler) UpdateTraefikStaticConfigPath(c *gin.Context) {
 		"message": "Traefik static config path updated.",
 		"path":    cleanPath,
 	})
+}
+
+// staticConfigRootFor returns the directory a configured static configuration
+// path lives in, which becomes the only directory the handler will use. An
+// empty configured path leaves the root empty, and every path check then fails
+// closed: with nothing configured there is no directory a caller may write in.
+func staticConfigRootFor(configuredPath string) string {
+	if strings.TrimSpace(configuredPath) == "" {
+		return ""
+	}
+	return filepath.Dir(filepath.Clean(configuredPath))
+}
+
+// resolveStaticConfigPath accepts a caller's path only if it names a
+// configuration file inside the configured directory.
+func (h *PluginHandler) resolveStaticConfigPath(candidate string) (string, error) {
+	resolved, err := util.ContainedPath(h.staticConfigRoot, candidate)
+	if err != nil {
+		return "", err
+	}
+	if !util.HasExtension(resolved, staticConfigExtensions...) {
+		return "", fmt.Errorf("%q is not a static configuration file", filepath.Base(resolved))
+	}
+	return resolved, nil
 }
 
 // GetPluginUsage returns usage information for a specific plugin
@@ -488,6 +535,14 @@ func (h *PluginHandler) readTraefikStaticConfig(filePath string) (map[string]int
 }
 
 func (h *PluginHandler) writeTraefikStaticConfig(filePath string, config map[string]interface{}) error {
+	// Checked again at the write itself, not only where the path was accepted.
+	// Every caller passes h.TraefikStaticConfigPath, which the update endpoint
+	// already confines, but this is the function that does the writing and a
+	// future caller may not have gone through that endpoint.
+	if _, err := h.resolveStaticConfigPath(filePath); err != nil {
+		return fmt.Errorf("refusing to write outside the configured directory: %w", err)
+	}
+
 	updatedYaml, err := yaml.Marshal(config)
 	if err != nil {
 		return fmt.Errorf("failed to prepare updated Traefik configuration: %w", err)

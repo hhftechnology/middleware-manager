@@ -45,6 +45,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- The Traefik static configuration path can no longer be pointed anywhere on the filesystem. The endpoint that sets it accepted any absolute path from an unauthenticated request body, and the service then wrote YAML to it, so anyone who could reach the port could have the process overwrite any file it had permission to write. A path is now accepted only if it names a `.yml`, `.yaml` or `.toml` file inside the directory the operator configured, symlinks resolved, and the write itself checks again.
 - Cross-origin credentials can no longer be combined with a wildcard origin. With `ALLOW_CORS=true` and no `CORS_ORIGIN`, any origin may call the API but credentials are refused; with `CORS_ORIGIN` set, only those origins are allowed and credentials go with them. A literal `*` in `CORS_ORIGIN` is ignored rather than treated as a named origin.
 - A request id supplied by a caller is filtered and truncated before it is echoed or logged, so it cannot inject a header or split a log line.
 

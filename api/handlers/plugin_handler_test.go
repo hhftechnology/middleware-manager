@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -196,5 +197,149 @@ func TestPluginHandler_GetPluginUsage(t *testing.T) {
 	// Depending on fetcher configuration, this may be 404 or 500, but should not panic
 	if rec.Code != http.StatusOK && rec.Code != http.StatusNotFound && rec.Code != http.StatusInternalServerError {
 		t.Fatalf("unexpected status code %d", rec.Code)
+	}
+}
+
+// TestUpdateTraefikStaticConfigPathIsConfined covers the path that reaches a
+// file write. The endpoint takes a path from an unauthenticated request body
+// and the handler later writes YAML to it, so without containment anyone who
+// can reach the port could have this process overwrite any file it may write.
+func TestUpdateTraefikStaticConfigPathIsConfined(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	base := t.TempDir()
+	confDir := filepath.Join(base, "traefik")
+	if err := os.MkdirAll(confDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	configured := filepath.Join(confDir, "traefik.yml")
+	if err := os.WriteFile(configured, []byte("entryPoints: {}\n"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	outside := filepath.Join(base, "elsewhere.yml")
+	if err := os.WriteFile(outside, []byte("do-not-touch\n"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	tests := []struct {
+		name       string
+		path       string
+		wantStatus int
+		wantPath   string
+	}{
+		{
+			name:       "a sibling configuration in the same directory",
+			path:       filepath.Join(confDir, "traefik-static.yml"),
+			wantStatus: http.StatusOK,
+			wantPath:   filepath.Join(confDir, "traefik-static.yml"),
+		},
+		{
+			name:       "a bare file name is taken as relative to the directory",
+			path:       "other.yaml",
+			wantStatus: http.StatusOK,
+			wantPath:   filepath.Join(confDir, "other.yaml"),
+		},
+		{name: "a file outside the directory", path: outside, wantStatus: http.StatusBadRequest},
+		{name: "traversal out of the directory", path: "../elsewhere.yml", wantStatus: http.StatusBadRequest},
+		{name: "an absolute system path", path: "/etc/crontab", wantStatus: http.StatusBadRequest},
+		{name: "a crontab inside the directory", path: filepath.Join(confDir, "crontab"), wantStatus: http.StatusBadRequest},
+		{name: "an authorized_keys file inside the directory", path: filepath.Join(confDir, "authorized_keys"), wantStatus: http.StatusBadRequest},
+		{name: "the directory itself", path: confDir, wantStatus: http.StatusBadRequest},
+		{name: "empty", path: "", wantStatus: http.StatusBadRequest},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handler := NewPluginHandler(nil, configured, nil)
+
+			payload, err := json.Marshal(map[string]string{"path": tt.path})
+			if err != nil {
+				t.Fatalf("marshal: %v", err)
+			}
+			c, rec := testutil.NewContext(t, http.MethodPut, "/api/plugins/config-path", bytes.NewReader(payload))
+			c.Request.Header.Set("Content-Type", "application/json")
+
+			handler.UpdateTraefikStaticConfigPath(c)
+
+			if rec.Code != tt.wantStatus {
+				t.Fatalf("status = %d, want %d: %s", rec.Code, tt.wantStatus, rec.Body.String())
+			}
+			if tt.wantStatus != http.StatusOK {
+				// The stored path must be unchanged after a refusal, or the
+				// next write would still go to the rejected location.
+				if handler.TraefikStaticConfigPath != configured {
+					t.Errorf("stored path = %q, want it left at %q", handler.TraefikStaticConfigPath, configured)
+				}
+				// A refusal must not disclose where the directory is.
+				if strings.Contains(rec.Body.String(), confDir) {
+					t.Errorf("response body names the configured directory: %s", rec.Body.String())
+				}
+				return
+			}
+			if handler.TraefikStaticConfigPath != tt.wantPath {
+				t.Errorf("stored path = %q, want %q", handler.TraefikStaticConfigPath, tt.wantPath)
+			}
+		})
+	}
+}
+
+// TestWriteTraefikStaticConfigRefusesOutsideTheRoot covers the write itself,
+// not only the endpoint that sets the path.
+func TestWriteTraefikStaticConfigRefusesOutsideTheRoot(t *testing.T) {
+	base := t.TempDir()
+	confDir := filepath.Join(base, "traefik")
+	if err := os.MkdirAll(confDir, 0o755); err != nil {
+		t.Fatalf("mkdir: %v", err)
+	}
+	configured := filepath.Join(confDir, "traefik.yml")
+	if err := os.WriteFile(configured, []byte("entryPoints: {}\n"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	outside := filepath.Join(base, "elsewhere.yml")
+	if err := os.WriteFile(outside, []byte("do-not-touch\n"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	handler := NewPluginHandler(nil, configured, nil)
+
+	if err := handler.writeTraefikStaticConfig(outside, map[string]interface{}{"experimental": map[string]interface{}{}}); err == nil {
+		t.Fatal("writeTraefikStaticConfig() error = nil, want a refusal for a path outside the configured directory")
+	}
+	content, err := os.ReadFile(outside)
+	if err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if string(content) != "do-not-touch\n" {
+		t.Errorf("the file outside the directory was written: %q", string(content))
+	}
+
+	if err := handler.writeTraefikStaticConfig(configured, map[string]interface{}{"experimental": map[string]interface{}{}}); err != nil {
+		t.Errorf("writeTraefikStaticConfig() error = %v for the configured path, want it written", err)
+	}
+}
+
+// TestStaticConfigRootFor records that nothing configured means nothing
+// writable, rather than the process's working directory.
+func TestStaticConfigRootFor(t *testing.T) {
+	tests := []struct {
+		configured string
+		want       string
+	}{
+		{configured: "/etc/traefik/traefik.yml", want: "/etc/traefik"},
+		{configured: "/etc/traefik/../traefik/traefik.yml", want: "/etc/traefik"},
+		{configured: "", want: ""},
+		{configured: "   ", want: ""},
+	}
+	for _, tt := range tests {
+		if got := staticConfigRootFor(tt.configured); got != tt.want {
+			t.Errorf("staticConfigRootFor(%q) = %q, want %q", tt.configured, got, tt.want)
+		}
+	}
+
+	// With no root, every candidate is refused: there is no directory a caller
+	// may write in.
+	handler := NewPluginHandler(nil, "", nil)
+	if _, err := handler.resolveStaticConfigPath("traefik.yml"); err == nil {
+		t.Error("resolveStaticConfigPath() error = nil with no configured directory, want a refusal")
 	}
 }
