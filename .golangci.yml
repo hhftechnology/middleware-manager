@@ -1,0 +1,66 @@
+# golangci-lint configuration.
+#
+# Without this file the run depends on whichever defaults the installed version
+# happens to carry, so a new release can change what CI enforces without a
+# commit. The set below is explicit, and the only exclusions are ones with a
+# reason written next to them.
+version: "2"
+
+run:
+  timeout: 10m
+  tests: true
+
+linters:
+  default: none
+  enable:
+    - errcheck      # an ignored error is the failure mode this service has most of
+    - govet
+    - ineffassign
+    - staticcheck
+    - unused
+    - bodyclose     # a leaked response body holds a connection out of the pool
+    - rowserrcheck  # a query loop that ends early must report why
+    - sqlclosecheck
+    - nilerr        # returning nil after checking an error hides the error
+    - errorlint     # %v on an error drops the chain %w keeps
+    - copyloopvar
+    - durationcheck
+    - makezero
+    - usestdlibvars
+
+  settings:
+    errcheck:
+      # Closing something opened only for reading cannot fail in a way the
+      # caller can act on: the bytes are already read, and the handle is going
+      # away either way. Writing to it is different, so (*os.File).Close is NOT
+      # excluded, and every write path checks it.
+      exclude-functions:
+        - (*database/sql.Rows).Close
+        - (io.ReadCloser).Close
+        # Rollback after a committed transaction returns sql.ErrTxDone, which
+        # is the expected outcome of a deferred rollback, not a fault.
+        - (*database/sql.Tx).Rollback
+
+  exclusions:
+    # The two presets golangci-lint ships as defaults. Keeping them named here
+    # rather than inherited means the run does not change when the tool's
+    # defaults do.
+    presets:
+      - common-false-positives
+      - std-error-handling
+    rules:
+      # A test that ignores the error from writing its own fixture to a
+      # recorder, or from seeding its own table, fails on the assertion that
+      # follows. Requiring a check at every such call buys nothing and hides
+      # the assertions under error handling.
+      - path: _test\.go
+        linters:
+          - errcheck
+
+formatters:
+  enable:
+    - gofmt
+
+issues:
+  max-issues-per-linter: 0
+  max-same-issues: 0

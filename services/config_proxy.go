@@ -3,6 +3,7 @@ package services
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -239,7 +240,7 @@ func (cp *ConfigProxy) fetchPangolinConfig() (*ProxiedTraefikConfig, error) {
 
 	if resp.StatusCode != http.StatusOK {
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1*1024*1024)) // 1MB limit for error body
-		return nil, fmt.Errorf("Pangolin returned status %d: %s", resp.StatusCode, string(body))
+		return nil, fmt.Errorf("upstream returned status %d: %s", resp.StatusCode, string(body))
 	}
 
 	var config ProxiedTraefikConfig
@@ -593,7 +594,7 @@ func (cp *ConfigProxy) applyResourceOverrides(config *ProxiedTraefikConfig, reso
 			allAssigned = append(allAssigned, middlewareEntry{Name: mw.Name, Priority: mw.Priority})
 		}
 		for _, ext := range resource.ExternalMiddlewares {
-			allAssigned = append(allAssigned, middlewareEntry{Name: ext.Name, Priority: ext.Priority})
+			allAssigned = append(allAssigned, middlewareEntry(ext))
 		}
 		// Sort by priority (highest first) for consistent ordering
 		sort.SliceStable(allAssigned, func(i, j int) bool {
@@ -846,24 +847,29 @@ func (cp *ConfigProxy) fetchResourceData() ([]*resourceData, error) {
 	extRows, err := cp.db.Query(
 		"SELECT resource_id, middleware_name, priority FROM resource_external_middlewares ORDER BY resource_id, priority DESC",
 	)
+	// These assignments are failed closed. An incomplete read would emit a
+	// router with some of its middlewares missing, and a dropped middleware is
+	// often the one enforcing an allowlist or an auth step, so the caller gets
+	// an error and serves the last good config instead of a weakened one.
 	if err != nil {
-		log.Printf("Warning: failed to fetch external middlewares: %v", err)
-	} else {
-		defer extRows.Close()
-		for extRows.Next() {
-			var resID, name string
-			var priority int
-			if err := extRows.Scan(&resID, &name, &priority); err != nil {
-				log.Printf("Failed to scan external middleware: %v", err)
-				continue
-			}
-			if data, ok := resourceMap[resID]; ok {
-				data.ExternalMiddlewares = append(data.ExternalMiddlewares, externalMiddlewareRef{
-					Name:     name,
-					Priority: priority,
-				})
-			}
+		return nil, fmt.Errorf("failed to fetch external middlewares: %w", err)
+	}
+	defer extRows.Close()
+	for extRows.Next() {
+		var resID, name string
+		var priority int
+		if err := extRows.Scan(&resID, &name, &priority); err != nil {
+			return nil, fmt.Errorf("failed to scan external middleware: %w", err)
 		}
+		if data, ok := resourceMap[resID]; ok {
+			data.ExternalMiddlewares = append(data.ExternalMiddlewares, externalMiddlewareRef{
+				Name:     name,
+				Priority: priority,
+			})
+		}
+	}
+	if err := extRows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to read external middlewares: %w", err)
 	}
 
 	resources := make([]*resourceData, 0, len(resourceMap))
@@ -888,7 +894,7 @@ func (cp *ConfigProxy) loadGlobalMTLSConfig() (*mtlsConfigData, error) {
 		&middlewareRejectMessage, &middlewareRefreshInterval)
 
 	if err != nil {
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			return nil, nil
 		}
 		return nil, fmt.Errorf("failed to check mTLS config: %w", err)
@@ -1374,7 +1380,7 @@ func (cp *ConfigProxy) loadSecurityConfig() (*securityConfigData, error) {
 	)
 
 	if err != nil {
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			// Return defaults
 			return &securityConfigData{
 				TLSHardeningEnabled:  false,

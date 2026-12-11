@@ -694,3 +694,37 @@ func TestResourceWatcher_CreateWithDefaults(t *testing.T) {
 		t.Errorf("expected router_priority 100, got %d", priority)
 	}
 }
+
+// TestResourceWatcherActiveResourceIDsFailsClosed covers the list that decides
+// which resources get marked disabled. A read that ends early would look like
+// a shorter list, so resources the data source no longer mentions would stay
+// active and the failure would leave no trace.
+func TestResourceWatcherActiveResourceIDsFailsClosed(t *testing.T) {
+	db := newTestDB(t)
+	cm := newTestConfigManager(t)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(models.PangolinTraefikConfig{})
+	}))
+	defer server.Close()
+	setActiveDataSource(t, cm, "pangolin", server.URL, "", "")
+
+	watcher, err := NewResourceWatcher(db, cm)
+	if err != nil {
+		t.Fatalf("NewResourceWatcher() error = %v", err)
+	}
+
+	if _, err := watcher.activeResourceIDs(); err != nil {
+		t.Fatalf("activeResourceIDs() error = %v on a healthy database", err)
+	}
+
+	if _, err := db.Exec(`DROP TABLE resources`); err != nil {
+		t.Fatalf("drop resources: %v", err)
+	}
+	if _, err := watcher.activeResourceIDs(); err == nil {
+		t.Error("activeResourceIDs() error = nil, want an error when the table cannot be read")
+	}
+	if err := watcher.checkResources(); err == nil {
+		t.Error("checkResources() error = nil, want the failure to reach the caller")
+	}
+}

@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -202,7 +203,7 @@ func (h *PluginHandler) mergeWithLocalConfig(apiPlugins []models.PluginResponse,
 // getLocalInstalledPlugins reads the Traefik static config and returns installed plugins
 func (h *PluginHandler) getLocalInstalledPlugins() (map[string]map[string]interface{}, error) {
 	if h.TraefikStaticConfigPath == "" {
-		return nil, fmt.Errorf("Traefik static configuration path is not set")
+		return nil, errors.New("static configuration path for Traefik is not set")
 	}
 
 	cleanPath := filepath.Clean(h.TraefikStaticConfigPath)

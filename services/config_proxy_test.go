@@ -271,3 +271,47 @@ func serviceKeys(config *ProxiedTraefikConfig) []string {
 	sort.Strings(keys)
 	return keys
 }
+
+// TestConfigProxyFailsClosedOnUnreadableAssignments covers what happens when
+// the external middleware assignments cannot be read. Emitting the config
+// anyway would publish routers with some of their middlewares missing, and a
+// dropped middleware is often the one enforcing an allowlist or an auth step,
+// so the merge fails and the caller serves the last good config instead.
+func TestConfigProxyFailsClosedOnUnreadableAssignments(t *testing.T) {
+	db := newTestDB(t)
+	cm := newTestConfigManager(t)
+
+	if _, err := db.Exec(
+		`INSERT INTO resources (id, pangolin_router_id, host, service_id, org_id, site_id, status)
+		 VALUES ('res-1', 'router-1', 'app.example.com', 'svc', 'org', 'site', 'active')`,
+	); err != nil {
+		t.Fatalf("insert resource: %v", err)
+	}
+	if _, err := db.Exec(`DROP TABLE resource_external_middlewares`); err != nil {
+		t.Fatalf("drop resource_external_middlewares: %v", err)
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"http": map[string]interface{}{
+				"middlewares": map[string]interface{}{},
+				"routers":     map[string]interface{}{},
+				"services":    map[string]interface{}{},
+			},
+		})
+	}))
+	defer server.Close()
+
+	cp := NewConfigProxy(db, cm, server.URL)
+	cp.httpClient = server.Client()
+
+	if _, err := cp.fetchResourceData(); err == nil {
+		t.Fatal("fetchResourceData() error = nil, want an error when the assignments cannot be read")
+	}
+
+	config, err := cp.GetMergedConfig()
+	if err == nil {
+		t.Fatalf("GetMergedConfig() error = nil, want an error; it returned %#v", config)
+	}
+}

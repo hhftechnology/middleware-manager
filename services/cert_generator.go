@@ -425,6 +425,9 @@ func (cg *CertGenerator) GetClients() ([]models.MTLSClient, error) {
 
 		clients = append(clients, client)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to read client rows: %w", err)
+	}
 
 	return clients, nil
 }

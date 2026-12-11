@@ -3,6 +3,7 @@ package handlers
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -34,9 +35,10 @@ func (h *ServiceHandler) GetServices(c *gin.Context) {
 	// Filter by status - default to active only
 	statusFilter := c.DefaultQuery("status", "active")
 	statusCondition := "WHERE status = 'active'"
-	if statusFilter == "all" {
+	switch statusFilter {
+	case "all":
 		statusCondition = ""
-	} else if statusFilter == "disabled" {
+	case "disabled":
 		statusCondition = "WHERE status = 'disabled'"
 	}
 
@@ -208,7 +210,7 @@ func (h *ServiceHandler) GetService(c *gin.Context) {
 	}
 
 	rec, err := h.findServiceByID(id)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		ResponseWithError(c, http.StatusNotFound, "Service not found")
 		return
 	} else if err != nil {
@@ -259,7 +261,7 @@ func (h *ServiceHandler) UpdateService(c *gin.Context) {
 	}
 
 	rec, err := h.findServiceByID(id)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		ResponseWithError(c, http.StatusNotFound, "Service not found")
 		return
 	} else if err != nil {
@@ -354,7 +356,7 @@ func (h *ServiceHandler) DeleteService(c *gin.Context) {
 	}
 
 	rec, err := h.findServiceByID(id)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		ResponseWithError(c, http.StatusNotFound, "Service not found")
 		return
 	} else if err != nil {
@@ -456,7 +458,7 @@ func (h *ServiceHandler) AssignServiceToResource(c *gin.Context) {
 	var exists int
 	var status string
 	err := h.DB.QueryRow("SELECT 1, status FROM resources WHERE id = ?", resourceID).Scan(&exists, &status)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		ResponseWithError(c, http.StatusNotFound, "Resource not found")
 		return
 	} else if err != nil {
@@ -473,7 +475,7 @@ func (h *ServiceHandler) AssignServiceToResource(c *gin.Context) {
 
 	// Verify service exists (supports normalized IDs / provider suffixes)
 	serviceRec, err := h.findServiceByID(input.ServiceID)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		ResponseWithError(c, http.StatusNotFound, "Service not found")
 		return
 	} else if err != nil {
@@ -619,7 +621,7 @@ func (h *ServiceHandler) GetResourceService(c *gin.Context) {
 
 	var serviceID string
 	err := h.DB.QueryRow("SELECT service_id FROM resource_services WHERE resource_id = ?", resourceID).Scan(&serviceID)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		ResponseWithError(c, http.StatusNotFound, "No service assigned to this resource")
 		return
 	} else if err != nil {
@@ -631,7 +633,7 @@ func (h *ServiceHandler) GetResourceService(c *gin.Context) {
 	// Get service details
 	var name, typ, configStr string
 	err = h.DB.QueryRow("SELECT name, type, config FROM services WHERE id = ?", serviceID).Scan(&name, &typ, &configStr)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		ResponseWithError(c, http.StatusNotFound, "Service not found")
 		return
 	} else if err != nil {
@@ -695,7 +697,7 @@ func (h *ServiceHandler) findServiceByID(id string) (serviceRecord, error) {
 		if err == nil {
 			return rec, nil
 		}
-		if err != sql.ErrNoRows {
+		if !errors.Is(err, sql.ErrNoRows) {
 			return serviceRecord{}, err
 		}
 	}

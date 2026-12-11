@@ -198,11 +198,12 @@ func preserveTraefikValues(data interface{}) interface{} {
 					v[key] = boolVal
 				} else if strVal, ok := val.(string); ok {
 					// Convert string "true"/"false" to actual boolean if needed
-					if strVal == "true" {
+					switch strVal {
+					case "true":
 						v[key] = true
-					} else if strVal == "false" {
+					case "false":
 						v[key] = false
-					} else {
+					default:
 						v[key] = strVal // Keep as is if not a boolean string
 					}
 				} else {
@@ -479,8 +480,11 @@ func processPluginMiddleware(config *map[string]interface{}) {
 				}
 			}
 
-			// Process remaining fields
-			pluginConfig = preserveTraefikValues(pluginConfig).(map[string]interface{})
+			// preserveTraefikValues rewrites the map it is given in place, so
+			// the call matters and its return value does not: assigning it to
+			// this local changed nothing, and the whole config is processed
+			// again below in any case.
+			preserveTraefikValues(pluginConfig)
 		}
 	}
 

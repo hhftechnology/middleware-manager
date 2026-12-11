@@ -1,6 +1,7 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -141,7 +142,7 @@ func TestStaticFileServerResolveSymlink(t *testing.T) {
 		t.Fatalf("newStaticFileServer() error = %v", err)
 	}
 
-	if _, err := s.resolve("/escape.txt"); err != errOutsideRoot {
+	if _, err := s.resolve("/escape.txt"); !errors.Is(err, errOutsideRoot) {
 		t.Errorf("resolve(%q) error = %v, want errOutsideRoot: a symlink must not read outside the root", "/escape.txt", err)
 	}
 

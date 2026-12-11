@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Every direct dependency is on its latest release, which clears the outstanding security advisories (#116).
 - The built web UI is served by an in-repo handler rather than a third-party one, so an unknown path under `/api` always answers with JSON while every other unknown path serves the application and a deep link survives a reload.
 - The data-source connection test answers with an explicit `success` flag in both the pass and fail bodies, so a client reports the outcome from the payload rather than from transport state (#110).
+- Linting is pinned by a committed `.golangci.yml`, so what is enforced no longer changes when the tool's defaults do.
 - `ENABLE_FILE_CONFIG` is read once at startup and passed to the file generator, so one place decides whether `resource-overrides.yml` has a live writer.
 
 ### Removed
@@ -25,6 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Reads that feed a decision now fail closed. A truncated read of the external middleware assignments used to emit routers with middlewares missing, and a truncated read of the active resource list used to leave resources active that the data source no longer mentions; both now report the failure, and the proxy serves its last good configuration rather than a weakened one.
 - Testing a data source now probes it exactly the way real traffic reaches it. The API carried its own copy of the test, which had drifted from the one the rest of the service uses: it probed Traefik at a different endpoint and through a separate HTTP client, so a test could pass while traffic failed.
 - A resource with a custom service assigned is reachable again. Its router was pointed at the service by name while the service's own definition was left out of the configuration, so Traefik dropped the router and the resource went offline.
 - `ACTIVE_DATA_SOURCE` now reaches the component that owns the setting. It was read at startup and never consulted, so a deployment that set it ran against whichever source `config.json` named. Leaving it unset keeps the choice made in the UI.

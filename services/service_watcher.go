@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"strings"
@@ -110,6 +111,32 @@ func (sw *ServiceWatcher) Stop() {
 }
 
 // checkServices fetches services from the configured data source and updates the database
+// activeSyncedServiceIDs lists the ids of the active services that came from
+// the upstream data source. Only those are tracked for cleanup, so a service
+// created by hand is never removed because the data source does not mention
+// it. As with the resource watcher, a read that ends early is an error rather
+// than a shorter list.
+func (sw *ServiceWatcher) activeSyncedServiceIDs() ([]string, error) {
+	rows, err := sw.db.Query("SELECT id FROM services WHERE status = 'active' AND source_type = 'pangolin'")
+	if err != nil {
+		return nil, fmt.Errorf("failed to query existing services: %w", err)
+	}
+	defer rows.Close()
+
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("failed to scan service id: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to read existing services: %w", err)
+	}
+	return ids, nil
+}
+
 func (sw *ServiceWatcher) checkServices() error {
 
 	// Create a context with timeout for the operation
@@ -123,22 +150,10 @@ func (sw *ServiceWatcher) checkServices() error {
 	}
 
 	// Get all existing active Pangolin-synced services from the database
-	// We only track Pangolin-synced services for cleanup (source_type = 'pangolin')
-	var existingServices []string
-	rows, err := sw.db.Query("SELECT id FROM services WHERE status = 'active' AND source_type = 'pangolin'")
+	existingServices, err := sw.activeSyncedServiceIDs()
 	if err != nil {
-		return fmt.Errorf("failed to query existing services: %w", err)
+		return err
 	}
-
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			log.Printf("Error scanning service ID: %v", err)
-			continue
-		}
-		existingServices = append(existingServices, id)
-	}
-	rows.Close()
 
 	// Keep track of services we find
 	foundServices := make(map[string]bool)
@@ -210,7 +225,7 @@ func (sw *ServiceWatcher) updateOrCreateService(service models.Service) error {
 		}
 		// Service exists and hasn't changed, skip update
 		return nil
-	} else if err != sql.ErrNoRows {
+	} else if !errors.Is(err, sql.ErrNoRows) {
 		// Unexpected error
 		return fmt.Errorf("error checking if service exists: %w", err)
 	}
@@ -441,7 +456,7 @@ func (sw *ServiceWatcher) createService(service models.Service) error {
 		if err == nil {
 			// Service exists, silently skip
 			return nil
-		} else if err != sql.ErrNoRows {
+		} else if !errors.Is(err, sql.ErrNoRows) {
 			// Unexpected error
 			return fmt.Errorf("error checking service existence in transaction: %w", err)
 		}

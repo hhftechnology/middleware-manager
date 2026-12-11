@@ -135,10 +135,11 @@ func TestPluginFetcher_RateLimiting(t *testing.T) {
 	callCount := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		callCount++
-		if r.URL.Path == "/api/http/middlewares" {
-			json.NewEncoder(w).Encode([]models.TraefikMiddleware{})
-		} else if r.URL.Path == "/api/overview" {
-			json.NewEncoder(w).Encode(models.TraefikPluginOverview{})
+		switch r.URL.Path {
+		case "/api/http/middlewares":
+			_ = json.NewEncoder(w).Encode([]models.TraefikMiddleware{})
+		case "/api/overview":
+			_ = json.NewEncoder(w).Encode(models.TraefikPluginOverview{})
 		}
 	}))
 	defer server.Close()
@@ -178,7 +179,7 @@ func TestPluginFetcher_GetCachedPlugins(t *testing.T) {
 
 	// Should return nil or empty when no cache
 	cached := fetcher.GetCachedPlugins()
-	if cached != nil && len(cached) > 0 {
+	if len(cached) > 0 {
 		t.Error("expected nil or empty cache initially")
 	}
 }
@@ -186,10 +187,11 @@ func TestPluginFetcher_GetCachedPlugins(t *testing.T) {
 // TestPluginFetcher_InvalidateCache tests cache invalidation
 func TestPluginFetcher_InvalidateCache(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/http/middlewares" {
-			json.NewEncoder(w).Encode([]models.TraefikMiddleware{})
-		} else if r.URL.Path == "/api/overview" {
-			json.NewEncoder(w).Encode(models.TraefikPluginOverview{})
+		switch r.URL.Path {
+		case "/api/http/middlewares":
+			_ = json.NewEncoder(w).Encode([]models.TraefikMiddleware{})
+		case "/api/overview":
+			_ = json.NewEncoder(w).Encode(models.TraefikPluginOverview{})
 		}
 	}))
 	defer server.Close()
@@ -209,7 +211,7 @@ func TestPluginFetcher_InvalidateCache(t *testing.T) {
 
 	// Cache should be empty
 	cached := fetcher.GetCachedPlugins()
-	if cached != nil && len(cached) > 0 {
+	if len(cached) > 0 {
 		t.Error("expected nil or empty cache after invalidation")
 	}
 }

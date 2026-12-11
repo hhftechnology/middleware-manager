@@ -65,9 +65,7 @@ func normalizeIDInternal(id string) string {
 		// Handle redirect suffixes in routers
 		if strings.Contains(baseName, "-redirect") {
 			// Normalize router-redirect-auth to router-redirect
-			if strings.HasSuffix(baseName, "-auth") {
-				baseName = strings.TrimSuffix(baseName, "-auth")
-			}
+			baseName = strings.TrimSuffix(baseName, "-auth")
 		}
 	}
 

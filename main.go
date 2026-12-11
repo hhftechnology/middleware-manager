@@ -125,7 +125,12 @@ func main() {
 		log.Fatalf("Failed to initialize config manager: %v", err)
 	}
 
-	configManager.EnsureDefaultDataSources(cfg.PangolinAPIURL, cfg.TraefikAPIURL)
+	if err := configManager.EnsureDefaultDataSources(cfg.PangolinAPIURL, cfg.TraefikAPIURL); err != nil {
+		// Not fatal: the stored config may already name usable sources, and
+		// the service is more useful running with a warning than refusing to
+		// start because it could not write a default it may not need.
+		log.Printf("Warning: could not write the default data sources: %v", err)
+	}
 
 	// The config manager owns which data source is active. ACTIVE_DATA_SOURCE
 	// is an explicit override for a deployment that pins it; when unset, the

@@ -3,6 +3,7 @@ package handlers
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -190,7 +191,7 @@ func (h *MiddlewareHandler) GetMiddleware(c *gin.Context) {
 
 	var name, typ, configStr string
 	err := h.DB.QueryRow("SELECT name, type, config FROM middlewares WHERE id = ?", id).Scan(&name, &typ, &configStr)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		ResponseWithError(c, http.StatusNotFound, "Middleware not found")
 		return
 	} else if err != nil {
@@ -241,7 +242,7 @@ func (h *MiddlewareHandler) UpdateMiddleware(c *gin.Context) {
 	// Check if middleware exists
 	var exists int
 	err := h.DB.QueryRow("SELECT 1 FROM middlewares WHERE id = ?", id).Scan(&exists)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		ResponseWithError(c, http.StatusNotFound, "Middleware not found")
 		return
 	} else if err != nil {

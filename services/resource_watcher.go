@@ -115,6 +115,32 @@ func (rw *ResourceWatcher) Stop() {
 }
 
 // checkResources fetches resources from the configured data source and updates the database
+// activeResourceIDs lists the ids of the resources currently marked active.
+//
+// The list decides which resources get marked disabled when the data source no
+// longer mentions them, so a read that ends early must not be mistaken for a
+// shorter list: every failure is returned rather than logged and skipped.
+func (rw *ResourceWatcher) activeResourceIDs() ([]string, error) {
+	rows, err := rw.db.Query("SELECT id FROM resources WHERE status = 'active'")
+	if err != nil {
+		return nil, fmt.Errorf("failed to query existing resources: %w", err)
+	}
+	defer rows.Close()
+
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("failed to scan resource id: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to read existing resources: %w", err)
+	}
+	return ids, nil
+}
+
 func (rw *ResourceWatcher) checkResources() error {
 
 	// Create a context with timeout for the operation
@@ -128,21 +154,10 @@ func (rw *ResourceWatcher) checkResources() error {
 	}
 
 	// Get all existing resources from the database
-	var existingResources []string
-	rows, err := rw.db.Query("SELECT id FROM resources WHERE status = 'active'")
+	existingResources, err := rw.activeResourceIDs()
 	if err != nil {
-		return fmt.Errorf("failed to query existing resources: %w", err)
+		return err
 	}
-
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			log.Printf("Error scanning resource ID: %v", err)
-			continue
-		}
-		existingResources = append(existingResources, id)
-	}
-	rows.Close()
 
 	// Keep track of resources we find (by internal ID)
 	foundInternalIDs := make(map[string]bool)

@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"database/sql"
+	"errors"
 	"log"
 	"net/http"
 
@@ -45,7 +46,7 @@ func (h *SecurityHandler) GetConfig(c *gin.Context) {
 	)
 
 	if err != nil {
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			// Return defaults
 			config = models.SecurityConfig{
 				ID:                   1,
@@ -198,7 +199,7 @@ func (h *SecurityHandler) UpdateResourceTLSHardening(c *gin.Context) {
 	var mtlsEnabled int
 	err := h.DB.QueryRow("SELECT COALESCE(mtls_enabled, 0) FROM resources WHERE id = ?", resourceID).Scan(&mtlsEnabled)
 	if err != nil {
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			ResponseWithError(c, http.StatusNotFound, "Resource not found")
 			return
 		}
@@ -251,7 +252,7 @@ func (h *SecurityHandler) UpdateResourceSecureHeaders(c *gin.Context) {
 	// Check if global secure headers is enabled
 	var globalEnabled int
 	err := h.DB.QueryRow("SELECT COALESCE(secure_headers_enabled, 0) FROM security_config WHERE id = 1").Scan(&globalEnabled)
-	if err != nil && err != sql.ErrNoRows {
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		log.Printf("Error checking global secure headers status: %v", err)
 		ResponseWithError(c, http.StatusInternalServerError, "Failed to check global configuration")
 		return

@@ -3,6 +3,7 @@ package handlers
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -42,7 +43,7 @@ func (h *ConfigHandler) UpdateRouterPriority(c *gin.Context) {
 	var exists int
 	var status string
 	err := h.DB.QueryRow("SELECT 1, status FROM resources WHERE id = ?", id).Scan(&exists, &status)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		ResponseWithError(c, http.StatusNotFound, "Resource not found")
 		return
 	} else if err != nil {
@@ -128,7 +129,7 @@ func (h *ConfigHandler) UpdateHTTPConfig(c *gin.Context) {
 	var exists int
 	var status string
 	err := h.DB.QueryRow("SELECT 1, status FROM resources WHERE id = ?", id).Scan(&exists, &status)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		ResponseWithError(c, http.StatusNotFound, "Resource not found")
 		return
 	} else if err != nil {
@@ -220,7 +221,7 @@ func (h *ConfigHandler) UpdateTLSConfig(c *gin.Context) {
 	var exists int
 	var status string
 	err := h.DB.QueryRow("SELECT 1, status FROM resources WHERE id = ?", id).Scan(&exists, &status)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		ResponseWithError(c, http.StatusNotFound, "Resource not found")
 		return
 	} else if err != nil {
@@ -309,7 +310,7 @@ func (h *ConfigHandler) UpdateTCPConfig(c *gin.Context) {
 	var exists int
 	var status string
 	err := h.DB.QueryRow("SELECT 1, status FROM resources WHERE id = ?", id).Scan(&exists, &status)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		ResponseWithError(c, http.StatusNotFound, "Resource not found")
 		return
 	} else if err != nil {
@@ -410,7 +411,7 @@ func (h *ConfigHandler) UpdateMTLSConfig(c *gin.Context) {
 	var exists int
 	var status string
 	err := h.DB.QueryRow("SELECT 1, status FROM resources WHERE id = ?", id).Scan(&exists, &status)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		ResponseWithError(c, http.StatusNotFound, "Resource not found")
 		return
 	} else if err != nil {
@@ -537,7 +538,7 @@ func (h *ConfigHandler) UpdateMTLSWhitelistConfig(c *gin.Context) {
 	// Verify resource exists and is active
 	var status string
 	err := h.DB.QueryRow("SELECT status FROM resources WHERE id = ?", id).Scan(&status)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		ResponseWithError(c, http.StatusNotFound, "Resource not found")
 		return
 	} else if err != nil {
@@ -667,7 +668,7 @@ func (h *ConfigHandler) UpdateHeadersConfig(c *gin.Context) {
 	var exists int
 	var status string
 	err := h.DB.QueryRow("SELECT 1, status FROM resources WHERE id = ?", id).Scan(&exists, &status)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		ResponseWithError(c, http.StatusNotFound, "Resource not found")
 		return
 	} else if err != nil {

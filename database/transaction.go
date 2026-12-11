@@ -30,7 +30,10 @@ func (db *DB) WithTransaction(fn TxFn) error {
 	if err := fn(tx); err != nil {
 		if rbErr := tx.Rollback(); rbErr != nil {
 			log.Printf("Warning: Rollback failed: %v (original error: %v)", rbErr, err)
-			return fmt.Errorf("rollback failed: %v (original error: %w)", rbErr, err)
+			// Both errors are wrapped: the caller needs the original to
+			// decide what to do, and the rollback failure to know the
+			// transaction may still be open.
+			return fmt.Errorf("%w (rollback also failed: %w)", err, rbErr)
 		}
 		log.Printf("Transaction rolled back due to error: %v", err)
 		return err

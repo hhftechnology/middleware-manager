@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -200,6 +201,11 @@ func (h *ResourceHandler) GetResources(c *gin.Context) {
 				}
 				extMap[resID] = append(extMap[resID], fmt.Sprintf("%s:%d:%s", name, priority, provider))
 			}
+			// A loop that stops early otherwise looks like a resource with no
+			// external middlewares, which is indistinguishable from the truth.
+			if err := extRows.Err(); err != nil {
+				log.Printf("Warning: reading external middlewares ended early, some resources may show none: %v", err)
+			}
 			for i, res := range resources {
 				if parts, ok := extMap[res["id"].(string)]; ok {
 					resources[i]["external_middlewares"] = strings.Join(parts, ",")
@@ -254,7 +260,7 @@ func (h *ResourceHandler) GetResource(c *gin.Context) {
 		&tlsHardeningEnabled, &secureHeadersEnabled,
 		&middlewares)
 
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		ResponseWithError(c, http.StatusNotFound, fmt.Sprintf("Resource not found: %s", id))
 		return
 	} else if err != nil {
@@ -335,6 +341,9 @@ func (h *ResourceHandler) GetResource(c *gin.Context) {
 			}
 			extParts = append(extParts, fmt.Sprintf("%s:%d:%s", name, priority, provider))
 		}
+		if err := extRows.Err(); err != nil {
+			log.Printf("Warning: reading external middlewares for resource %s ended early: %v", id, err)
+		}
 		resource["external_middlewares"] = strings.Join(extParts, ",")
 	}
 
@@ -352,7 +361,7 @@ func (h *ResourceHandler) DeleteResource(c *gin.Context) {
 	// Check if resource exists and its status
 	var status string
 	err := h.DB.QueryRow("SELECT status FROM resources WHERE id = ?", id).Scan(&status)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		ResponseWithError(c, http.StatusNotFound, "Resource not found")
 		return
 	} else if err != nil {
@@ -486,6 +495,14 @@ func (h *ResourceHandler) DeleteDisabledResources(c *gin.Context) {
 			allowed[rid] = struct{}{}
 		}
 	}
+	// This decides which resources are allowed to be deleted, so a truncated
+	// read must not be mistaken for "none of them qualify".
+	if err := rows.Err(); err != nil {
+		txErr = err
+		log.Printf("Error reading resource statuses: %v", err)
+		ResponseWithError(c, http.StatusInternalServerError, "Database error")
+		return
+	}
 
 	// Filter IDs to disabled ones
 	disabledIDs := make([]string, 0, len(allowed))
@@ -572,7 +589,7 @@ func (h *ResourceHandler) AssignMiddleware(c *gin.Context) {
 	var exists int
 	var status string
 	err := h.DB.QueryRow("SELECT 1, status FROM resources WHERE id = ?", resourceID).Scan(&exists, &status)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		ResponseWithError(c, http.StatusNotFound, "Resource not found")
 		return
 	} else if err != nil {
@@ -589,7 +606,7 @@ func (h *ResourceHandler) AssignMiddleware(c *gin.Context) {
 
 	// Verify middleware exists
 	err = h.DB.QueryRow("SELECT 1 FROM middlewares WHERE id = ?", input.MiddlewareID).Scan(&exists)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		ResponseWithError(c, http.StatusNotFound, "Middleware not found")
 		return
 	} else if err != nil {
@@ -686,7 +703,7 @@ func (h *ResourceHandler) AssignMultipleMiddlewares(c *gin.Context) {
 	var exists int
 	var status string
 	err := h.DB.QueryRow("SELECT 1, status FROM resources WHERE id = ?", resourceID).Scan(&exists, &status)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		ResponseWithError(c, http.StatusNotFound, "Resource not found")
 		return
 	} else if err != nil {
@@ -731,7 +748,7 @@ func (h *ResourceHandler) AssignMultipleMiddlewares(c *gin.Context) {
 		// Verify middleware exists
 		var middlewareExists int
 		err := h.DB.QueryRow("SELECT 1 FROM middlewares WHERE id = ?", mw.MiddlewareID).Scan(&middlewareExists)
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			// Skip this middleware but don't fail the entire request
 			log.Printf("Middleware %s not found, skipping", mw.MiddlewareID)
 			continue
@@ -895,7 +912,7 @@ func (h *ResourceHandler) AssignExternalMiddleware(c *gin.Context) {
 	var exists int
 	var status string
 	err := h.DB.QueryRow("SELECT 1, status FROM resources WHERE id = ?", resourceID).Scan(&exists, &status)
-	if err == sql.ErrNoRows {
+	if errors.Is(err, sql.ErrNoRows) {
 		ResponseWithError(c, http.StatusNotFound, "Resource not found")
 		return
 	} else if err != nil {
@@ -1057,6 +1074,11 @@ func (h *ResourceHandler) GetExternalMiddlewares(c *gin.Context) {
 			"provider":        provider,
 			"created_at":      createdAt,
 		})
+	}
+	if err := rows.Err(); err != nil {
+		log.Printf("Error reading external middlewares: %v", err)
+		ResponseWithError(c, http.StatusInternalServerError, "Failed to fetch external middlewares")
+		return
 	}
 
 	if externalMiddlewares == nil {

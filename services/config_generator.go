@@ -3,6 +3,7 @@ package services
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -284,7 +285,7 @@ func (cg *ConfigGenerator) processMTLSOptions(config *TraefikConfig) error {
 	`).Scan(&enabled, &caCertPath, &middlewareRules, &middlewareRequestHeaders,
 		&middlewareRejectMessage, &middlewareRefreshInterval)
 	if err != nil {
-		if err == sql.ErrNoRows {
+		if errors.Is(err, sql.ErrNoRows) {
 			// No mTLS config, skip
 			return nil
 		}

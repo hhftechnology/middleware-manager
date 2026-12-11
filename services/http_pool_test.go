@@ -138,9 +138,12 @@ func TestHTTPClientTimeout(t *testing.T) {
 	// Create client with very short timeout
 	client := HTTPClientWithTimeout(100 * time.Millisecond)
 
-	_, err := client.Get(server.URL)
+	resp, err := client.Get(server.URL)
 	if err == nil {
-		t.Error("Expected timeout error, got nil")
+		// Unreachable unless the timeout stopped working, but a response here
+		// holds a connection out of the pool until its body is closed.
+		resp.Body.Close()
+		t.Error("client.Get() error = nil, want a timeout")
 	}
 }
 
