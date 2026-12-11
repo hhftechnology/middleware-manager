@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -230,5 +231,119 @@ func TestDataSourceHandler_TestDataSourceConnection_NotFound(t *testing.T) {
 
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("expected 404, got %d", rec.Code)
+	}
+}
+
+// TestDataSourceHandler_TestDataSourceConnection covers the connection test.
+// The body carries an explicit success flag in both directions, so a client
+// can report the outcome from the payload rather than inferring it from
+// transport state, and the handler delegates to the config manager so the test
+// reaches the data source exactly the way real traffic does.
+func TestDataSourceHandler_TestDataSourceConnection(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	reachable := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"http":{}}`))
+	}))
+	defer reachable.Close()
+
+	refusing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	defer refusing.Close()
+
+	unreachable := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+	unreachableURL := unreachable.URL
+	unreachable.Close()
+
+	tests := []struct {
+		name        string
+		sourceName  string
+		body        map[string]interface{}
+		wantStatus  int
+		wantSuccess bool
+	}{
+		{
+			name:        "reachable source",
+			sourceName:  "pangolin",
+			body:        map[string]interface{}{"type": "pangolin", "url": reachable.URL},
+			wantStatus:  http.StatusOK,
+			wantSuccess: true,
+		},
+		{
+			name:        "source answering with an error status",
+			sourceName:  "pangolin",
+			body:        map[string]interface{}{"type": "pangolin", "url": refusing.URL},
+			wantStatus:  http.StatusBadRequest,
+			wantSuccess: false,
+		},
+		{
+			name:        "unreachable source",
+			sourceName:  "pangolin",
+			body:        map[string]interface{}{"type": "pangolin", "url": unreachableURL},
+			wantStatus:  http.StatusBadRequest,
+			wantSuccess: false,
+		},
+		{
+			name:        "unsupported type",
+			sourceName:  "pangolin",
+			body:        map[string]interface{}{"type": "nonsense", "url": reachable.URL},
+			wantStatus:  http.StatusBadRequest,
+			wantSuccess: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cm := testutil.NewTestConfigManager(t)
+			handler := NewDataSourceHandler(cm)
+
+			payload, err := json.Marshal(tt.body)
+			if err != nil {
+				t.Fatalf("marshal body: %v", err)
+			}
+			c, rec := testutil.NewContext(t, http.MethodPost, "/api/datasource/"+tt.sourceName+"/test", bytes.NewReader(payload))
+			c.Request.Header.Set("Content-Type", "application/json")
+			c.Params = gin.Params{{Key: "name", Value: tt.sourceName}}
+
+			handler.TestDataSourceConnection(c)
+
+			if rec.Code != tt.wantStatus {
+				t.Fatalf("status = %d, want %d: %s", rec.Code, tt.wantStatus, rec.Body.String())
+			}
+			var response map[string]interface{}
+			if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+				t.Fatalf("parse response %q: %v", rec.Body.String(), err)
+			}
+			got, ok := response["success"]
+			if !ok {
+				t.Fatalf("response %q carries no success flag", rec.Body.String())
+			}
+			if got != tt.wantSuccess {
+				t.Errorf("success = %v, want %v (body %q)", got, tt.wantSuccess, rec.Body.String())
+			}
+			if response["name"] != tt.sourceName {
+				t.Errorf("name = %v, want %q", response["name"], tt.sourceName)
+			}
+		})
+	}
+}
+
+// TestDataSourceHandler_TestDataSourceConnectionUnknownName covers an empty
+// body, which means "test the source already stored under this name".
+func TestDataSourceHandler_TestDataSourceConnectionUnknownName(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	cm := testutil.NewTestConfigManager(t)
+	handler := NewDataSourceHandler(cm)
+
+	c, rec := testutil.NewContext(t, http.MethodPost, "/api/datasource/absent/test", nil)
+	c.Params = gin.Params{{Key: "name", Value: "absent"}}
+
+	handler.TestDataSourceConnection(c)
+
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want %d: %s", rec.Code, http.StatusNotFound, rec.Body.String())
 	}
 }

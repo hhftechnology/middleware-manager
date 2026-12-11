@@ -1,11 +1,9 @@
 package handlers
 
 import (
-	"context"
 	"fmt"
 	"log"
 	"net/http"
-	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/hhftechnology/middleware-manager/models"
@@ -132,62 +130,27 @@ func (h *DataSourceHandler) TestDataSourceConnection(c *gin.Context) {
 		}
 	}
 
-	// Create a context with timeout
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	// Test the connection with endpoints that work
-	err := testDataSourceConnection(ctx, config)
-	if err != nil {
+	// The config manager owns how a data source is reached, so it owns the
+	// connection test too. This handler used to carry its own copy, which had
+	// drifted: it probed Traefik at /api/http/routers rather than /api/version
+	// and used a fresh http.Client rather than the shared pooled one, so the
+	// result of a test did not always match the result of real traffic.
+	if err := h.ConfigManager.TestDataSourceConnection(config); err != nil {
 		log.Printf("Connection test failed for %s: %v", name, err)
-		ResponseWithError(c, http.StatusBadRequest, fmt.Sprintf("Connection test failed: %v", err))
+		// The status stays 4xx for clients that read it, and the body carries
+		// an explicit success flag so a client can map the outcome from the
+		// payload rather than from transport state.
+		c.JSON(http.StatusBadRequest, gin.H{
+			"success": false,
+			"name":    name,
+			"error":   fmt.Sprintf("Connection test failed: %v", err),
+		})
 		return
 	}
 
 	c.JSON(http.StatusOK, gin.H{
+		"success": true,
 		"message": "Connection test successful",
 		"name":    name,
 	})
-}
-
-// testDataSourceConnection tests the connection to a data source using different endpoints
-// based on the data source type
-func testDataSourceConnection(ctx context.Context, config models.DataSourceConfig) error {
-	client := &http.Client{
-		Timeout: 5 * time.Second,
-	}
-
-	var url string
-	switch config.Type {
-	case models.PangolinAPI:
-		// Use traefik-config endpoint instead of status to test Pangolin
-		url = config.URL + "/traefik-config"
-	case models.TraefikAPI:
-		// Use http/routers endpoint to test Traefik
-		url = config.URL + "/api/http/routers"
-	default:
-		return fmt.Errorf("unsupported data source type: %s", config.Type)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
-	}
-
-	// Add basic auth if configured
-	if config.BasicAuth.Username != "" {
-		req.SetBasicAuth(config.BasicAuth.Username, config.BasicAuth.Password)
-	}
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("connection failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode >= 400 {
-		return fmt.Errorf("API returned status code: %d", resp.StatusCode)
-	}
-
-	return nil
 }
