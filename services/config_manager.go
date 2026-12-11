@@ -233,6 +233,23 @@ func (cm *ConfigManager) SetActiveDataSource(name string) error {
 	return cm.saveConfig()
 }
 
+// ApplyActiveDataSourceOverride points the active data source at name when
+// name is not empty, and does nothing when it is.
+//
+// ACTIVE_DATA_SOURCE used to be read into the application configuration and
+// then never consulted, so setting it changed nothing: the active source came
+// from config.json alone, and a deployment that set the variable silently ran
+// against the other source. The variable now reaches the one component that
+// owns the setting, this manager, and only when it is explicitly set, so a
+// choice made in the UI survives a restart unless the operator has pinned the
+// source in the environment.
+func (cm *ConfigManager) ApplyActiveDataSourceOverride(name string) error {
+	if name == "" {
+		return nil
+	}
+	return cm.SetActiveDataSource(name)
+}
+
 // GetDataSources returns all configured data sources
 func (cm *ConfigManager) GetDataSources() map[string]models.DataSourceConfig {
 	cm.mu.RLock()

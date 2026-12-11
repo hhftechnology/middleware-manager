@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `ACTIVE_DATA_SOURCE` now reaches the component that owns the setting. It was read at startup and never consulted, so a deployment that set it ran against whichever source `config.json` named. Leaving it unset keeps the choice made in the UI.
 - The database is opened with write-ahead logging and a busy timeout actually in effect on every pooled connection; a build without CGO previously fell back to a rollback journal and no timeout, turning lock contention into errors instead of waits.
 
 - The `services` test package compiles again, so `go test ./...` reports its coverage and `golangci-lint` reports its findings instead of a single typecheck error.

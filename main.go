@@ -127,6 +127,13 @@ func main() {
 
 	configManager.EnsureDefaultDataSources(cfg.PangolinAPIURL, cfg.TraefikAPIURL)
 
+	// The config manager owns which data source is active. ACTIVE_DATA_SOURCE
+	// is an explicit override for a deployment that pins it; when unset, the
+	// choice persisted in config.json stands.
+	if err := configManager.ApplyActiveDataSourceOverride(cfg.ActiveDataSource); err != nil {
+		log.Printf("Warning: ACTIVE_DATA_SOURCE=%q was not applied: %v", cfg.ActiveDataSource, err)
+	}
+
 	stopChan := make(chan struct{})
 
 	resourceWatcher, err := services.NewResourceWatcher(db, configManager)
@@ -218,13 +225,15 @@ func loadConfiguration(debug bool) Configuration {
 	return Configuration{
 		PangolinAPIURL: getEnv("PANGOLIN_API_URL", "http://pangolin:3001/api/v1"),
 		// Default to in-network Traefik service; host.docker.internal often fails inside containers
-		TraefikAPIURL:           getEnv("TRAEFIK_API_URL", "http://traefik:8080"),
-		TraefikConfDir:          getEnv("TRAEFIK_CONF_DIR", "/conf"),
-		DBPath:                  getEnv("DB_PATH", "/data/middleware.db"),
-		Port:                    getEnv("PORT", "3456"),
-		UIPath:                  getEnv("UI_PATH", "/app/ui/dist"),
-		ConfigDir:               getEnv("CONFIG_DIR", "/app/config"),
-		ActiveDataSource:        getEnv("ACTIVE_DATA_SOURCE", "pangolin"),
+		TraefikAPIURL:  getEnv("TRAEFIK_API_URL", "http://traefik:8080"),
+		TraefikConfDir: getEnv("TRAEFIK_CONF_DIR", "/conf"),
+		DBPath:         getEnv("DB_PATH", "/data/middleware.db"),
+		Port:           getEnv("PORT", "3456"),
+		UIPath:         getEnv("UI_PATH", "/app/ui/dist"),
+		ConfigDir:      getEnv("CONFIG_DIR", "/app/config"),
+		// Empty means "not pinned": the active data source then comes from
+		// config.json, which is what the UI writes.
+		ActiveDataSource:        getEnv("ACTIVE_DATA_SOURCE", ""),
 		CheckInterval:           checkInterval,
 		GenerateInterval:        generateInterval,
 		ServiceInterval:         parsedServiceInterval,
