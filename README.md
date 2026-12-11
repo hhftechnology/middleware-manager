@@ -4,7 +4,6 @@
 [![Docker](https://img.shields.io/docker/pulls/hhftechnology/middleware-manager?style=flat-square)](https://hub.docker.com/r/hhftechnology/middleware-manager)
 ![Stars](https://img.shields.io/github/stars/hhftechnology/middleware-manager?style=flat-square)
 [![Discord](https://img.shields.io/discord/994247717368909884?logo=discord&style=flat-square)](https://discord.gg/HDCt9MjyMJ)
-[![Documentation](https://img.shields.io/website?url=https://middleware-manager.hhf.technology&up_message=Please%20Visit%20the%20docs%20for%20in%20depth%20details&up_color=Green&down_message=Docs%20are%20getting%20Updated&down_color=pink&style=flat-square)](https://middleware-manager.hhf.technology)
 
 </div>
 
@@ -259,7 +258,7 @@ serversTransport:
 
 ## Documentation
 
-For full guides on configuration, security, operations, and API usage, please refer to the contents of the `docs` folder or the hosted documentation.
+Maintainer documentation lives in a private repository.
 
 ## Development
 
@@ -286,10 +285,3 @@ https://gitlab.com/Astra.Destiny
 ## License
 
 MIT License
-
-## Documentation
-
-[![Documentation](https://img.shields.io/website?url=https://middleware-manager.hhf.technology&up_message=Please%20Visit%20the%20docs%20for%20in%20depth%20details&up_color=Green&down_message=Docs%20are%20getting%20Updated&down_color=pink&style=flat-square)](https://middleware-manager.hhf.technology)
-
-
-

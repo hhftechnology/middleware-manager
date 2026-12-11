@@ -1,0 +1,30 @@
+# Changelog
+
+All notable changes to this project are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [5.0.0] - 2026-12-11
+
+### Changed
+
+- Builds target Go 1.27 with `GOTOOLCHAIN=local`, replacing Go 1.24 and the pinned toolchain directive.
+- Continuous integration runs tests, lint and build on Go 1.27.5 instead of Go 1.22.
+
+### Fixed
+
+- The `services` test package compiles again, so `go test ./...` reports its coverage and `golangci-lint` reports its findings instead of a single typecheck error.
+- The resource watcher's start/stop test synchronises on the watcher's own upstream request rather than on a fixed delay, so it no longer passes or fails by timing.
+
+### Migration
+
+Upgrading from 4.x:
+
+- **Back up the database before first start.** Copy the file at `DB_PATH` (default `/data/middleware.db`) somewhere outside the container. The 5.0.0 schema migration runs automatically on first start and takes its own backup alongside the database file, but an independent copy is the only thing that survives a lost volume.
+- **Local builds use pnpm.** `npm` is no longer used for the UI. Install pnpm 10 or later, or enable corepack, then run `pnpm install` in `ui/`.
+- **The SQLite driver is pure Go and CGO is off.** The image no longer needs glibc, and `CGO_ENABLED=1` is not used anywhere in the build. No action is required, but a custom build pipeline that set `CGO_ENABLED=1` should stop doing so.
+- **The `docs/` directory is gone**, along with the hosted documentation site it built. The README now carries the quick start and the environment-variable reference; maintainer documentation lives in a private repository.
+- **The image tag for this release line is `dev-refactor`** until `5.0.0` is tagged.
+
+[5.0.0]: https://github.com/hhftechnology/middleware-manager/compare/v4.5.0...v5.0.0

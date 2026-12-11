@@ -5,7 +5,7 @@ on:
     branches:
       - main
       - dev
-      - dev-docs
+      - dev-refactor
     paths:
       - 'Dockerfile'
       - 'go.mod'
@@ -18,6 +18,9 @@ on:
       - 'database/**'
       - 'models/**'
       - 'services/**'
+      - 'util/**'
+      - 'cache/**'
+      - 'internal/**'
       - 'ui/**'
 
     tags:
