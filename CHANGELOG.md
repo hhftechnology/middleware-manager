@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [5.0.0] - 2026-12-11
 
+### Added
+
+- `/ready` reports whether the database answers and the active data source is reachable, naming each check, and returns 503 when one fails. `/health` now answers only whether the process is alive, so a locked database or an unreachable upstream no longer gets a working container restarted.
+- `/api/version` reports the running release, commit, build time and Go version.
+
 ### Changed
 
 - Builds target Go 1.27 with `GOTOOLCHAIN=local`, replacing Go 1.24 and the pinned toolchain directive.
@@ -15,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Every direct dependency is on its latest release, which clears the outstanding security advisories (#116).
 - The built web UI is served by an in-repo handler rather than a third-party one, so an unknown path under `/api` always answers with JSON while every other unknown path serves the application and a deep link survives a reload.
 - The data-source connection test answers with an explicit `success` flag in both the pass and fail bodies, so a client reports the outcome from the payload rather than from transport state (#110).
+- Every response carries `X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, `Cross-Origin-Opener-Policy`, `Cross-Origin-Resource-Policy` and a content security policy written for the bundled UI, with no `unsafe-eval` and nothing loaded from a CDN.
+- Request bodies are capped at 1 MiB, or 8 MiB for the endpoints that carry certificate material or an import, and request headers at 64 KiB.
+- Every request carries an `X-Request-ID`, taken from the caller when it is usable and generated otherwise, echoed on the response and written into the log line.
 - Linting is pinned by a committed `.golangci.yml`, so what is enforced no longer changes when the tool's defaults do.
 - `ENABLE_FILE_CONFIG` is read once at startup and passed to the file generator, so one place decides whether `resource-overrides.yml` has a live writer.
 
@@ -36,6 +44,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The resource watcher's start/stop test synchronises on the watcher's own upstream request rather than on a fixed delay, so it no longer passes or fails by timing.
 
 ### Security
+
+- Cross-origin credentials can no longer be combined with a wildcard origin. With `ALLOW_CORS=true` and no `CORS_ORIGIN`, any origin may call the API but credentials are refused; with `CORS_ORIGIN` set, only those origins are allowed and credentials go with them. A literal `*` in `CORS_ORIGIN` is ignored rather than treated as a named origin.
+- A request id supplied by a caller is filtered and truncated before it is echoed or logged, so it cannot inject a header or split a log line.
 
 - Static file serving resolves every request path against the UI directory and refuses anything outside it, symlink targets included.
 

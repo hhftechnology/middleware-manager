@@ -60,8 +60,13 @@ func NewServer(dbWrapper *database.DB, config ServerConfig, configManager *servi
 
 	router := gin.New()
 
-	// Use recovery and logger middleware
+	// Order matters. The request id comes first so everything after it, the
+	// recovery handler included, can report which request it was. The body cap
+	// comes before any handler reads a body.
+	router.Use(requestID())
 	router.Use(gin.Recovery())
+	router.Use(securityHeaders())
+	router.Use(bodyLimit())
 	if config.Debug {
 		router.Use(gin.Logger())
 	} else {
@@ -69,23 +74,12 @@ func NewServer(dbWrapper *database.DB, config ServerConfig, configManager *servi
 		router.Use(minimalLogger())
 	}
 
-	// CORS middleware if enabled
+	// CORS is off unless asked for. When it is on, the combination that must
+	// not happen is credentials with a wildcard origin: it tells any page on
+	// any site that it may send this service's cookies and read the reply, and
+	// there is no authentication here to stop what comes back.
 	if config.AllowCORS {
-		corsConfig := cors.DefaultConfig()
-
-		// If a specific origin is provided, use it
-		if config.CORSOrigin != "" {
-			corsConfig.AllowOrigins = []string{config.CORSOrigin}
-		} else {
-			corsConfig.AllowAllOrigins = true
-		}
-
-		corsConfig.AllowMethods = []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"}
-		corsConfig.AllowHeaders = []string{"Origin", "Content-Type", "Accept", "Authorization"}
-		corsConfig.ExposeHeaders = []string{"Content-Length"}
-		corsConfig.AllowCredentials = true
-		corsConfig.MaxAge = 12 * time.Hour
-
+		corsConfig := corsConfigFor(config.CORSOrigin)
 		router.Use(cors.New(corsConfig))
 	}
 
@@ -134,6 +128,9 @@ func NewServer(dbWrapper *database.DB, config ServerConfig, configManager *servi
 			WriteTimeout:      15 * time.Second,
 			IdleTimeout:       60 * time.Second,
 			ReadHeaderTimeout: 5 * time.Second,
+			// Headers are read before any route is matched and before the body
+			// cap applies, so they need a limit of their own.
+			MaxHeaderBytes: 64 << 10,
 		},
 	}
 
@@ -145,14 +142,16 @@ func NewServer(dbWrapper *database.DB, config ServerConfig, configManager *servi
 
 // setupRoutes configures all the routes for the API server
 func (s *Server) setupRoutes(uiPath string) {
-	// Health check endpoint
-	s.router.GET("/health", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{"status": "ok"})
-	})
+	// Liveness, readiness and version. Liveness deliberately checks nothing
+	// beyond the process; see api/version.go for why.
+	s.router.GET("/health", s.health)
+	s.router.GET("/ready", s.ready)
 
 	// API routes
 	api := s.router.Group("/api")
 	{
+		api.GET("/version", s.version)
+
 		// Middleware routes
 		middlewares := api.Group("/middlewares")
 		{
@@ -401,8 +400,9 @@ func minimalLogger() gin.HandlerFunc {
 		// Process request
 		c.Next()
 
-		// Log only when path is not being probed by health checkers
-		if c.Request.URL.Path != "/health" && c.Request.URL.Path != "/ping" {
+		// Probes are the most frequent requests this service gets and say
+		// nothing when they succeed, so they are not logged.
+		if !isProbePath(c.Request.URL.Path) {
 			// Log only requests with errors or non-standard responses
 			if c.Writer.Status() >= 400 || len(c.Errors) > 0 {
 				log.Printf("[GIN] %s | %d | %v | %s | %s",
@@ -414,5 +414,64 @@ func minimalLogger() gin.HandlerFunc {
 				)
 			}
 		}
+	}
+}
+
+// corsConfigFor builds the CORS configuration for an ALLOW_CORS=true
+// deployment.
+//
+// With CORS_ORIGIN set, those origins are allowed and credentials with them,
+// which is what a separate front end on a known host needs. With CORS_ORIGIN
+// empty, the only safe reading of "allow CORS" is a wildcard origin without
+// credentials: the browser will then refuse to send cookies, which is the
+// point. Combining the two is what the specification forbids and what the
+// previous configuration did.
+func corsConfigFor(originList string) cors.Config {
+	config := cors.Config{
+		AllowMethods:  []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
+		AllowHeaders:  []string{"Origin", "Content-Type", "Accept", requestIDHeader},
+		ExposeHeaders: []string{"Content-Length", requestIDHeader},
+		MaxAge:        12 * time.Hour,
+	}
+
+	origins := parseOrigins(originList)
+	if len(origins) > 0 {
+		config.AllowOrigins = origins
+		config.AllowCredentials = true
+		return config
+	}
+
+	log.Println("Warning: ALLOW_CORS is set with no CORS_ORIGIN, so any origin may call this API; credentials are refused in that mode")
+	config.AllowAllOrigins = true
+	config.AllowCredentials = false
+	return config
+}
+
+// parseOrigins splits a comma-separated origin list, dropping blanks and a
+// literal "*", which would otherwise reintroduce the wildcard with credentials
+// through the named-origin path.
+func parseOrigins(originList string) []string {
+	var origins []string
+	for _, candidate := range strings.Split(originList, ",") {
+		candidate = strings.TrimSpace(candidate)
+		if candidate == "" {
+			continue
+		}
+		if candidate == "*" {
+			log.Println("Warning: CORS_ORIGIN=\"*\" is ignored; leave it empty to allow any origin without credentials")
+			continue
+		}
+		origins = append(origins, candidate)
+	}
+	return origins
+}
+
+// isProbePath reports whether a path is one an orchestrator polls.
+func isProbePath(path string) bool {
+	switch path {
+	case "/health", "/ready", "/ping":
+		return true
+	default:
+		return false
 	}
 }
