@@ -485,3 +485,93 @@ func TestGetMergedConfigIsByteIdentical(t *testing.T) {
 		}
 	}
 }
+
+// TestGetMergedConfigStandaloneTraefik covers issue #107: with the Traefik data
+// source active there is no Pangolin to ask, and every poll of the config
+// endpoint used to answer 500 because the proxy fetched Pangolin regardless.
+func TestGetMergedConfigStandaloneTraefik(t *testing.T) {
+	db := newTestDB(t)
+	cm := newTestConfigManager(t)
+
+	const middlewareID = "mw-crowdsec"
+
+	if _, err := db.Exec(
+		`INSERT INTO resources (id, pangolin_router_id, host, service_id, org_id, site_id, status, entrypoints, source_type)
+		 VALUES ('res-1', 'whoami@docker', 'app.example.com', 'whoami@docker', 'org', 'site', 'active', 'websecure', 'traefik')`,
+	); err != nil {
+		t.Fatalf("insert resource: %v", err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO middlewares (id, name, type, config) VALUES (?, 'Crowdsec Bouncer', 'plugin', ?)`,
+		middlewareID, `{"bouncer":{"enabled":"true"}}`,
+	); err != nil {
+		t.Fatalf("insert middleware: %v", err)
+	}
+	if _, err := db.Exec(
+		`INSERT INTO resource_middlewares (resource_id, middleware_id, priority) VALUES ('res-1', ?, 100)`,
+		middlewareID,
+	); err != nil {
+		t.Fatalf("insert resource_middlewares: %v", err)
+	}
+
+	// Stands in for Pangolin. Reaching it at all is the defect.
+	var pangolinHits int
+	pangolin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		pangolinHits++
+		http.Error(w, "pangolin is not part of this deployment", http.StatusBadGateway)
+	}))
+	defer pangolin.Close()
+
+	cp := NewConfigProxy(db, cm, pangolin.URL)
+	cp.httpClient = pangolin.Client()
+
+	// With Pangolin active, an unreachable upstream is still an error: serving
+	// an empty configuration there would take every router offline.
+	if _, err := cp.GetMergedConfig(); err == nil {
+		t.Fatal("GetMergedConfig() with the Pangolin source active and the upstream failing returned no error")
+	}
+	if pangolinHits != 1 {
+		t.Fatalf("Pangolin was called %d times in Pangolin mode, want 1", pangolinHits)
+	}
+
+	if err := cm.SetActiveDataSource("traefik"); err != nil {
+		t.Fatalf("SetActiveDataSource(traefik): %v", err)
+	}
+	cp.InvalidateCache()
+
+	config, err := cp.GetMergedConfig()
+	if err != nil {
+		t.Fatalf("GetMergedConfig() with the Traefik source active: %v", err)
+	}
+	if pangolinHits != 1 {
+		t.Fatalf("Pangolin was called %d times in all; it must not be called once the Traefik source is active", pangolinHits)
+	}
+	if config.HTTP == nil {
+		t.Fatal("the merged config carries no http section")
+	}
+	if _, ok := config.HTTP.Middlewares["Crowdsec Bouncer"]; !ok {
+		t.Errorf("the assigned middleware is missing from the standalone config; middlewares present: %v", middlewareKeys(config))
+	}
+
+	// The response must survive a round trip: Traefik's HTTP provider decodes
+	// it on every poll.
+	body, err := json.Marshal(config)
+	if err != nil {
+		t.Fatalf("marshal merged config: %v", err)
+	}
+	var decoded map[string]interface{}
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		t.Fatalf("the standalone config is not valid JSON: %v", err)
+	}
+}
+
+// middlewareKeys lists the HTTP middleware names in a merged config, for
+// failure messages that say what was there instead.
+func middlewareKeys(config *ProxiedTraefikConfig) []string {
+	keys := make([]string, 0, len(config.HTTP.Middlewares))
+	for k := range config.HTTP.Middlewares {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}

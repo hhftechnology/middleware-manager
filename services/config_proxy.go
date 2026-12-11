@@ -164,15 +164,15 @@ func (cp *ConfigProxy) GetMergedConfig() (*ProxiedTraefikConfig, error) {
 	staleCache := cp.cache
 	cp.cacheMutex.RUnlock()
 
-	// Fetch fresh config OUTSIDE the lock to avoid blocking readers
-	config, err := cp.fetchPangolinConfig()
+	// Build the base config OUTSIDE the lock to avoid blocking readers
+	config, err := cp.baseConfig()
 	if err != nil {
 		// Return stale cache on error if available
 		if staleCache != nil {
-			log.Printf("Warning: Pangolin fetch failed, using stale cache: %v", err)
+			log.Printf("Warning: upstream fetch failed, using stale cache: %v", err)
 			return staleCache, nil
 		}
-		return nil, fmt.Errorf("failed to fetch Pangolin config: %w", err)
+		return nil, fmt.Errorf("failed to build the base configuration: %w", err)
 	}
 
 	// Merge MW-manager additions (no lock needed, operates on local config)
@@ -203,6 +203,42 @@ func (cp *ConfigProxy) InvalidateCache() {
 	cp.cacheMutex.Lock()
 	defer cp.cacheMutex.Unlock()
 	cp.cacheExpiry = time.Now().Add(-1 * time.Second) // Expire immediately
+}
+
+// baseConfig returns the configuration the middleware-manager additions are
+// merged into.
+//
+// Which upstream owns that base is a property of the active data source, not of
+// the request. With Pangolin active the base is Pangolin's own configuration.
+// With standalone Traefik active there is no upstream to ask: Traefik is the
+// party polling this endpoint, and its routers and services come from its own
+// providers, so the base is empty and the response carries only what this
+// service defines. Asking Pangolin either way is what made every poll of a
+// standalone install answer 500 once Pangolin was absent.
+func (cp *ConfigProxy) baseConfig() (*ProxiedTraefikConfig, error) {
+	if cp.activeSourceIsTraefik() {
+		config := &ProxiedTraefikConfig{}
+		cp.initializeConfigMaps(config)
+		return config, nil
+	}
+	return cp.fetchPangolinConfig()
+}
+
+// activeSourceIsTraefik reports whether the operator has put this instance in
+// standalone-Traefik mode. An unreadable setting is treated as Pangolin,
+// because that is the mode whose upstream failure is visible: it returns an
+// error the caller can act on, where silently serving an empty configuration
+// would take every router offline.
+func (cp *ConfigProxy) activeSourceIsTraefik() bool {
+	if cp.configManager == nil {
+		return false
+	}
+	dsConfig, err := cp.configManager.GetActiveDataSourceConfig()
+	if err != nil {
+		log.Printf("Warning: could not read the active data source, treating it as Pangolin: %v", err)
+		return false
+	}
+	return dsConfig.Type == models.TraefikAPI
 }
 
 // fetchPangolinConfig fetches the Traefik configuration from Pangolin API
@@ -326,8 +362,15 @@ func (cp *ConfigProxy) pruneEmptySections(config *ProxiedTraefikConfig) {
 	}
 }
 
-// mergeMiddlewareManagerConfig merges MW-manager middlewares into the config
-// NOTE: Routers and services come from Pangolin API and are NOT modified here.
+// mergeMiddlewareManagerConfig merges this service's own additions into the
+// base configuration: the middlewares and services a resource is assigned,
+// the TLS options mTLS and TLS hardening need, and the per-router overrides.
+//
+// Routers and services in the base configuration belong to whoever produced
+// it. In Pangolin mode they are Pangolin's and are amended, never replaced. In
+// standalone-Traefik mode the base is empty, because Traefik's own providers
+// own its routers: the response then carries only the definitions above, which
+// a router elsewhere references by name with the `@http` provider suffix.
 func (cp *ConfigProxy) mergeMiddlewareManagerConfig(config *ProxiedTraefikConfig) error {
 	// Load resources and their middleware assignments
 	resources, err := cp.fetchResourceData()
