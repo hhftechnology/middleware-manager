@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - SQLite is served by a single pure-Go driver, so the binary is static and the image needs no C toolchain or glibc.
 - Every direct dependency is on its latest release, which clears the outstanding security advisories (#116).
 - The built web UI is served by an in-repo handler rather than a third-party one, so an unknown path under `/api` always answers with JSON while every other unknown path serves the application and a deep link survives a reload.
+- `ENABLE_FILE_CONFIG` is read once at startup and passed to the file generator, so one place decides whether `resource-overrides.yml` has a live writer.
 
 ### Removed
 

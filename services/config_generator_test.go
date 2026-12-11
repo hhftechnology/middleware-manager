@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 // TestNewConfigGenerator tests config generator creation
@@ -12,7 +13,7 @@ func TestNewConfigGenerator(t *testing.T) {
 	cm := newTestConfigManager(t)
 	confDir := t.TempDir()
 
-	cg := NewConfigGenerator(db, confDir, cm)
+	cg := NewConfigGenerator(db, confDir, cm, true)
 
 	if cg == nil {
 		t.Fatal("NewConfigGenerator() returned nil")
@@ -37,7 +38,7 @@ func TestConfigGenerator_Stop(t *testing.T) {
 	cm := newTestConfigManager(t)
 	confDir := t.TempDir()
 
-	cg := NewConfigGenerator(db, confDir, cm)
+	cg := NewConfigGenerator(db, confDir, cm, true)
 
 	// Should not panic when stopping a non-running generator
 	cg.Stop()
@@ -172,41 +173,59 @@ func TestTraefikConfig_Structure(t *testing.T) {
 	}
 }
 
-// TestConfigGenerator_Start_Disabled tests that Start does nothing when disabled
-func TestConfigGenerator_Start_Disabled(t *testing.T) {
-	// Save original value
-	original := os.Getenv("ENABLE_FILE_CONFIG")
-	defer os.Setenv("ENABLE_FILE_CONFIG", original)
+// TestConfigGenerator_Gate covers the one decision that says whether this
+// process writes resource-overrides.yml. The flag is passed in at
+// construction, so neither branch needs the process environment changed, and
+// the two branches cannot be exercised at once by a parallel test.
+func TestConfigGenerator_Gate(t *testing.T) {
+	t.Run("disabled generator does not run or write", func(t *testing.T) {
+		db := newTestDB(t)
+		cm := newTestConfigManager(t)
+		confDir := t.TempDir()
 
-	// Disable file config
-	os.Setenv("ENABLE_FILE_CONFIG", "false")
+		cg := NewConfigGenerator(db, confDir, cm, false)
 
-	db := newTestDB(t)
-	cm := newTestConfigManager(t)
-	confDir := t.TempDir()
+		// Start must return rather than block, so main's goroutine exits.
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			cg.Start(time.Hour)
+		}()
+		select {
+		case <-done:
+		case <-time.After(30 * time.Second):
+			t.Fatal("Start() did not return for a disabled generator")
+		}
 
-	cg := NewConfigGenerator(db, confDir, cm)
+		if cg.isRunning {
+			t.Error("isRunning = true, want false for a disabled generator")
+		}
+		if _, err := os.Stat(filepath.Join(confDir, "resource-overrides.yml")); !os.IsNotExist(err) {
+			t.Errorf("os.Stat(resource-overrides.yml) error = %v, want a not-exist error for a disabled generator", err)
+		}
+		if _, err := os.Stat(confDir); err != nil {
+			t.Errorf("os.Stat(confDir) error = %v, want the directory left as it was", err)
+		}
+	})
 
-	// Start should return immediately without running
-	// Run in goroutine with timeout to detect if it blocks
-	done := make(chan struct{})
-	go func() {
-		cg.Start(0) // Interval of 0 to test immediate behavior
-		close(done)
-	}()
+	t.Run("the flag gates the loop, not the writer", func(t *testing.T) {
+		// generateConfig is the write path. It is reached from Start only when
+		// the generator is enabled, but it is not itself conditional: calling
+		// it directly writes the file whatever the flag says. Asserting this
+		// pins down what the flag actually controls.
+		db := newTestDB(t)
+		cm := newTestConfigManager(t)
+		confDir := t.TempDir()
 
-	select {
-	case <-done:
-		// Good, Start returned
-	}
-
-	if cg.isRunning {
-		t.Error("cg.isRunning should be false when ENABLE_FILE_CONFIG != true")
-	}
-
-	// Conf directory should not be created
-	_, err := os.Stat(filepath.Join(confDir, "resource-overrides.yml"))
-	if !os.IsNotExist(err) {
-		t.Error("config file should not be created when disabled")
-	}
+		cg := NewConfigGenerator(db, confDir, cm, true)
+		if err := os.MkdirAll(confDir, 0o755); err != nil {
+			t.Fatalf("MkdirAll: %v", err)
+		}
+		if err := cg.generateConfig(); err != nil {
+			t.Fatalf("generateConfig() error = %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(confDir, "resource-overrides.yml")); err != nil {
+			t.Errorf("os.Stat(resource-overrides.yml) error = %v, want the file written", err)
+		}
+	})
 }

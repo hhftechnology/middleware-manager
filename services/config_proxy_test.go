@@ -143,7 +143,7 @@ func TestConfigGeneratorWritesConfigFile(t *testing.T) {
 	cm := newTestConfigManager(t)
 	confDir := t.TempDir()
 
-	generator := NewConfigGenerator(db, confDir, cm)
+	generator := NewConfigGenerator(db, confDir, cm, true)
 	if err := generator.generateConfig(); err != nil {
 		t.Fatalf("generateConfig failed: %v", err)
 	}

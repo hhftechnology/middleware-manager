@@ -31,6 +31,7 @@ type Configuration struct {
 	GenerateInterval        time.Duration
 	ServiceInterval         time.Duration
 	Debug                   bool
+	EnableFileConfig        bool
 	AllowCORS               bool
 	CORSOrigin              string
 	ActiveDataSource        string
@@ -134,12 +135,11 @@ func main() {
 	}
 	go resourceWatcher.Start(cfg.CheckInterval)
 
-	configGenerator := services.NewConfigGenerator(db, cfg.TraefikConfDir, configManager)
-	if strings.ToLower(os.Getenv("ENABLE_FILE_CONFIG")) == "true" {
-		go configGenerator.Start(cfg.GenerateInterval)
-	} else {
-		log.Println("File config generator disabled (ENABLE_FILE_CONFIG not true); relying on API proxy only")
-	}
+	// The generator itself decides whether to run, from the flag it was built
+	// with, and says so once. Gating the call here as well would mean two
+	// places deciding whether resource-overrides.yml has a live writer.
+	configGenerator := services.NewConfigGenerator(db, cfg.TraefikConfDir, configManager, cfg.EnableFileConfig)
+	go configGenerator.Start(cfg.GenerateInterval)
 
 	serverConfig := api.ServerConfig{
 		Port:        cfg.Port,
@@ -208,10 +208,8 @@ func loadConfiguration(debug bool) Configuration {
 		}
 	}
 
-	allowCORS := false
-	if corsStr := getEnv("ALLOW_CORS", "false"); corsStr != "" {
-		allowCORS = strings.ToLower(corsStr) == "true"
-	}
+	allowCORS := strings.EqualFold(getEnv("ALLOW_CORS", "false"), "true")
+	enableFileConfig := strings.EqualFold(getEnv("ENABLE_FILE_CONFIG", "false"), "true")
 
 	if debugStr := getEnv("DEBUG", ""); debugStr != "" {
 		debug = strings.ToLower(debugStr) == "true"
@@ -231,6 +229,7 @@ func loadConfiguration(debug bool) Configuration {
 		GenerateInterval:        generateInterval,
 		ServiceInterval:         parsedServiceInterval,
 		Debug:                   debug,
+		EnableFileConfig:        enableFileConfig,
 		AllowCORS:               allowCORS,
 		CORSOrigin:              getEnv("CORS_ORIGIN", ""),
 		TraefikStaticConfigPath: getEnv("TRAEFIK_STATIC_CONFIG_PATH", "/etc/traefik/traefik.yml"),

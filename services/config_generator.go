@@ -28,6 +28,14 @@ type ConfigGenerator struct {
 	isRunning     bool
 	mutex         sync.Mutex
 	lastConfig    []byte
+	// enabled records whether this process is meant to write
+	// resource-overrides.yml at all. It is passed in rather than read from the
+	// environment here, so the decision has exactly one owner: the
+	// configuration loaded at startup. Reading ENABLE_FILE_CONFIG in both the
+	// caller and this type meant two places could disagree about whether the
+	// file provider was live, and tests had to mutate the process environment
+	// to exercise either branch.
+	enabled bool
 }
 
 // TraefikConfig represents the structure of the Traefik configuration
@@ -64,7 +72,7 @@ func shouldLogInfo() bool {
 }
 
 // NewConfigGenerator creates a new config generator
-func NewConfigGenerator(db *database.DB, confDir string, configManager *ConfigManager) *ConfigGenerator {
+func NewConfigGenerator(db *database.DB, confDir string, configManager *ConfigManager, enabled bool) *ConfigGenerator {
 	return &ConfigGenerator{
 		db:            db,
 		confDir:       confDir,
@@ -72,15 +80,14 @@ func NewConfigGenerator(db *database.DB, confDir string, configManager *ConfigMa
 		stopChan:      make(chan struct{}),
 		isRunning:     false,
 		lastConfig:    nil,
+		enabled:       enabled,
 	}
 }
 
 // Start begins generating configuration files
 func (cg *ConfigGenerator) Start(interval time.Duration) {
-	if strings.ToLower(os.Getenv("ENABLE_FILE_CONFIG")) != "true" {
-		if shouldLogInfo() {
-			log.Println("File config generator disabled (ENABLE_FILE_CONFIG != true); skipping resource-overrides.yml writes")
-		}
+	if !cg.enabled {
+		log.Println("File config generator disabled (ENABLE_FILE_CONFIG not true); relying on the API proxy only")
 		return
 	}
 
