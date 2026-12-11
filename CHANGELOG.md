@@ -34,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Router priority no longer changes between reads. The router a resource's overrides were applied to was whichever one a map walk happened to reach first, so the same input could produce a different middleware chain on each configuration fetch; candidates are now ranked by entry point, then by rule specificity, then by name (#113).
 - Reads that feed a decision now fail closed. A truncated read of the external middleware assignments used to emit routers with middlewares missing, and a truncated read of the active resource list used to leave resources active that the data source no longer mentions; both now report the failure, and the proxy serves its last good configuration rather than a weakened one.
 - Testing a data source now probes it exactly the way real traffic reaches it. The API carried its own copy of the test, which had drifted from the one the rest of the service uses: it probed Traefik at a different endpoint and through a separate HTTP client, so a test could pass while traffic failed.
 - A resource with a custom service assigned is reachable again. Its router was pointed at the service by name while the service's own definition was left out of the configuration, so Traefik dropped the router and the resource went offline.

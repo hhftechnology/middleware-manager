@@ -1,7 +1,9 @@
 package services
 
 import (
+	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -313,5 +315,173 @@ func TestConfigProxyFailsClosedOnUnreadableAssignments(t *testing.T) {
 	config, err := cp.GetMergedConfig()
 	if err == nil {
 		t.Fatalf("GetMergedConfig() error = nil, want an error; it returned %#v", config)
+	}
+}
+
+// TestFindMatchingRouterIsDeterministic covers issue #113. Two routers can
+// name the same host: the main one and the redirect that sends plain traffic
+// to it, and in some installs more than that. The selection used to range over
+// the router map and return the first acceptable match, so Go's randomised map
+// iteration decided which router an override was applied to, and the answer
+// changed between reads of the same data.
+func TestFindMatchingRouterIsDeterministic(t *testing.T) {
+	db := newTestDB(t)
+	cm := newTestConfigManager(t)
+	cp := NewConfigProxy(db, cm, "http://127.0.0.1:1")
+
+	routers := map[string]interface{}{
+		"app-redirect": map[string]interface{}{
+			"rule":        "Host(`app.example.com`)",
+			"entryPoints": []interface{}{"web"},
+		},
+		"app-secure": map[string]interface{}{
+			"rule":        "Host(`app.example.com`)",
+			"entryPoints": []interface{}{"websecure"},
+		},
+		"app-api": map[string]interface{}{
+			"rule":        "Host(`app.example.com`) && PathPrefix(`/api`)",
+			"entryPoints": []interface{}{"websecure"},
+		},
+		"other": map[string]interface{}{
+			"rule":        "Host(`other.example.com`)",
+			"entryPoints": []interface{}{"websecure"},
+		},
+	}
+
+	// The most specific secure router wins: an override written for
+	// Host && PathPrefix was meant for the narrower route.
+	wantName := "app-api"
+
+	for i := 0; i < 1000; i++ {
+		name, router := cp.findMatchingRouter(routers, "app.example.com")
+		if name != wantName {
+			t.Fatalf("call %d: findMatchingRouter() = %q, want %q; the selection depends on map order", i, name, wantName)
+		}
+		if router == nil {
+			t.Fatalf("call %d: router is nil", i)
+		}
+	}
+
+	if name, _ := cp.findMatchingRouter(routers, "absent.example.com"); name != "" {
+		t.Errorf("findMatchingRouter() = %q for an unknown host, want no match", name)
+	}
+}
+
+// TestFindMatchingRouterRanking records the order the kinds of router are
+// preferred in, so a change to it is a deliberate one.
+func TestFindMatchingRouterRanking(t *testing.T) {
+	db := newTestDB(t)
+	cm := newTestConfigManager(t)
+	cp := NewConfigProxy(db, cm, "http://127.0.0.1:1")
+
+	secure := map[string]interface{}{"rule": "Host(`a.example.com`)", "entryPoints": []interface{}{"websecure"}}
+	plain := map[string]interface{}{"rule": "Host(`a.example.com`)", "entryPoints": []interface{}{"web"}}
+
+	tests := []struct {
+		name    string
+		routers map[string]interface{}
+		want    string
+	}{
+		{
+			name:    "a secure main router beats a plain one",
+			routers: map[string]interface{}{"zzz-main": secure, "aaa-plain": plain},
+			want:    "zzz-main",
+		},
+		{
+			name:    "a main router beats a redirect",
+			routers: map[string]interface{}{"aaa-redirect": secure, "zzz-main": plain},
+			want:    "zzz-main",
+		},
+		{
+			name:    "a redirect is used when it is all there is",
+			routers: map[string]interface{}{"aaa-redirect": secure},
+			want:    "aaa-redirect",
+		},
+		{
+			name:    "the name settles an exact tie",
+			routers: map[string]interface{}{"bbb": secure, "aaa": secure},
+			want:    "aaa",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			// Repeated because a wrong answer here would otherwise show up
+			// only on the run where the map happened to iterate the other way.
+			for i := 0; i < 100; i++ {
+				if got, _ := cp.findMatchingRouter(tt.routers, "a.example.com"); got != tt.want {
+					t.Fatalf("call %d: findMatchingRouter() = %q, want %q", i, got, tt.want)
+				}
+			}
+		})
+	}
+}
+
+// TestGetMergedConfigIsByteIdentical is the end-to-end form of the same
+// guarantee: Traefik polls this endpoint, so a config that differs between
+// identical reads makes Traefik reload routes that did not change.
+func TestGetMergedConfigIsByteIdentical(t *testing.T) {
+	db := newTestDB(t)
+	cm := newTestConfigManager(t)
+
+	if _, err := db.Exec(
+		`INSERT INTO resources (id, pangolin_router_id, host, service_id, org_id, site_id, status, entrypoints, router_priority)
+		 VALUES ('res-1', '', 'app.example.com', 'svc', 'org', 'site', 'active', 'websecure', 150)`,
+	); err != nil {
+		t.Fatalf("insert resource: %v", err)
+	}
+	for i, name := range []string{"Allow List", "Secure Headers", "Rate Limit"} {
+		if _, err := db.Exec(
+			`INSERT INTO middlewares (id, name, type, config) VALUES (?, ?, 'headers', '{"customRequestHeaders":{}}')`,
+			fmt.Sprintf("mw-%d", i), name,
+		); err != nil {
+			t.Fatalf("insert middleware: %v", err)
+		}
+		if _, err := db.Exec(
+			`INSERT INTO resource_middlewares (resource_id, middleware_id, priority) VALUES ('res-1', ?, ?)`,
+			fmt.Sprintf("mw-%d", i), 100-i,
+		); err != nil {
+			t.Fatalf("insert assignment: %v", err)
+		}
+	}
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"http": map[string]interface{}{
+				"middlewares": map[string]interface{}{},
+				"routers": map[string]interface{}{
+					"app-secure":   map[string]interface{}{"rule": "Host(`app.example.com`)", "service": "svc", "entryPoints": []string{"websecure"}},
+					"app-redirect": map[string]interface{}{"rule": "Host(`app.example.com`)", "service": "svc", "entryPoints": []string{"web"}},
+				},
+				"services": map[string]interface{}{
+					"svc": map[string]interface{}{"loadBalancer": map[string]interface{}{"servers": []map[string]string{{"url": "http://10.0.0.1:80"}}}},
+				},
+			},
+		})
+	}))
+	defer server.Close()
+
+	cp := NewConfigProxy(db, cm, server.URL)
+	cp.httpClient = server.Client()
+
+	var first []byte
+	for i := 0; i < 50; i++ {
+		cp.InvalidateCache()
+		config, err := cp.GetMergedConfig()
+		if err != nil {
+			t.Fatalf("call %d: GetMergedConfig() error = %v", i, err)
+		}
+		encoded, err := json.Marshal(config)
+		if err != nil {
+			t.Fatalf("call %d: marshal: %v", i, err)
+		}
+		if first == nil {
+			first = encoded
+			continue
+		}
+		if !bytes.Equal(first, encoded) {
+			t.Fatalf("call %d differs from the first read.\nfirst: %s\nnow:   %s", i, first, encoded)
+		}
 	}
 }

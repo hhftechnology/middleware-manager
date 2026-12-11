@@ -1020,15 +1020,24 @@ func (cp *ConfigProxy) findMatchingRouter(routers map[string]interface{}, host s
 	// Host matching regex
 	hostRegex := regexp.MustCompile(`Host\(\x60([^` + "`" + `]+)\x60\)`)
 
-	// Collect all matching routers first
+	// Collect every router whose rule names this host, in a fixed order.
+	//
+	// Ranging over the map directly and returning the first acceptable match
+	// is what made this selection flap: Go randomises map iteration, so with
+	// two routers for one host the answer changed between reads of the same
+	// data, and so did the priority written onto the resource. Sorting the
+	// names before the scan, and then ranking the matches, means the same
+	// input always produces the same answer.
 	type matchedRouter struct {
 		name   string
+		rule   string
 		router map[string]interface{}
+		rank   int
 	}
 	var matches []matchedRouter
 
-	for routerName, routerConfig := range routers {
-		router, ok := routerConfig.(map[string]interface{})
+	for _, routerName := range sortedKeys(routers) {
+		router, ok := routers[routerName].(map[string]interface{})
 		if !ok {
 			continue
 		}
@@ -1041,7 +1050,12 @@ func (cp *ConfigProxy) findMatchingRouter(routers map[string]interface{}, host s
 		// Extract host from rule
 		hostMatches := hostRegex.FindStringSubmatch(rule)
 		if len(hostMatches) > 1 && hostMatches[1] == host {
-			matches = append(matches, matchedRouter{name: routerName, router: router})
+			matches = append(matches, matchedRouter{
+				name:   routerName,
+				rule:   rule,
+				router: router,
+				rank:   routerRank(routerName, cp.getRouterEntryPoints(router)),
+			})
 		}
 	}
 
@@ -1049,25 +1063,60 @@ func (cp *ConfigProxy) findMatchingRouter(routers map[string]interface{}, host s
 		return "", nil
 	}
 
-	// Prefer the main router (websecure) over redirect routers
-	// Main routers don't have the "-redirect" suffix
-	for _, m := range matches {
-		if !strings.HasSuffix(m.name, "-redirect") {
-			// Also verify it has websecure entrypoint for extra safety
-			if eps := cp.getRouterEntryPoints(m.router); len(eps) > 0 {
-				for _, ep := range eps {
-					if ep == "websecure" {
-						return m.name, m.router
-					}
-				}
-			}
-			// Even without websecure check, prefer non-redirect routers
-			return m.name, m.router
+	// Rank first, then specificity, then name. A longer rule is the more
+	// specific one: Host(`x`) && PathPrefix(`/api`) should win over Host(`x`)
+	// alone, because the override was meant for the narrower route. The name
+	// settles anything still equal, so the result never depends on ordering
+	// the caller cannot see.
+	sort.SliceStable(matches, func(i, j int) bool {
+		if matches[i].rank != matches[j].rank {
+			return matches[i].rank < matches[j].rank
+		}
+		if len(matches[i].rule) != len(matches[j].rule) {
+			return len(matches[i].rule) > len(matches[j].rule)
+		}
+		return matches[i].name < matches[j].name
+	})
+
+	return matches[0].name, matches[0].router
+}
+
+// routerRank orders the kinds of router that can match one host. A lower rank
+// wins. The main router is the one an override belongs on; a redirect router
+// exists only to send a plain request to the secure entrypoint, so attaching
+// middlewares or a priority to it would apply them to the redirect rather than
+// to the traffic.
+func routerRank(name string, entryPoints []string) int {
+	redirect := strings.HasSuffix(name, "-redirect")
+	secure := false
+	for _, ep := range entryPoints {
+		if ep == "websecure" {
+			secure = true
+			break
 		}
 	}
+	switch {
+	case !redirect && secure:
+		return 0
+	case !redirect:
+		return 1
+	case secure:
+		return 2
+	default:
+		return 3
+	}
+}
 
-	// Fallback to first match if no non-redirect router found
-	return matches[0].name, matches[0].router
+// sortedKeys returns a map's keys in ascending order, so a scan over it is
+// repeatable. Go randomises map iteration deliberately, which is fine until
+// the first acceptable element is taken as the answer.
+func sortedKeys(m map[string]interface{}) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 // getRouterEntryPoints extracts the entryPoints list from a router config
