@@ -413,3 +413,39 @@ func TestServiceHandler_CreateService_SetsSourceTypeManual(t *testing.T) {
 		t.Errorf("expected source_type 'manual', got %q", sourceType)
 	}
 }
+
+// TestGetServiceMatchesOnlyItsOwnProviderSuffixes checks a service asked for
+// without a provider suffix is found under its own id with a suffix, never
+// under an id that only looks alike when _ is read as a wildcard, and
+// that among several suffixes the first by id answers every time.
+func TestGetServiceMatchesOnlyItsOwnProviderSuffixes(t *testing.T) {
+	tests := []struct {
+		name   string
+		stored []string
+		ask    string
+		wantID string
+	}{
+		{name: "an underscore is not a wildcard", stored: []string{"myXsvc@file"}, ask: "my_svc"},
+		{name: "the service under a suffix", stored: []string{"my_svc@file"}, ask: "my_svc", wantID: "my_svc@file"},
+		{name: "several suffixes give the first by id", stored: []string{"web@file", "web@docker", "web@kubernetes"}, ask: "web", wantID: "web@docker"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db := testutil.NewTempDB(t)
+			for _, id := range tt.stored {
+				seedService(t, db, id)
+			}
+			handler := NewServiceHandler(db.DB)
+			for read := range 5 {
+				rec := call(t, handler.GetService, http.MethodGet, "/api/services/id", "", params("id", tt.ask))
+				if tt.wantID == "" {
+					wantError(t, rec, http.StatusNotFound, "not_found")
+					continue
+				}
+				if got := wantStatus(t, rec, http.StatusOK)["id"]; got != tt.wantID {
+					t.Fatalf("read %d: id = %v, want %q", read, got, tt.wantID)
+				}
+			}
+		})
+	}
+}

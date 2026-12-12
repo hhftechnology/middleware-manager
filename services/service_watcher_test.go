@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -566,5 +567,72 @@ func TestServiceWatcher_PreservesManualServices(t *testing.T) {
 	}
 	if status != "active" {
 		t.Errorf("manual service should remain 'active', got %q", status)
+	}
+}
+
+// TestServiceWatcherUpdatesOnlyTheSameService checks a service read from the
+// source updates the stored service with its id, alone or under a provider
+// suffix, and never a different service whose id merely starts the same way
+// or matches once _ is read as a wildcard.
+func TestServiceWatcherUpdatesOnlyTheSameService(t *testing.T) {
+	const oldConfig = `{"servers":[{"url":"http://old:80"}]}`
+	const newConfig = `{"servers":[{"url":"http://new:80"}]}`
+
+	tests := []struct {
+		name        string
+		stored      []string
+		incoming    string
+		wantUpdated string
+		wantCreated string
+	}{
+		{name: "a longer id is a different service", stored: []string{"api-v2"}, incoming: "api@file", wantCreated: "api"},
+		{name: "an underscore is not a wildcard", stored: []string{"myXsvc@file"}, incoming: "my_svc", wantCreated: "my_svc"},
+		{name: "the same id is updated", stored: []string{"web"}, incoming: "web@file", wantUpdated: "web"},
+		{name: "the same id under a suffix is updated", stored: []string{"web@file"}, incoming: "web", wantUpdated: "web@file"},
+		{name: "the bare id wins over a suffix", stored: []string{"web@docker", "web"}, incoming: "web", wantUpdated: "web"},
+		{name: "several suffixes update the first by id", stored: []string{"web@file", "web@docker"}, incoming: "web", wantUpdated: "web@docker"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db := newTestDB(t)
+			for _, id := range tt.stored {
+				if _, err := db.Exec(`INSERT INTO services (id, name, type, config, status, source_type) VALUES (?, ?, 'loadBalancer', ?, 'active', 'pangolin')`, id, id, oldConfig); err != nil {
+					t.Fatalf("insert service %s: %v", id, err)
+				}
+			}
+			watcher := &ServiceWatcher{db: db, configManager: newTestConfigManager(t)}
+			if err := watcher.updateOrCreateService(models.Service{ID: tt.incoming, Type: "loadBalancer", Config: newConfig}); err != nil {
+				t.Fatalf("updateOrCreateService() error = %v", err)
+			}
+
+			rows, err := db.Query(`SELECT id, config FROM services ORDER BY id`)
+			if err != nil {
+				t.Fatalf("query services: %v", err)
+			}
+			defer rows.Close()
+			got := map[string]bool{}
+			for rows.Next() {
+				var id, config string
+				if err := rows.Scan(&id, &config); err != nil {
+					t.Fatalf("scan: %v", err)
+				}
+				got[id] = strings.Contains(config, "http://new:80")
+			}
+			if err := rows.Err(); err != nil {
+				t.Fatalf("rows: %v", err)
+			}
+
+			for _, id := range tt.stored {
+				if got[id] != (id == tt.wantUpdated) {
+					t.Errorf("service %q updated = %v, want %v", id, got[id], id == tt.wantUpdated)
+				}
+			}
+			if tt.wantCreated != "" && !got[tt.wantCreated] {
+				t.Errorf("service %q was not created with the new config: %v", tt.wantCreated, got)
+			}
+			if wantRows := len(tt.stored) + map[bool]int{true: 1}[tt.wantCreated != ""]; len(got) != wantRows {
+				t.Errorf("services = %v, want %d rows", got, wantRows)
+			}
+		})
 	}
 }

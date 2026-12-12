@@ -648,32 +648,26 @@ type serviceRecord struct {
 	SourceType string
 }
 
-// findServiceByID resolves a service by exact ID, normalized ID, or provider-suffixed variants.
+// findServiceByID resolves a service by its exact id, then its normalized id,
+// then that id under a provider suffix such as @file, the first by id. Only
+// the suffix lookup is a pattern; the ids themselves always match literally.
 func (h *ServiceHandler) findServiceByID(id string) (serviceRecord, error) {
-	candidates := []string{id}
+	const columns = "SELECT id, name, type, config, COALESCE(status, 'active'), COALESCE(source_type, '') FROM services "
+	type lookup struct{ where, arg string }
+
+	lookups := []lookup{{"WHERE id = ?", id}}
 	normalized := util.NormalizeID(id)
 	if normalized != id {
-		candidates = append(candidates, normalized)
+		lookups = append(lookups, lookup{"WHERE id = ?", normalized})
 	}
 	if !strings.Contains(normalized, "@") {
-		candidates = append(candidates, normalized+"@%")
+		lookups = append(lookups, lookup{`WHERE id LIKE ? ESCAPE '\' ORDER BY id LIMIT 1`, util.ProviderSuffixPattern(normalized)})
 	}
 
 	var rec serviceRecord
-	for _, candidate := range candidates {
-		var err error
-		if strings.Contains(candidate, "%") {
-			err = h.DB.QueryRow(
-				"SELECT id, name, type, config, COALESCE(status, 'active'), COALESCE(source_type, '') FROM services WHERE id LIKE ? LIMIT 1",
-				candidate,
-			).Scan(&rec.ID, &rec.Name, &rec.Type, &rec.Config, &rec.Status, &rec.SourceType)
-		} else {
-			err = h.DB.QueryRow(
-				"SELECT id, name, type, config, COALESCE(status, 'active'), COALESCE(source_type, '') FROM services WHERE id = ?",
-				candidate,
-			).Scan(&rec.ID, &rec.Name, &rec.Type, &rec.Config, &rec.Status, &rec.SourceType)
-		}
-
+	for _, l := range lookups {
+		err := h.DB.QueryRow(columns+l.where, l.arg).
+			Scan(&rec.ID, &rec.Name, &rec.Type, &rec.Config, &rec.Status, &rec.SourceType)
 		if err == nil {
 			return rec, nil
 		}

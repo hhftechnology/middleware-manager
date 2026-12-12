@@ -71,3 +71,13 @@ func normalizeIDInternal(id string) string {
 
 	return baseName
 }
+
+// likeEscaper escapes the characters a SQL LIKE pattern treats as wildcards.
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+// ProviderSuffixPattern returns a LIKE pattern, for use with ESCAPE '\', that
+// matches id followed by a provider suffix such as @file, and nothing else:
+// any _ or % in id is matched literally.
+func ProviderSuffixPattern(id string) string {
+	return likeEscaper.Replace(id) + "@%"
+}

@@ -196,69 +196,34 @@ func (sw *ServiceWatcher) checkServices() error {
 	return nil
 }
 
-// updateOrCreateService updates an existing service or creates a new one
+// updateOrCreateService updates the stored copy of a service read from the
+// source, or creates it.
+//
+// The stored copy is the one under the service's normalized id, or failing
+// that under that id with a provider suffix such as @file, the first by id.
+// Nothing else counts: matching on a prefix alone would take a different
+// service whose id merely starts the same way.
 func (sw *ServiceWatcher) updateOrCreateService(service models.Service) error {
-	// Use our centralized normalization function
 	normalizedID := util.NormalizeID(service.ID)
-	originalID := service.ID
 
-	// Check if service already exists using normalized ID
-	var exists int
-	var existingType, existingConfig string
-
+	var existingID string
 	err := sw.db.QueryRow(
-		"SELECT 1, type, config FROM services WHERE id = ?",
-		normalizedID,
-	).Scan(&exists, &existingType, &existingConfig)
-
-	if err == nil {
-		// Service exists, only update if it changed
-		if shouldUpdateService(sw.db, service, normalizedID) {
-			log.Printf("Updating existing service: %s (normalized from %s)", normalizedID, originalID)
-			return sw.updateService(service, normalizedID)
-		}
-		// Service exists and hasn't changed, skip update
-		return nil
-	} else if !errors.Is(err, sql.ErrNoRows) {
-		// Unexpected error
+		`SELECT id FROM services WHERE id = ? OR id LIKE ? ESCAPE '\' ORDER BY id <> ?, id LIMIT 1`,
+		normalizedID, util.ProviderSuffixPattern(normalizedID), normalizedID,
+	).Scan(&existingID)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		service.ID = normalizedID
+		return sw.createService(service)
+	case err != nil:
 		return fmt.Errorf("error checking if service exists: %w", err)
 	}
 
-	// Try checking if service exists with different provider suffixes
-	var found bool
-	err = sw.db.QueryRow(
-		"SELECT 1 FROM services WHERE id LIKE ?",
-		normalizedID+"%",
-	).Scan(&exists)
-
-	if err == nil {
-		// Found a service with this base name but different suffix
-		found = true
-		var altID string
-		err = sw.db.QueryRow(
-			"SELECT id FROM services WHERE id LIKE ? LIMIT 1",
-			normalizedID+"%",
-		).Scan(&altID)
-
-		if err == nil {
-			// Check if update is actually needed before updating
-			if shouldUpdateService(sw.db, service, altID) {
-				log.Printf("Updating service with different suffix: %s", altID)
-				return sw.updateService(service, altID)
-			}
-			// Service exists and hasn't changed, skip update
-			return nil
-		}
+	if !shouldUpdateService(sw.db, service, existingID) {
+		return nil
 	}
-
-	if !found {
-		// Service doesn't exist with any suffix, create it
-		service.ID = normalizedID
-		return sw.createService(service)
-	}
-
-	// This shouldn't be reached, but just in case
-	return nil
+	log.Printf("Updating existing service: %s (read as %s)", existingID, service.ID)
+	return sw.updateService(service, existingID)
 }
 
 // shouldUpdateService determines if an existing service needs to be updated
@@ -431,13 +396,6 @@ func (sw *ServiceWatcher) createService(service models.Service) error {
 	// Create a reasonable name if none provided
 	if service.Name == "" {
 		service.Name = formatServiceName(service.ID)
-	}
-
-	// Get active data source to determine provider suffix
-	dsConfig, err := sw.configManager.GetActiveDataSourceConfig()
-	if err != nil {
-		log.Printf("Warning: Could not get active data source: %v. Using default file provider.", err)
-		dsConfig.Type = models.PangolinAPI
 	}
 
 	// Use a database transaction for insert

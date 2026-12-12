@@ -81,3 +81,25 @@ func BenchmarkNormalizeIDRepeated(b *testing.B) {
 		NormalizeID("repeated-id@http")
 	}
 }
+
+// TestProviderSuffixPattern checks the pattern matches the id under any
+// provider suffix and nothing else, with LIKE's wildcards in the id taken
+// literally.
+func TestProviderSuffixPattern(t *testing.T) {
+	tests := []struct {
+		id   string
+		want string
+	}{
+		{"web", `web@%`},
+		{"my_svc", `my\_svc@%`},
+		{"100%", `100\%@%`},
+		{`back\slash`, `back\\slash@%`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.id, func(t *testing.T) {
+			if got := ProviderSuffixPattern(tt.id); got != tt.want {
+				t.Errorf("ProviderSuffixPattern(%q) = %q, want %q", tt.id, got, tt.want)
+			}
+		})
+	}
+}
