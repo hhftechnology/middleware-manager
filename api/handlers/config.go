@@ -4,14 +4,17 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"log"
+	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	apierrors "github.com/hhftechnology/middleware-manager/api/errors"
 )
 
-// ConfigHandler handles configuration-related requests
+// ConfigHandler handles the per-resource configuration updates. Every update
+// follows the same three steps: check the id and the body, check that the
+// resource exists and is not disabled, then write the columns in one statement.
 type ConfigHandler struct {
 	DB *sql.DB
 }
@@ -21,85 +24,71 @@ func NewConfigHandler(db *sql.DB) *ConfigHandler {
 	return &ConfigHandler{DB: db}
 }
 
-// UpdateRouterPriority updates the router priority for a resource
-func (h *ConfigHandler) UpdateRouterPriority(c *gin.Context) {
+// bindResourceUpdate runs the prologue every update shares: an allowlisted id,
+// a body that decodes into input, and a resource that exists and is active.
+// It answers the refusal itself and reports whether the caller may go on.
+func (h *ConfigHandler) bindResourceUpdate(c *gin.Context, input interface{}) (string, bool) {
 	id, ok := validParam(c, "id", "The resource id")
 	if !ok {
-		return
+		return "", false
+	}
+	if err := c.ShouldBindJSON(input); err != nil {
+		ResponseWithErrorFor(c, http.StatusBadRequest, "The request body is not valid.", err)
+		return "", false
 	}
 
+	var status string
+	err := h.DB.QueryRowContext(c.Request.Context(), "SELECT status FROM resources WHERE id = ?", id).Scan(&status)
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		ResponseWithError(c, http.StatusNotFound, "Resource not found")
+		return "", false
+	case err != nil:
+		ResponseWithErrorFor(c, http.StatusInternalServerError, "Database error", err)
+		return "", false
+	case status == "disabled":
+		ResponseWithError(c, http.StatusBadRequest, "Cannot update a disabled resource")
+		return "", false
+	}
+	return id, true
+}
+
+// updateResource writes the given columns of one resource and stamps
+// updated_at. A single UPDATE is atomic on its own, so no transaction is
+// needed. The column list is always a constant in this file, never input.
+func (h *ConfigHandler) updateResource(c *gin.Context, id, setClause, failure string, args ...interface{}) bool {
+	args = append(args, time.Now(), id)
+	if _, err := h.DB.ExecContext(c.Request.Context(),
+		"UPDATE resources SET "+setClause+", updated_at = ? WHERE id = ?", args...); err != nil {
+		ResponseWithErrorFor(c, http.StatusInternalServerError, failure, err)
+		return false
+	}
+	return true
+}
+
+func logResourceUpdate(c *gin.Context, id, what string) {
+	slog.Info("resource configuration updated",
+		slog.String("resource_id", id),
+		slog.String("setting", what),
+		slog.String("request_id", apierrors.RequestIDFrom(c)))
+}
+
+// UpdateRouterPriority sets the router priority and marks it as chosen by the
+// user, so a later Pangolin sync does not overwrite it.
+func (h *ConfigHandler) UpdateRouterPriority(c *gin.Context) {
 	var input struct {
 		RouterPriority int `json:"router_priority" binding:"required"`
 	}
-
-	if err := c.ShouldBindJSON(&input); err != nil {
-		ResponseWithErrorFor(c, http.StatusBadRequest, "The request body is not valid.", err)
+	id, ok := h.bindResourceUpdate(c, &input)
+	if !ok {
+		return
+	}
+	if !h.updateResource(c, id, "router_priority = ?, router_priority_manual = 1",
+		"Failed to update router priority", input.RouterPriority) {
 		return
 	}
 
-	// Verify resource exists and is active
-	var exists int
-	var status string
-	err := h.DB.QueryRow("SELECT 1, status FROM resources WHERE id = ?", id).Scan(&exists, &status)
-	if errors.Is(err, sql.ErrNoRows) {
-		ResponseWithError(c, http.StatusNotFound, "Resource not found")
-		return
-	} else if err != nil {
-		log.Printf("Error checking resource existence: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-
-	// Don't allow updating disabled resources
-	if status == "disabled" {
-		ResponseWithError(c, http.StatusBadRequest, "Cannot update a disabled resource")
-		return
-	}
-
-	// Update the resource within a transaction
-	tx, err := h.DB.Begin()
-	if err != nil {
-		log.Printf("Error beginning transaction: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-
-	var txErr error
-	defer func() {
-		if txErr != nil {
-			tx.Rollback()
-			log.Printf("Transaction rolled back due to error: %v", txErr)
-		}
-	}()
-
-	log.Printf("Updating router priority for resource %s to %d (marking as manually set)", id, input.RouterPriority)
-
-	// Set router_priority_manual = 1 to indicate this was set by the user
-	// This prevents Pangolin sync from overwriting user-configured priorities
-	result, txErr := tx.Exec(
-		"UPDATE resources SET router_priority = ?, router_priority_manual = 1, updated_at = ? WHERE id = ?",
-		input.RouterPriority, time.Now(), id,
-	)
-
-	if txErr != nil {
-		log.Printf("Error updating router priority: %v", txErr)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to update router priority")
-		return
-	}
-
-	rowsAffected, err := result.RowsAffected()
-	if err == nil {
-		log.Printf("Update affected %d rows", rowsAffected)
-	}
-
-	// Commit the transaction
-	if txErr = tx.Commit(); txErr != nil {
-		log.Printf("Error committing transaction: %v", txErr)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-
-	log.Printf("Successfully updated router priority for resource %s", id)
+	logResourceUpdate(c, id, "router_priority")
 	c.JSON(http.StatusOK, gin.H{
 		"id":              id,
 		"router_priority": input.RouterPriority,
@@ -108,89 +97,21 @@ func (h *ConfigHandler) UpdateRouterPriority(c *gin.Context) {
 
 // UpdateHTTPConfig updates the HTTP router entrypoints configuration
 func (h *ConfigHandler) UpdateHTTPConfig(c *gin.Context) {
-	id, ok := validParam(c, "id", "The resource id")
-	if !ok {
-		return
-	}
-
 	var input struct {
 		Entrypoints string `json:"entrypoints"`
 	}
-
-	if err := c.ShouldBindJSON(&input); err != nil {
-		ResponseWithErrorFor(c, http.StatusBadRequest, "The request body is not valid.", err)
+	id, ok := h.bindResourceUpdate(c, &input)
+	if !ok {
 		return
 	}
-
-	// Verify resource exists and is active
-	var exists int
-	var status string
-	err := h.DB.QueryRow("SELECT 1, status FROM resources WHERE id = ?", id).Scan(&exists, &status)
-	if errors.Is(err, sql.ErrNoRows) {
-		ResponseWithError(c, http.StatusNotFound, "Resource not found")
-		return
-	} else if err != nil {
-		log.Printf("Error checking resource existence: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-
-	// Don't allow updating disabled resources
-	if status == "disabled" {
-		ResponseWithError(c, http.StatusBadRequest, "Cannot update a disabled resource")
-		return
-	}
-
-	// Validate entrypoints - should be comma-separated list
 	if input.Entrypoints == "" {
-		input.Entrypoints = "websecure" // Default
+		input.Entrypoints = "websecure"
 	}
-
-	// Update the resource within a transaction
-	tx, err := h.DB.Begin()
-	if err != nil {
-		log.Printf("Error beginning transaction: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
+	if !h.updateResource(c, id, "entrypoints = ?", "Failed to update resource", input.Entrypoints) {
 		return
 	}
 
-	var txErr error
-	defer func() {
-		if txErr != nil {
-			tx.Rollback()
-			log.Printf("Transaction rolled back due to error: %v", txErr)
-		}
-	}()
-
-	log.Printf("Updating HTTP entrypoints for resource %s: %s", id, input.Entrypoints)
-
-	result, txErr := tx.Exec(
-		"UPDATE resources SET entrypoints = ?, updated_at = ? WHERE id = ?",
-		input.Entrypoints, time.Now(), id,
-	)
-
-	if txErr != nil {
-		log.Printf("Error updating resource entrypoints: %v", txErr)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to update resource")
-		return
-	}
-
-	rowsAffected, err := result.RowsAffected()
-	if err == nil {
-		log.Printf("Update affected %d rows", rowsAffected)
-		if rowsAffected == 0 {
-			log.Printf("Warning: Update query succeeded but no rows were affected")
-		}
-	}
-
-	// Commit the transaction
-	if txErr = tx.Commit(); txErr != nil {
-		log.Printf("Error committing transaction: %v", txErr)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-
-	log.Printf("Successfully updated HTTP entrypoints for resource %s", id)
+	logResourceUpdate(c, id, "entrypoints")
 	c.JSON(http.StatusOK, gin.H{
 		"id":          id,
 		"entrypoints": input.Entrypoints,
@@ -199,84 +120,18 @@ func (h *ConfigHandler) UpdateHTTPConfig(c *gin.Context) {
 
 // UpdateTLSConfig updates the TLS certificate domains configuration
 func (h *ConfigHandler) UpdateTLSConfig(c *gin.Context) {
-	id, ok := validParam(c, "id", "The resource id")
-	if !ok {
-		return
-	}
-
 	var input struct {
 		TLSDomains string `json:"tls_domains"`
 	}
-
-	if err := c.ShouldBindJSON(&input); err != nil {
-		ResponseWithErrorFor(c, http.StatusBadRequest, "The request body is not valid.", err)
+	id, ok := h.bindResourceUpdate(c, &input)
+	if !ok {
+		return
+	}
+	if !h.updateResource(c, id, "tls_domains = ?", "Failed to update TLS domains", input.TLSDomains) {
 		return
 	}
 
-	// Verify resource exists and is active
-	var exists int
-	var status string
-	err := h.DB.QueryRow("SELECT 1, status FROM resources WHERE id = ?", id).Scan(&exists, &status)
-	if errors.Is(err, sql.ErrNoRows) {
-		ResponseWithError(c, http.StatusNotFound, "Resource not found")
-		return
-	} else if err != nil {
-		log.Printf("Error checking resource existence: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-
-	// Don't allow updating disabled resources
-	if status == "disabled" {
-		ResponseWithError(c, http.StatusBadRequest, "Cannot update a disabled resource")
-		return
-	}
-
-	// Update the resource within a transaction
-	tx, err := h.DB.Begin()
-	if err != nil {
-		log.Printf("Error beginning transaction: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-
-	var txErr error
-	defer func() {
-		if txErr != nil {
-			tx.Rollback()
-			log.Printf("Transaction rolled back due to error: %v", txErr)
-		}
-	}()
-
-	log.Printf("Updating TLS domains for resource %s: %s", id, input.TLSDomains)
-
-	result, txErr := tx.Exec(
-		"UPDATE resources SET tls_domains = ?, updated_at = ? WHERE id = ?",
-		input.TLSDomains, time.Now(), id,
-	)
-
-	if txErr != nil {
-		log.Printf("Error updating TLS domains: %v", txErr)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to update TLS domains")
-		return
-	}
-
-	rowsAffected, err := result.RowsAffected()
-	if err == nil {
-		log.Printf("Update affected %d rows", rowsAffected)
-		if rowsAffected == 0 {
-			log.Printf("Warning: Update query succeeded but no rows were affected")
-		}
-	}
-
-	// Commit the transaction
-	if txErr = tx.Commit(); txErr != nil {
-		log.Printf("Error committing transaction: %v", txErr)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-
-	log.Printf("Successfully updated TLS domains for resource %s", id)
+	logResourceUpdate(c, id, "tls_domains")
 	c.JSON(http.StatusOK, gin.H{
 		"id":          id,
 		"tls_domains": input.TLSDomains,
@@ -285,98 +140,25 @@ func (h *ConfigHandler) UpdateTLSConfig(c *gin.Context) {
 
 // UpdateTCPConfig updates the TCP SNI router configuration
 func (h *ConfigHandler) UpdateTCPConfig(c *gin.Context) {
-	id, ok := validParam(c, "id", "The resource id")
-	if !ok {
-		return
-	}
-
 	var input struct {
 		TCPEnabled     bool   `json:"tcp_enabled"`
 		TCPEntrypoints string `json:"tcp_entrypoints"`
 		TCPSNIRule     string `json:"tcp_sni_rule"`
 	}
-
-	if err := c.ShouldBindJSON(&input); err != nil {
-		ResponseWithErrorFor(c, http.StatusBadRequest, "The request body is not valid.", err)
+	id, ok := h.bindResourceUpdate(c, &input)
+	if !ok {
 		return
 	}
-
-	// Verify resource exists and is active
-	var exists int
-	var status string
-	err := h.DB.QueryRow("SELECT 1, status FROM resources WHERE id = ?", id).Scan(&exists, &status)
-	if errors.Is(err, sql.ErrNoRows) {
-		ResponseWithError(c, http.StatusNotFound, "Resource not found")
-		return
-	} else if err != nil {
-		log.Printf("Error checking resource existence: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-
-	// Don't allow updating disabled resources
-	if status == "disabled" {
-		ResponseWithError(c, http.StatusBadRequest, "Cannot update a disabled resource")
-		return
-	}
-
-	// Validate TCP entrypoints if provided
 	if input.TCPEntrypoints == "" {
-		input.TCPEntrypoints = "tcp" // Default
+		input.TCPEntrypoints = "tcp"
 	}
-
-	// Convert boolean to integer for SQLite
-	tcpEnabled := 0
-	if input.TCPEnabled {
-		tcpEnabled = 1
-	}
-
-	// Update the resource within a transaction
-	tx, err := h.DB.Begin()
-	if err != nil {
-		log.Printf("Error beginning transaction: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
+	if !h.updateResource(c, id, "tcp_enabled = ?, tcp_entrypoints = ?, tcp_sni_rule = ?",
+		"Failed to update TCP configuration",
+		boolToInt(input.TCPEnabled), input.TCPEntrypoints, input.TCPSNIRule) {
 		return
 	}
 
-	var txErr error
-	defer func() {
-		if txErr != nil {
-			tx.Rollback()
-			log.Printf("Transaction rolled back due to error: %v", txErr)
-		}
-	}()
-
-	log.Printf("Updating TCP config for resource %s: enabled=%t, entrypoints=%s",
-		id, input.TCPEnabled, input.TCPEntrypoints)
-
-	result, txErr := tx.Exec(
-		"UPDATE resources SET tcp_enabled = ?, tcp_entrypoints = ?, tcp_sni_rule = ?, updated_at = ? WHERE id = ?",
-		tcpEnabled, input.TCPEntrypoints, input.TCPSNIRule, time.Now(), id,
-	)
-
-	if txErr != nil {
-		log.Printf("Error updating TCP config: %v", txErr)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to update TCP configuration")
-		return
-	}
-
-	rowsAffected, err := result.RowsAffected()
-	if err == nil {
-		log.Printf("Update affected %d rows", rowsAffected)
-		if rowsAffected == 0 {
-			log.Printf("Warning: Update query succeeded but no rows were affected")
-		}
-	}
-
-	// Commit the transaction
-	if txErr = tx.Commit(); txErr != nil {
-		log.Printf("Error committing transaction: %v", txErr)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-
-	log.Printf("Successfully updated TCP configuration for resource %s", id)
+	logResourceUpdate(c, id, "tcp")
 	c.JSON(http.StatusOK, gin.H{
 		"id":              id,
 		"tcp_enabled":     input.TCPEnabled,
@@ -385,135 +167,51 @@ func (h *ConfigHandler) UpdateTCPConfig(c *gin.Context) {
 	})
 }
 
-// UpdateMTLSConfig updates the mTLS configuration for a resource
+// UpdateMTLSConfig turns mTLS on or off for a resource. Turning it on needs
+// global mTLS, and turns TLS hardening off because mTLS already includes it.
 func (h *ConfigHandler) UpdateMTLSConfig(c *gin.Context) {
-	id, ok := validParam(c, "id", "The resource id")
+	var input struct {
+		MTLSEnabled bool `json:"mtls_enabled"`
+	}
+	id, ok := h.bindResourceUpdate(c, &input)
 	if !ok {
 		return
 	}
 
-	var input struct {
-		MTLSEnabled bool `json:"mtls_enabled"`
-	}
-
-	if err := c.ShouldBindJSON(&input); err != nil {
-		ResponseWithErrorFor(c, http.StatusBadRequest, "The request body is not valid.", err)
-		return
-	}
-
-	// Verify resource exists and is active
-	var exists int
-	var status string
-	err := h.DB.QueryRow("SELECT 1, status FROM resources WHERE id = ?", id).Scan(&exists, &status)
-	if errors.Is(err, sql.ErrNoRows) {
-		ResponseWithError(c, http.StatusNotFound, "Resource not found")
-		return
-	} else if err != nil {
-		log.Printf("Error checking resource existence: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-
-	// Don't allow updating disabled resources
-	if status == "disabled" {
-		ResponseWithError(c, http.StatusBadRequest, "Cannot update a disabled resource")
-		return
-	}
-
-	// If enabling mTLS, check that global mTLS is enabled
-	if input.MTLSEnabled {
-		var globalEnabled int
-		err := h.DB.QueryRow("SELECT enabled FROM mtls_config WHERE id = 1").Scan(&globalEnabled)
-		if err != nil {
-			log.Printf("Error checking global mTLS status: %v", err)
-			ResponseWithError(c, http.StatusInternalServerError, "Failed to check mTLS status")
+	if !input.MTLSEnabled {
+		if !h.updateResource(c, id, "mtls_enabled = 0", "Failed to update mTLS configuration") {
 			return
 		}
-		if globalEnabled != 1 {
-			ResponseWithError(c, http.StatusBadRequest, "Cannot enable mTLS on resource: global mTLS is not enabled")
-			return
-		}
+		logResourceUpdate(c, id, "mtls")
+		c.JSON(http.StatusOK, gin.H{"id": id, "mtls_enabled": false})
+		return
 	}
 
-	// Convert boolean to integer for SQLite
-	mtlsEnabled := 0
-	if input.MTLSEnabled {
-		mtlsEnabled = 1
-	}
-
-	// Update the resource within a transaction
-	tx, err := h.DB.Begin()
+	var globalEnabled int
+	err := h.DB.QueryRowContext(c.Request.Context(), "SELECT enabled FROM mtls_config WHERE id = 1").Scan(&globalEnabled)
 	if err != nil {
-		log.Printf("Error beginning transaction: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(c, http.StatusInternalServerError, "Failed to check mTLS status", err)
+		return
+	}
+	if globalEnabled != 1 {
+		ResponseWithError(c, http.StatusBadRequest, "Cannot enable mTLS on resource: global mTLS is not enabled")
+		return
+	}
+	if !h.updateResource(c, id, "mtls_enabled = 1, tls_hardening_enabled = 0", "Failed to update mTLS configuration") {
 		return
 	}
 
-	var txErr error
-	defer func() {
-		if txErr != nil {
-			tx.Rollback()
-			log.Printf("Transaction rolled back due to error: %v", txErr)
-		}
-	}()
-
-	log.Printf("Updating mTLS config for resource %s: enabled=%t", id, input.MTLSEnabled)
-
-	// If enabling mTLS, automatically disable TLS hardening (mTLS includes TLS hardening)
-	var result sql.Result
-	if input.MTLSEnabled {
-		result, txErr = tx.Exec(
-			"UPDATE resources SET mtls_enabled = ?, tls_hardening_enabled = 0, updated_at = ? WHERE id = ?",
-			mtlsEnabled, time.Now(), id,
-		)
-	} else {
-		result, txErr = tx.Exec(
-			"UPDATE resources SET mtls_enabled = ?, updated_at = ? WHERE id = ?",
-			mtlsEnabled, time.Now(), id,
-		)
-	}
-
-	if txErr != nil {
-		log.Printf("Error updating mTLS config: %v", txErr)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to update mTLS configuration")
-		return
-	}
-
-	rowsAffected, err := result.RowsAffected()
-	if err == nil {
-		log.Printf("Update affected %d rows", rowsAffected)
-		if rowsAffected == 0 {
-			log.Printf("Warning: Update query succeeded but no rows were affected")
-		}
-	}
-
-	// Commit the transaction
-	if txErr = tx.Commit(); txErr != nil {
-		log.Printf("Error committing transaction: %v", txErr)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-
-	log.Printf("Successfully updated mTLS configuration for resource %s", id)
-	response := gin.H{
-		"id":           id,
-		"mtls_enabled": input.MTLSEnabled,
-	}
-	// If mTLS was enabled, also report that TLS hardening was disabled
-	if input.MTLSEnabled {
-		response["tls_hardening_enabled"] = false
-		response["message"] = "mTLS enabled. TLS hardening automatically disabled (mTLS includes TLS hardening)."
-	}
-	c.JSON(http.StatusOK, response)
+	logResourceUpdate(c, id, "mtls")
+	c.JSON(http.StatusOK, gin.H{
+		"id":                    id,
+		"mtls_enabled":          true,
+		"tls_hardening_enabled": false,
+		"message":               "mTLS enabled. TLS hardening automatically disabled (mTLS includes TLS hardening).",
+	})
 }
 
 // UpdateMTLSWhitelistConfig updates per-resource mtlswhitelist plugin configuration
 func (h *ConfigHandler) UpdateMTLSWhitelistConfig(c *gin.Context) {
-	id, ok := validParam(c, "id", "The resource id")
-	if !ok {
-		return
-	}
-
 	var input struct {
 		Rules           []interface{}          `json:"rules"`
 		RequestHeaders  map[string]string      `json:"request_headers"`
@@ -522,113 +220,36 @@ func (h *ConfigHandler) UpdateMTLSWhitelistConfig(c *gin.Context) {
 		RefreshInterval string                 `json:"refresh_interval"`
 		ExternalData    map[string]interface{} `json:"external_data"`
 	}
-
-	if err := c.ShouldBindJSON(&input); err != nil {
-		ResponseWithErrorFor(c, http.StatusBadRequest, "The request body is not valid.", err)
+	id, ok := h.bindResourceUpdate(c, &input)
+	if !ok {
 		return
 	}
 
-	// Verify resource exists and is active
-	var status string
-	err := h.DB.QueryRow("SELECT status FROM resources WHERE id = ?", id).Scan(&status)
-	if errors.Is(err, sql.ErrNoRows) {
-		ResponseWithError(c, http.StatusNotFound, "Resource not found")
-		return
-	} else if err != nil {
-		log.Printf("Error checking resource existence: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-
-	if status == "disabled" {
-		ResponseWithError(c, http.StatusBadRequest, "Cannot update a disabled resource")
-		return
-	}
-
-	// Marshal complex fields to JSON for storage
 	rulesJSON := "[]"
 	if input.Rules != nil {
-		if data, err := json.Marshal(input.Rules); err == nil {
-			rulesJSON = string(data)
-		} else {
-			ResponseWithErrorFor(c, http.StatusBadRequest, "The rules field is not valid.", err)
-			return
-		}
+		rulesJSON = mustJSON(input.Rules)
 	}
-
 	requestHeadersJSON := "{}"
 	if input.RequestHeaders != nil {
-		if data, err := json.Marshal(input.RequestHeaders); err == nil {
-			requestHeadersJSON = string(data)
-		} else {
-			ResponseWithErrorFor(c, http.StatusBadRequest, "The request_headers field is not valid.", err)
-			return
-		}
+		requestHeadersJSON = mustJSON(input.RequestHeaders)
 	}
-
 	externalDataJSON := ""
 	if input.ExternalData != nil {
-		if data, err := json.Marshal(input.ExternalData); err == nil {
-			externalDataJSON = string(data)
-		} else {
-			ResponseWithErrorFor(c, http.StatusBadRequest, "The external_data field is not valid.", err)
-			return
-		}
+		externalDataJSON = mustJSON(input.ExternalData)
 	}
-
 	rejectCode := 403
 	if input.RejectCode != nil {
 		rejectCode = *input.RejectCode
 	}
 
-	// Update the resource within a transaction
-	tx, err := h.DB.Begin()
-	if err != nil {
-		log.Printf("Error beginning transaction: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
+	if !h.updateResource(c, id,
+		"mtls_rules = ?, mtls_request_headers = ?, mtls_reject_message = ?, mtls_reject_code = ?, mtls_refresh_interval = ?, mtls_external_data = ?",
+		"Failed to update mTLS whitelist configuration",
+		rulesJSON, requestHeadersJSON, input.RejectMessage, rejectCode, input.RefreshInterval, externalDataJSON) {
 		return
 	}
 
-	var txErr error
-	defer func() {
-		if txErr != nil {
-			tx.Rollback()
-			log.Printf("Transaction rolled back due to error: %v", txErr)
-		}
-	}()
-
-	_, txErr = tx.Exec(
-		`UPDATE resources 
-		 SET mtls_rules = ?, 
-		     mtls_request_headers = ?, 
-		     mtls_reject_message = ?, 
-		     mtls_reject_code = ?, 
-		     mtls_refresh_interval = ?, 
-		     mtls_external_data = ?, 
-		     updated_at = ?
-		 WHERE id = ?`,
-		rulesJSON,
-		requestHeadersJSON,
-		input.RejectMessage,
-		rejectCode,
-		input.RefreshInterval,
-		externalDataJSON,
-		time.Now(),
-		id,
-	)
-
-	if txErr != nil {
-		log.Printf("Error updating mtlswhitelist config: %v", txErr)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to update mTLS whitelist configuration")
-		return
-	}
-
-	if txErr = tx.Commit(); txErr != nil {
-		log.Printf("Error committing transaction: %v", txErr)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-
+	logResourceUpdate(c, id, "mtls_whitelist")
 	c.JSON(http.StatusOK, gin.H{
 		"id":                    id,
 		"mtls_rules":            rulesJSON,
@@ -642,106 +263,38 @@ func (h *ConfigHandler) UpdateMTLSWhitelistConfig(c *gin.Context) {
 
 // UpdateHeadersConfig updates the custom headers configuration
 func (h *ConfigHandler) UpdateHeadersConfig(c *gin.Context) {
-	id, ok := validParam(c, "id", "The resource id")
-	if !ok {
-		return
-	}
-
 	var input struct {
 		CustomHeaders map[string]string `json:"custom_headers" binding:"required"`
 	}
-
-	if err := c.ShouldBindJSON(&input); err != nil {
-		ResponseWithErrorFor(c, http.StatusBadRequest, "The request body is not valid.", err)
+	id, ok := h.bindResourceUpdate(c, &input)
+	if !ok {
+		return
+	}
+	if !h.updateResource(c, id, "custom_headers = ?", "Failed to update custom headers",
+		mustJSON(input.CustomHeaders)) {
 		return
 	}
 
-	// Verify resource exists and is active
-	var exists int
-	var status string
-	err := h.DB.QueryRow("SELECT 1, status FROM resources WHERE id = ?", id).Scan(&exists, &status)
-	if errors.Is(err, sql.ErrNoRows) {
-		ResponseWithError(c, http.StatusNotFound, "Resource not found")
-		return
-	} else if err != nil {
-		log.Printf("Error checking resource existence: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-
-	// Don't allow updating disabled resources
-	if status == "disabled" {
-		ResponseWithError(c, http.StatusBadRequest, "Cannot update a disabled resource")
-		return
-	}
-
-	// Convert headers to JSON for storage
-	headersJSON, err := json.Marshal(input.CustomHeaders)
-	if err != nil {
-		log.Printf("Error encoding headers: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to encode headers")
-		return
-	}
-
-	// Update the resource within a transaction
-	tx, err := h.DB.Begin()
-	if err != nil {
-		log.Printf("Error beginning transaction: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-
-	var txErr error
-	defer func() {
-		if txErr != nil {
-			tx.Rollback()
-			log.Printf("Transaction rolled back due to error: %v", txErr)
-		}
-	}()
-
-	log.Printf("Updating custom headers for resource %s with %d headers",
-		id, len(input.CustomHeaders))
-
-	result, txErr := tx.Exec(
-		"UPDATE resources SET custom_headers = ?, updated_at = ? WHERE id = ?",
-		string(headersJSON), time.Now(), id,
-	)
-
-	if txErr != nil {
-		log.Printf("Error updating custom headers: %v", txErr)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to update custom headers")
-		return
-	}
-
-	rowsAffected, err := result.RowsAffected()
-	if err == nil {
-		log.Printf("Update affected %d rows", rowsAffected)
-		if rowsAffected == 0 {
-			log.Printf("Warning: Update query succeeded but no rows were affected")
-		}
-	}
-
-	// Commit the transaction
-	if txErr = tx.Commit(); txErr != nil {
-		log.Printf("Error committing transaction: %v", txErr)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-
-	// Verify the update by reading back the custom_headers
-	var storedHeaders string
-	verifyErr := h.DB.QueryRow("SELECT custom_headers FROM resources WHERE id = ?", id).Scan(&storedHeaders)
-	if verifyErr != nil {
-		log.Printf("Warning: Could not verify headers update: %v", verifyErr)
-	} else if storedHeaders == "" {
-		log.Printf("Warning: Headers may be empty after update for resource %s", id)
-	} else {
-		log.Printf("Successfully verified headers update for resource %s", id)
-	}
-
-	log.Printf("Successfully updated custom headers for resource %s", id)
+	logResourceUpdate(c, id, "custom_headers")
 	c.JSON(http.StatusOK, gin.H{
 		"id":             id,
 		"custom_headers": input.CustomHeaders,
 	})
+}
+
+func boolToInt(value bool) int {
+	if value {
+		return 1
+	}
+	return 0
+}
+
+// mustJSON encodes a value that was itself decoded from JSON (maps, slices,
+// strings, numbers and booleans), which encoding/json always accepts.
+func mustJSON(value interface{}) string {
+	data, err := json.Marshal(value)
+	if err != nil {
+		panic("re-encoding decoded JSON failed: " + err.Error())
+	}
+	return string(data)
 }
