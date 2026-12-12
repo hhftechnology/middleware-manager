@@ -3,9 +3,11 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -85,8 +87,16 @@ func (f *PangolinServiceFetcher) FetchServices(ctx context.Context) (*models.Ser
 		Services: make([]models.Service, 0),
 	}
 
-	// Extract HTTP services
-	for id, service := range config.HTTP.Services {
+	// Services are taken in name order so the same configuration always
+	// yields the same list.
+	ids := make([]string, 0, len(config.HTTP.Services))
+	for id := range config.HTTP.Services {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+
+	for _, id := range ids {
+		service := config.HTTP.Services[id]
 		// Skip system services
 		if isPangolinSystemService(id) {
 			continue
@@ -137,7 +147,8 @@ func (f *PangolinServiceFetcher) FetchServices(ctx context.Context) (*models.Ser
 		services.Services = append(services.Services, newService)
 	}
 
-	// TODO: Extract TCP and UDP services if they exist in the Pangolin API response
+	// The Pangolin configuration carries HTTP services only, so there are no
+	// TCP or UDP services to read from it.
 
 	log.Printf("Fetched %d services from Pangolin API", len(services.Services))
 	return services, nil
@@ -216,32 +227,22 @@ func (f *TraefikServiceFetcher) fetchServicesFromURL(ctx context.Context, baseUR
 		return nil, fmt.Errorf("failed to fetch HTTP services: %w", err)
 	}
 
-	// Try to fetch TCP services if available
-	tcpServices, err := f.fetchTCPServices(ctx, baseURL)
+	// TCP and UDP services are optional: a Traefik without them, or one that
+	// cannot answer for them, still yields its HTTP services.
+	tcpServices, err := f.fetchLayer4Services(ctx, baseURL, "tcp")
 	if err != nil {
-		// Log but don't fail - TCP services are optional
 		log.Printf("Warning: Failed to fetch TCP services: %v", err)
 	}
-
-	// Try to fetch UDP services if available (may not be supported in all Traefik versions)
-	udpServices, err := f.fetchUDPServices(ctx, baseURL)
+	udpServices, err := f.fetchLayer4Services(ctx, baseURL, "udp")
 	if err != nil {
-		// Log but don't fail - UDP services are optional
 		log.Printf("Warning: Failed to fetch UDP services: %v", err)
 	}
 
-	// Combine all services
 	services := &models.ServiceCollection{
 		Services: make([]models.Service, 0, len(httpServices)+len(tcpServices)+len(udpServices)),
 	}
-
-	// Add HTTP services
 	services.Services = append(services.Services, httpServices...)
-
-	// Add TCP services
 	services.Services = append(services.Services, tcpServices...)
-
-	// Add UDP services
 	services.Services = append(services.Services, udpServices...)
 
 	log.Printf("Fetched %d total services from Traefik API (%d HTTP, %d TCP, %d UDP)",
@@ -250,353 +251,122 @@ func (f *TraefikServiceFetcher) fetchServicesFromURL(ctx context.Context, baseUR
 	return services, nil
 }
 
-// Update the fetchHTTPServices function with these changes:
+// errEndpointMissing reports that Traefik has no such endpoint, which older
+// versions answer for the UDP and TCP service lists.
+var errEndpointMissing = errors.New("the Traefik API has no such endpoint")
 
+// getServicesJSON asks the Traefik API for one services endpoint and returns
+// the body of a 200 answer.
+func (f *TraefikServiceFetcher) getServicesJSON(ctx context.Context, baseURL, path string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+path, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create request: %w", err)
+	}
+	if f.config.BasicAuth.Username != "" {
+		req.SetBasicAuth(f.config.BasicAuth.Username, f.config.BasicAuth.Password)
+	}
+
+	resp, err := f.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("HTTP request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusNotFound:
+		return nil, errEndpointMissing
+	default:
+		return nil, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
+	}
+
+	body, err := readUpstreamBody(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read response: %w", err)
+	}
+	return body, nil
+}
+
+// fetchHTTPServices reads the HTTP services, in name order whichever form
+// Traefik sends them in, leaving out its own internal ones.
 func (f *TraefikServiceFetcher) fetchHTTPServices(ctx context.Context, baseURL string) ([]models.Service, error) {
-	// Create HTTP request to fetch HTTP services
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/http/services", nil)
+	body, err := f.getServicesJSON(ctx, baseURL, "/api/http/services")
 	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
+		return nil, err
 	}
 
-	// Add basic auth if configured
-	if f.config.BasicAuth.Username != "" {
-		req.SetBasicAuth(f.config.BasicAuth.Username, f.config.BasicAuth.Password)
-	}
-
-	// Execute request
-	resp, err := f.httpClient.Do(req)
+	traefikServices, err := DecodeArrayOrMap[models.TraefikService](body, func(s *models.TraefikService, name string) {
+		s.Name = name
+	})
 	if err != nil {
-		return nil, fmt.Errorf("HTTP request failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	// Check status code
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
+		return nil, fmt.Errorf("failed to parse services JSON: %w", err)
 	}
 
-	// Read and parse response body
-	body, err := readUpstreamBody(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
-	}
-
-	// First try to parse as an array of services
-	var traefikServicesArray []models.TraefikService
-	err = json.Unmarshal(body, &traefikServicesArray)
-
-	services := make([]models.Service, 0)
-
-	if err == nil {
-		// Successfully parsed as array
-		for _, traefikService := range traefikServicesArray {
-			// Skip internal services
-			if traefikService.Provider == "internal" {
-				continue
-			}
-
-			// Process each service
-			service := processTraefikService(traefikService)
-			if service != nil {
-				services = append(services, *service)
-			}
+	services := make([]models.Service, 0, len(traefikServices))
+	for _, traefikService := range traefikServices {
+		if traefikService.Provider == "internal" {
+			continue
 		}
-	} else {
-		// Try parsing as a map
-		var traefikServicesMap map[string]models.TraefikService
-		if jsonErr := json.Unmarshal(body, &traefikServicesMap); jsonErr != nil {
-			return nil, fmt.Errorf("failed to parse services JSON: %w", jsonErr)
-		}
-
-		// Process each service in the map
-		for name, traefikService := range traefikServicesMap {
-			// Skip internal services
-			if traefikService.Provider == "internal" {
-				continue
-			}
-
-			// Set the name from the map key
-			traefikService.Name = name
-
-			// Process the service
-			service := processTraefikService(traefikService)
-			if service != nil {
-				services = append(services, *service)
-			}
+		if service := processTraefikService(traefikService); service != nil {
+			services = append(services, *service)
 		}
 	}
-
 	return services, nil
 }
 
-// fetchTCPServices fetches TCP services from Traefik API
-func (f *TraefikServiceFetcher) fetchTCPServices(ctx context.Context, baseURL string) ([]models.Service, error) {
-	// Create HTTP request to fetch TCP services
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/tcp/services", nil)
+// fetchLayer4Services reads the TCP or UDP services, named by protocol. A
+// Traefik without that endpoint has none, which is not an error. Each service
+// is stored as a load balancer with its load balancer settings, or with the
+// whole entry when it has none.
+func (f *TraefikServiceFetcher) fetchLayer4Services(ctx context.Context, baseURL, protocol string) ([]models.Service, error) {
+	body, err := f.getServicesJSON(ctx, baseURL, "/api/"+protocol+"/services")
+	if errors.Is(err, errEndpointMissing) {
+		return []models.Service{}, nil
+	}
 	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
+		return nil, err
 	}
 
-	// Add basic auth if configured
-	if f.config.BasicAuth.Username != "" {
-		req.SetBasicAuth(f.config.BasicAuth.Username, f.config.BasicAuth.Password)
-	}
-
-	// Execute request
-	resp, err := f.httpClient.Do(req)
+	entries, err := DecodeArrayOrMap[map[string]interface{}](body, func(entry *map[string]interface{}, name string) {
+		if *entry == nil {
+			*entry = map[string]interface{}{}
+		}
+		(*entry)["name"] = name
+	})
 	if err != nil {
-		return nil, fmt.Errorf("HTTP request failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	// Check status code
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
+		return nil, fmt.Errorf("failed to parse %s services JSON: %w", strings.ToUpper(protocol), err)
 	}
 
-	// Read and parse response body
-	body, err := readUpstreamBody(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
-	}
-
-	// Parse response (similar to HTTP services but adapt for TCP)
-	// This is a simplified implementation - would need to adapt to actual TCP service structure
-
-	services := make([]models.Service, 0)
-
-	// Try parsing as an array first
-	var tcpServicesArray []interface{}
-	err = json.Unmarshal(body, &tcpServicesArray)
-
-	if err == nil {
-		// Successfully parsed as array
-		for i, tcpService := range tcpServicesArray {
-			serviceMap, ok := tcpService.(map[string]interface{})
-			if !ok {
-				continue
-			}
-
-			// Skip internal services
-			provider, _ := serviceMap["provider"].(string)
-			if provider == "internal" {
-				continue
-			}
-
-			name, _ := serviceMap["name"].(string)
-			if name == "" {
-				name = fmt.Sprintf("tcp-service-%d", i)
-			}
-
-			// Extract loadBalancer config
-			var config map[string]interface{}
-			if lb, ok := serviceMap["loadBalancer"].(map[string]interface{}); ok {
-				config = lb
-			} else {
-				// Try other service types if needed
-				config = serviceMap
-			}
-
-			// Create service
-			configJSON, err := json.Marshal(config)
-			if err != nil {
-				log.Printf("Failed to marshal service config for %s: %v", name, err)
-				continue
-			}
-
-			services = append(services, models.Service{
-				ID:        name,
-				Name:      name,
-				Type:      string(models.LoadBalancerType), // Most TCP services are loadBalancers
-				Config:    string(configJSON),
-				CreatedAt: time.Now(),
-				UpdatedAt: time.Now(),
-			})
+	services := make([]models.Service, 0, len(entries))
+	for i, entry := range entries {
+		if provider, _ := entry["provider"].(string); provider == "internal" {
+			continue
 		}
-	} else {
-		// Try parsing as a map
-		var tcpServicesMap map[string]interface{}
-		if jsonErr := json.Unmarshal(body, &tcpServicesMap); jsonErr != nil {
-			return nil, fmt.Errorf("failed to parse TCP services JSON: %w", jsonErr)
+		name, _ := entry["name"].(string)
+		if name == "" {
+			name = fmt.Sprintf("%s-service-%d", protocol, i)
 		}
 
-		// Process each service in the map
-		for name, tcpService := range tcpServicesMap {
-			serviceMap, ok := tcpService.(map[string]interface{})
-			if !ok {
-				continue
-			}
-
-			// Skip internal services
-			provider, _ := serviceMap["provider"].(string)
-			if provider == "internal" {
-				continue
-			}
-
-			// Extract loadBalancer config
-			var config map[string]interface{}
-			if lb, ok := serviceMap["loadBalancer"].(map[string]interface{}); ok {
-				config = lb
-			} else {
-				// Try other service types if needed
-				config = serviceMap
-			}
-
-			// Create service
-			configJSON, err := json.Marshal(config)
-			if err != nil {
-				log.Printf("Failed to marshal service config for %s: %v", name, err)
-				continue
-			}
-
-			services = append(services, models.Service{
-				ID:        name,
-				Name:      name,
-				Type:      string(models.LoadBalancerType), // Most TCP services are loadBalancers
-				Config:    string(configJSON),
-				CreatedAt: time.Now(),
-				UpdatedAt: time.Now(),
-			})
+		config := entry
+		if lb, ok := entry["loadBalancer"].(map[string]interface{}); ok {
+			config = lb
 		}
-	}
-
-	return services, nil
-}
-
-// fetchUDPServices fetches UDP services from Traefik API
-func (f *TraefikServiceFetcher) fetchUDPServices(ctx context.Context, baseURL string) ([]models.Service, error) {
-	// Create HTTP request to fetch UDP services
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, baseURL+"/api/udp/services", nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
-	}
-
-	// Add basic auth if configured
-	if f.config.BasicAuth.Username != "" {
-		req.SetBasicAuth(f.config.BasicAuth.Username, f.config.BasicAuth.Password)
-	}
-
-	// Execute request
-	resp, err := f.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("HTTP request failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	// Check status code
-	if resp.StatusCode != http.StatusOK {
-		// Some Traefik versions may not support UDP services
-		if resp.StatusCode == http.StatusNotFound {
-			return []models.Service{}, nil
-		}
-		return nil, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
-	}
-
-	// Read and parse response body
-	body, err := readUpstreamBody(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
-	}
-
-	// Similar to TCP services but adapted for UDP
-	services := make([]models.Service, 0)
-
-	// Try parsing as an array first
-	var udpServicesArray []interface{}
-	err = json.Unmarshal(body, &udpServicesArray)
-
-	if err == nil {
-		// Successfully parsed as array
-		for i, udpService := range udpServicesArray {
-			serviceMap, ok := udpService.(map[string]interface{})
-			if !ok {
-				continue
-			}
-
-			// Skip internal services
-			provider, _ := serviceMap["provider"].(string)
-			if provider == "internal" {
-				continue
-			}
-
-			name, _ := serviceMap["name"].(string)
-			if name == "" {
-				name = fmt.Sprintf("udp-service-%d", i)
-			}
-
-			// Extract loadBalancer config
-			var config map[string]interface{}
-			if lb, ok := serviceMap["loadBalancer"].(map[string]interface{}); ok {
-				config = lb
-			} else {
-				// Try other service types if needed
-				config = serviceMap
-			}
-
-			// Create service
-			configJSON, err := json.Marshal(config)
-			if err != nil {
-				log.Printf("Failed to marshal service config for %s: %v", name, err)
-				continue
-			}
-
-			services = append(services, models.Service{
-				ID:        name,
-				Name:      name,
-				Type:      string(models.LoadBalancerType), // Most UDP services are loadBalancers
-				Config:    string(configJSON),
-				CreatedAt: time.Now(),
-				UpdatedAt: time.Now(),
-			})
-		}
-	} else {
-		// Try parsing as a map
-		var udpServicesMap map[string]interface{}
-		if jsonErr := json.Unmarshal(body, &udpServicesMap); jsonErr != nil {
-			return nil, fmt.Errorf("failed to parse UDP services JSON: %w", jsonErr)
+		configJSON, err := json.Marshal(config)
+		if err != nil {
+			log.Printf("Failed to marshal service config for %s: %v", name, err)
+			continue
 		}
 
-		// Process each service in the map
-		for name, udpService := range udpServicesMap {
-			serviceMap, ok := udpService.(map[string]interface{})
-			if !ok {
-				continue
-			}
-
-			// Skip internal services
-			provider, _ := serviceMap["provider"].(string)
-			if provider == "internal" {
-				continue
-			}
-
-			// Extract loadBalancer config
-			var config map[string]interface{}
-			if lb, ok := serviceMap["loadBalancer"].(map[string]interface{}); ok {
-				config = lb
-			} else {
-				// Try other service types if needed
-				config = serviceMap
-			}
-
-			// Create service
-			configJSON, err := json.Marshal(config)
-			if err != nil {
-				log.Printf("Failed to marshal service config for %s: %v", name, err)
-				continue
-			}
-
-			services = append(services, models.Service{
-				ID:        name,
-				Name:      name,
-				Type:      string(models.LoadBalancerType), // Most UDP services are loadBalancers
-				Config:    string(configJSON),
-				CreatedAt: time.Now(),
-				UpdatedAt: time.Now(),
-			})
-		}
+		now := time.Now()
+		services = append(services, models.Service{
+			ID:        name,
+			Name:      name,
+			Type:      string(models.LoadBalancerType),
+			Config:    string(configJSON),
+			CreatedAt: now,
+			UpdatedAt: now,
+		})
 	}
-
 	return services, nil
 }
 

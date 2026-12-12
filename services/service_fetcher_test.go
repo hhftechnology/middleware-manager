@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -817,5 +818,198 @@ func TestTraefikServiceFetcher_UDPNotSupported(t *testing.T) {
 
 	if services == nil {
 		t.Fatal("expected non-nil services")
+	}
+}
+
+// manyNames are enough names that a list built from map order would come out
+// of order on almost every run.
+var manyNames = []string{"golf", "alpha", "kilo", "echo", "charlie", "india", "bravo", "juliet", "delta", "hotel", "foxtrot"}
+
+func serviceIDs(collection *models.ServiceCollection) []string {
+	ids := make([]string, 0, len(collection.Services))
+	for _, s := range collection.Services {
+		ids = append(ids, s.ID)
+	}
+	return ids
+}
+
+// TestServiceFetchersListServicesInNameOrder checks that a services answer
+// sent as a map, where Go gives no order, always comes back sorted by name.
+func TestServiceFetchersListServicesInNameOrder(t *testing.T) {
+	sorted := append([]string(nil), manyNames...)
+	slices.Sort(sorted)
+
+	asMap := func(entry func(name string) interface{}) map[string]interface{} {
+		out := make(map[string]interface{}, len(manyNames))
+		for _, name := range manyNames {
+			out[name] = entry(name)
+		}
+		return out
+	}
+	loadBalancer := func(string) interface{} {
+		return map[string]interface{}{"loadBalancer": map[string]interface{}{"servers": []interface{}{map[string]interface{}{"url": "http://10.0.0.1"}}}}
+	}
+
+	tests := []struct {
+		name   string
+		source models.DataSourceType
+		paths  map[string]interface{}
+		want   []string
+	}{
+		{
+			name:   "Pangolin",
+			source: models.PangolinAPI,
+			paths: map[string]interface{}{
+				"/traefik-config": map[string]interface{}{"http": map[string]interface{}{"services": asMap(loadBalancer)}},
+			},
+			want: sorted,
+		},
+		{
+			name:   "Traefik HTTP services",
+			source: models.TraefikAPI,
+			paths:  map[string]interface{}{"/api/http/services": asMap(loadBalancer)},
+			want:   sorted,
+		},
+		{
+			name:   "Traefik TCP services",
+			source: models.TraefikAPI,
+			paths: map[string]interface{}{
+				"/api/http/services": []interface{}{},
+				"/api/tcp/services":  asMap(loadBalancer),
+			},
+			want: sorted,
+		},
+		{
+			name:   "Traefik UDP services",
+			source: models.TraefikAPI,
+			paths: map[string]interface{}{
+				"/api/http/services": []interface{}{},
+				"/api/udp/services":  asMap(loadBalancer),
+			},
+			want: sorted,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, ok := tt.paths[r.URL.Path]
+				if !ok {
+					http.NotFound(w, r)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(body)
+			}))
+			defer server.Close()
+
+			fetcher, err := NewServiceFetcher(models.DataSourceConfig{Type: tt.source, URL: server.URL})
+			if err != nil {
+				t.Fatalf("NewServiceFetcher: %v", err)
+			}
+			// Several reads, because one read of a map can happen to come
+			// out in order.
+			for range 5 {
+				got, err := fetcher.FetchServices(context.Background())
+				if err != nil {
+					t.Fatalf("FetchServices: %v", err)
+				}
+				if ids := serviceIDs(got); strings.Join(ids, ",") != strings.Join(tt.want, ",") {
+					t.Fatalf("services = %v, want %v", ids, tt.want)
+				}
+			}
+		})
+	}
+}
+
+// TestTraefikServiceFetcher_Layer4Services covers how a TCP or UDP services
+// answer becomes services, and what a missing or failing endpoint does.
+func TestTraefikServiceFetcher_Layer4Services(t *testing.T) {
+	httpService := []interface{}{map[string]interface{}{
+		"name": "web@docker", "provider": "docker",
+		"loadBalancer": map[string]interface{}{"servers": []interface{}{map[string]interface{}{"url": "http://10.0.0.1"}}},
+	}}
+
+	tests := []struct {
+		name       string
+		tcp        func(w http.ResponseWriter)
+		wantIDs    []string
+		wantConfig map[string]string
+	}{
+		{
+			name:    "a Traefik without the endpoint has none",
+			tcp:     func(w http.ResponseWriter) { w.WriteHeader(http.StatusNotFound) },
+			wantIDs: []string{"web@docker"},
+		},
+		{
+			name:    "a failing endpoint leaves the HTTP services",
+			tcp:     func(w http.ResponseWriter) { w.WriteHeader(http.StatusBadGateway) },
+			wantIDs: []string{"web@docker"},
+		},
+		{
+			name:    "an answer that is not JSON leaves the HTTP services",
+			tcp:     func(w http.ResponseWriter) { _, _ = io.WriteString(w, "not json") },
+			wantIDs: []string{"web@docker"},
+		},
+		{
+			name: "entries without a name are numbered, internal ones are left out",
+			tcp: func(w http.ResponseWriter) {
+				_ = json.NewEncoder(w).Encode([]interface{}{
+					map[string]interface{}{"provider": "internal", "name": "api@internal"},
+					map[string]interface{}{"provider": "file", "weighted": map[string]interface{}{"services": []interface{}{}}},
+				})
+			},
+			wantIDs: []string{"web@docker", "tcp-service-1"},
+			wantConfig: map[string]string{
+				"tcp-service-1": `{"provider":"file","weighted":{"services":[]}}`,
+			},
+		},
+		{
+			name: "a load balancer entry keeps only its load balancer settings",
+			tcp: func(w http.ResponseWriter) {
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{
+					"db@file": map[string]interface{}{"provider": "file", "loadBalancer": map[string]interface{}{"servers": []interface{}{map[string]interface{}{"address": "db:5432"}}}},
+				})
+			},
+			wantIDs: []string{"web@docker", "db@file"},
+			wantConfig: map[string]string{
+				"db@file": `{"servers":[{"address":"db:5432"}]}`,
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/http/services":
+					_ = json.NewEncoder(w).Encode(httpService)
+				case "/api/tcp/services":
+					tt.tcp(w)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+
+			got, err := NewTraefikServiceFetcher(models.DataSourceConfig{URL: server.URL}).FetchServices(context.Background())
+			if err != nil {
+				t.Fatalf("FetchServices: %v", err)
+			}
+			if ids := serviceIDs(got); strings.Join(ids, ",") != strings.Join(tt.wantIDs, ",") {
+				t.Fatalf("services = %v, want %v", ids, tt.wantIDs)
+			}
+			for _, s := range got.Services {
+				want, ok := tt.wantConfig[s.ID]
+				if !ok {
+					continue
+				}
+				if s.Config != want {
+					t.Errorf("%s config = %s, want %s", s.ID, s.Config, want)
+				}
+				if s.Type != string(models.LoadBalancerType) {
+					t.Errorf("%s type = %s, want loadBalancer", s.ID, s.Type)
+				}
+			}
+		})
 	}
 }
