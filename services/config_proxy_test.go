@@ -343,19 +343,14 @@ func TestFindMatchingRouterIsDeterministic(t *testing.T) {
 			"rule":        "Host(`app.example.com`)",
 			"entryPoints": []interface{}{"websecure"},
 		},
-		"app-api": map[string]interface{}{
-			"rule":        "Host(`app.example.com`) && PathPrefix(`/api`)",
-			"entryPoints": []interface{}{"websecure"},
-		},
 		"other": map[string]interface{}{
 			"rule":        "Host(`other.example.com`)",
 			"entryPoints": []interface{}{"websecure"},
 		},
 	}
 
-	// The most specific secure router wins: an override written for
-	// Host && PathPrefix was meant for the narrower route.
-	wantName := "app-api"
+	// The one main router for the host wins over its redirect companion.
+	wantName := "app-secure"
 
 	for i := 0; i < 1000; i++ {
 		name, router := cp.findMatchingRouter(routers, "app.example.com")
@@ -388,11 +383,6 @@ func TestFindMatchingRouterRanking(t *testing.T) {
 		want    string
 	}{
 		{
-			name:    "a secure main router beats a plain one",
-			routers: map[string]interface{}{"zzz-main": secure, "aaa-plain": plain},
-			want:    "zzz-main",
-		},
-		{
 			name:    "a main router beats a redirect",
 			routers: map[string]interface{}{"aaa-redirect": secure, "zzz-main": plain},
 			want:    "zzz-main",
@@ -403,9 +393,37 @@ func TestFindMatchingRouterRanking(t *testing.T) {
 			want:    "aaa-redirect",
 		},
 		{
-			name:    "the name settles an exact tie",
+			name:    "a secure redirect beats a plain one",
+			routers: map[string]interface{}{"aaa-redirect": plain, "zzz-redirect": secure},
+			want:    "zzz-redirect",
+		},
+		{
+			name:    "the name settles a tie between redirects",
+			routers: map[string]interface{}{"bbb-redirect": plain, "aaa-redirect": plain},
+			want:    "aaa-redirect",
+		},
+		// Two main routers for one host is what Pangolin's multi-target path
+		// routing produces: the host alone cannot say which one the resource
+		// owns, so there is no match rather than a guess (#113).
+		{
+			name:    "two main routers for one host are ambiguous",
+			routers: map[string]interface{}{"zzz-main": secure, "aaa-plain": plain},
+			want:    "",
+		},
+		{
+			name:    "two identical main routers are ambiguous",
 			routers: map[string]interface{}{"bbb": secure, "aaa": secure},
-			want:    "aaa",
+			want:    "",
+		},
+		{
+			name: "path routers are ambiguous even with their redirects",
+			routers: map[string]interface{}{
+				"catch-all":          map[string]interface{}{"rule": "Host(`a.example.com`) && PathPrefix(`/`)", "entryPoints": []interface{}{"websecure"}},
+				"catch-all-redirect": map[string]interface{}{"rule": "Host(`a.example.com`) && PathPrefix(`/`)", "entryPoints": []interface{}{"web"}},
+				"specific":           map[string]interface{}{"rule": "Host(`a.example.com`) && PathPrefix(`/app`)", "entryPoints": []interface{}{"websecure"}},
+				"specific-redirect":  map[string]interface{}{"rule": "Host(`a.example.com`) && PathPrefix(`/app`)", "entryPoints": []interface{}{"web"}},
+			},
+			want: "",
 		},
 	}
 
@@ -419,6 +437,53 @@ func TestFindMatchingRouterRanking(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestApplyResourceOverridesSkipsAnAmbiguousHost is the end-to-end form of
+// #113: when the stored router id no longer exists and two main routers share
+// the host, the override must land on neither of them. Putting the resource's
+// priority on the wrong path router reorders the catch-all against the
+// specific route.
+func TestApplyResourceOverridesSkipsAnAmbiguousHost(t *testing.T) {
+	db := newTestDB(t)
+	cm := newTestConfigManager(t)
+	cp := NewConfigProxy(db, cm, "http://127.0.0.1:1")
+
+	routers := map[string]interface{}{
+		"catch-all": map[string]interface{}{
+			"rule":        "Host(`multi.example.com`) && PathPrefix(`/`)",
+			"entryPoints": []interface{}{"websecure"},
+			"priority":    10,
+		},
+		"specific": map[string]interface{}{
+			"rule":        "Host(`multi.example.com`) && PathPrefix(`/app`)",
+			"entryPoints": []interface{}{"websecure"},
+			"priority":    200,
+		},
+	}
+	config := &ProxiedTraefikConfig{HTTP: &HTTPConfig{Routers: routers, Middlewares: map[string]interface{}{}}}
+	resources := []*resourceData{{
+		ID:               "resource-1",
+		PangolinRouterID: "a-router-id-pangolin-no-longer-has",
+		Host:             "multi.example.com",
+		RouterPriority:   999,
+		Middlewares:      []middlewareWithPriority{{ID: "mw-1", Priority: 100}},
+	}}
+
+	for i := 0; i < 50; i++ {
+		if err := cp.applyResourceOverrides(config, resources, nil, nil); err != nil {
+			t.Fatalf("call %d: applyResourceOverrides() error = %v", i, err)
+		}
+		for name, want := range map[string]int{"catch-all": 10, "specific": 200} {
+			router := routers[name].(map[string]interface{})
+			if router["priority"] != want {
+				t.Fatalf("call %d: router %s priority = %v, want %d; an ambiguous host must not be overridden", i, name, router["priority"], want)
+			}
+			if mws, ok := router["middlewares"]; ok {
+				t.Fatalf("call %d: router %s got middlewares %v from an ambiguous host match", i, name, mws)
+			}
+		}
 	}
 }
 
@@ -553,6 +618,10 @@ func TestGetMergedConfigStandaloneTraefik(t *testing.T) {
 	}
 	if config.HTTP == nil {
 		t.Fatal("the merged config carries no http section")
+	}
+	if config.HTTP.Routers == nil || config.HTTP.Services == nil || config.HTTP.Middlewares == nil {
+		t.Fatalf("the standalone http section has a nil map (routers %v, services %v, middlewares %v); Traefik reads null as no section",
+			config.HTTP.Routers == nil, config.HTTP.Services == nil, config.HTTP.Middlewares == nil)
 	}
 	// Keyed by the sanitised id, not the display name (#93).
 	if _, ok := config.HTTP.Middlewares[middlewareID]; !ok {

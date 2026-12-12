@@ -3,11 +3,14 @@ package handlers
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/gin-gonic/gin"
 	apierrors "github.com/hhftechnology/middleware-manager/api/errors"
 	"github.com/hhftechnology/middleware-manager/internal/testutil"
+	"github.com/hhftechnology/middleware-manager/models"
 	"github.com/hhftechnology/middleware-manager/services"
 )
 
@@ -138,5 +141,72 @@ func assertNoUpstreamDetail(t *testing.T, body string) {
 		if strings.Contains(strings.ToLower(body), fragment) {
 			t.Errorf("response names %q, which the caller must not see: %s", fragment, body)
 		}
+	}
+}
+
+// TestProxyHandlerStandaloneTraefik covers a deployment with no Pangolin: the
+// Traefik source is active and no Pangolin address is set. Both endpoints must
+// still answer, because Traefik polls the config endpoint and the UI polls the
+// status one.
+func TestProxyHandlerStandaloneTraefik(t *testing.T) {
+	traefik := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/version" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"Version": "3.6.12"})
+	}))
+	defer traefik.Close()
+
+	cm := testutil.NewTestConfigManager(t)
+	if err := cm.UpdateDataSource("traefik", models.DataSourceConfig{Type: models.TraefikAPI, URL: traefik.URL}); err != nil {
+		t.Fatalf("UpdateDataSource(traefik): %v", err)
+	}
+	if err := cm.SetActiveDataSource("traefik"); err != nil {
+		t.Fatalf("SetActiveDataSource(traefik): %v", err)
+	}
+	handler := NewProxyHandler(services.NewConfigProxy(testutil.NewTempDB(t), cm, ""))
+
+	tests := []struct {
+		name  string
+		path  string
+		serve func(*ProxyHandler) func(c *gin.Context)
+		check func(t *testing.T, body map[string]interface{})
+	}{
+		{
+			name:  "status is healthy",
+			path:  "/api/traefik-config/status",
+			serve: func(h *ProxyHandler) func(c *gin.Context) { return h.GetProxyStatus },
+			check: func(t *testing.T, body map[string]interface{}) {
+				if body["status"] != "healthy" {
+					t.Errorf("status = %#v, want healthy", body["status"])
+				}
+			},
+		},
+		{
+			name:  "config carries an http section",
+			path:  "/api/traefik-config",
+			serve: func(h *ProxyHandler) func(c *gin.Context) { return h.GetTraefikConfig },
+			check: func(t *testing.T, body map[string]interface{}) {
+				if body["http"] == nil {
+					t.Error("the config has no http section")
+				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, rec := testutil.NewContext(t, http.MethodGet, tt.path, nil)
+			tt.serve(handler)(c)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("code = %d, want 200: %s", rec.Code, rec.Body.String())
+			}
+			var body map[string]interface{}
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode response: %v", err)
+			}
+			tt.check(t, body)
+		})
 	}
 }

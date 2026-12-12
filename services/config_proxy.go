@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"log/slog"
 	"maps"
 	"net/http"
 	"os"
@@ -1128,9 +1129,17 @@ func (cp *ConfigProxy) findRouterByPangolinID(routers map[string]interface{}, pa
 	return "", nil
 }
 
-// findMatchingRouter finds a router that matches the given host.
-// Prefers the main websecure router over redirect routers (-redirect suffix).
-// This ensures middlewares are applied to the HTTPS router, not the HTTP->HTTPS redirect router.
+// findMatchingRouter finds the router a host belongs to, for a resource whose
+// stored router id no longer matches. It only reads the Host(...) predicate.
+//
+// A main router (no -redirect suffix) is preferred, so overrides land on the
+// router that carries the traffic and not on the HTTP to HTTPS redirect. When
+// more than one main router names the host, as Pangolin's multi-target path
+// routing produces (one resource, several PathPrefix routers on one host),
+// the host cannot say which router the resource owns. Picking one would put
+// the resource's priority on an unrelated sibling and reorder the catch-all
+// against the specific route (#113), so there is no match and the caller
+// leaves Pangolin's routers as they are.
 func (cp *ConfigProxy) findMatchingRouter(routers map[string]interface{}, host string) (string, map[string]interface{}) {
 	// Host matching regex
 	hostRegex := regexp.MustCompile(`Host\(\x60([^` + "`" + `]+)\x60\)`)
@@ -1145,7 +1154,6 @@ func (cp *ConfigProxy) findMatchingRouter(routers map[string]interface{}, host s
 	// input always produces the same answer.
 	type matchedRouter struct {
 		name   string
-		rule   string
 		router map[string]interface{}
 		rank   int
 	}
@@ -1167,7 +1175,6 @@ func (cp *ConfigProxy) findMatchingRouter(routers map[string]interface{}, host s
 		if len(hostMatches) > 1 && hostMatches[1] == host {
 			matches = append(matches, matchedRouter{
 				name:   routerName,
-				rule:   rule,
 				router: router,
 				rank:   routerRank(routerName, cp.getRouterEntryPoints(router)),
 			})
@@ -1178,22 +1185,30 @@ func (cp *ConfigProxy) findMatchingRouter(routers map[string]interface{}, host s
 		return "", nil
 	}
 
-	// Rank first, then specificity, then name. A longer rule is the more
-	// specific one: Host(`x`) && PathPrefix(`/api`) should win over Host(`x`)
-	// alone, because the override was meant for the narrower route. The name
-	// settles anything still equal, so the result never depends on ordering
-	// the caller cannot see.
-	sort.SliceStable(matches, func(i, j int) bool {
-		if matches[i].rank != matches[j].rank {
-			return matches[i].rank < matches[j].rank
+	var main []matchedRouter
+	for _, m := range matches {
+		if !strings.HasSuffix(m.name, "-redirect") {
+			main = append(main, m)
 		}
-		if len(matches[i].rule) != len(matches[j].rule) {
-			return len(matches[i].rule) > len(matches[j].rule)
-		}
-		return matches[i].name < matches[j].name
-	})
-
-	return matches[0].name, matches[0].router
+	}
+	switch len(main) {
+	case 1:
+		return main[0].name, main[0].router
+	case 0:
+		// Only redirects name the host. Rank, then name, so the same input
+		// always gives the same answer.
+		sort.SliceStable(matches, func(i, j int) bool {
+			if matches[i].rank != matches[j].rank {
+				return matches[i].rank < matches[j].rank
+			}
+			return matches[i].name < matches[j].name
+		})
+		return matches[0].name, matches[0].router
+	default:
+		slog.Warn("host is served by more than one router; leaving them unchanged",
+			"host", host, "routers", len(main))
+		return "", nil
+	}
 }
 
 // routerRank orders the kinds of router that can match one host. A lower rank
