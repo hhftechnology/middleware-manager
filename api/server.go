@@ -79,6 +79,11 @@ func NewServer(dbWrapper *database.DB, config ServerConfig, configManager *servi
 
 	mux := http.NewServeMux()
 
+	// The config proxy builds what Traefik is handed. It comes first because
+	// the request chain ends its cache after every change.
+	configProxy := services.NewConfigProxy(dbWrapper, configManager, config.PangolinURL)
+	configProxy.SetFileConfigEnabled(config.FileConfigEnabled)
+
 	// Order matters. The request id comes first so everything after it, the
 	// recovery handler included, can report which request it was. The body cap
 	// comes before any handler reads a body.
@@ -88,6 +93,7 @@ func NewServer(dbWrapper *database.DB, config ServerConfig, configManager *servi
 		securityHeaders,
 		bodyLimit,
 		requestLogger,
+		freshConfig(configProxy.InvalidateCache),
 	}
 
 	// CORS is off unless asked for. When it is on, the combination that must
@@ -120,9 +126,6 @@ func NewServer(dbWrapper *database.DB, config ServerConfig, configManager *servi
 	// Initialize SecurityHandler for security features (TLS hardening, secure headers, duplicate detection)
 	securityHandler := handlers.NewSecurityHandler(db, configManager)
 
-	// Initialize ConfigProxy for Traefik config proxying
-	configProxy := services.NewConfigProxy(dbWrapper, configManager, config.PangolinURL)
-	configProxy.SetFileConfigEnabled(config.FileConfigEnabled)
 	proxyHandler := handlers.NewProxyHandler(configProxy)
 
 	// Setup server with all handlers

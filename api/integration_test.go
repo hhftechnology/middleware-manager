@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync/atomic"
@@ -202,7 +203,11 @@ func walk() []call {
 		{route: "GET /api/services/{id}", path: "/api/services/{svc}", want: ok},
 		{route: "PUT /api/services/{id}", path: "/api/services/{svc}", body: `{"name":"walk-service","type":"loadBalancer","config":{"servers":[{"url":"http://10.0.0.2:80"}]}}`, want: ok},
 
+		// Read, and so cache, the configuration just before a change: the
+		// change must not wait out the cache before Traefik is handed it.
+		{route: "GET /api/v1/traefik-config", path: "/api/v1/traefik-config", want: ok},
 		{route: "POST /api/resources/{id}/middlewares", path: "/api/resources/{res}/middlewares", body: `{"middleware_id":"{mw}","priority":100}`, want: ok},
+		{route: "GET /api/v1/traefik-config", path: "/api/v1/traefik-config", want: ok, keep: routerUses("1-app-router", "mw")},
 		{route: "POST /api/resources/{id}/middlewares/bulk", path: "/api/resources/{res}/middlewares/bulk", body: `{"middlewares":[{"middleware_id":"{mw}","priority":50}]}`, want: ok},
 		{route: "DELETE /api/resources/{id}/middlewares/{middlewareId}", path: "/api/resources/{res}/middlewares/{mw}", want: ok},
 		{route: "GET /api/resources/{id}/external-middlewares", path: "/api/resources/{res}/external-middlewares", want: ok},
@@ -410,6 +415,28 @@ func hasRouter(name string) func(*testing.T, map[string]string, []byte) {
 		}
 		if _, ok := config.HTTP.Routers[name]; !ok {
 			t.Errorf("the configuration has no router %s", name)
+		}
+	}
+}
+
+// routerUses checks that a router in the configuration carries the
+// middleware whose id an earlier call kept under name.
+func routerUses(router, name string) func(*testing.T, map[string]string, []byte) {
+	return func(t *testing.T, vars map[string]string, body []byte) {
+		t.Helper()
+		var config struct {
+			HTTP struct {
+				Routers map[string]struct {
+					Middlewares []string `json:"middlewares"`
+				} `json:"routers"`
+			} `json:"http"`
+		}
+		if err := json.Unmarshal(body, &config); err != nil {
+			t.Fatalf("the configuration is not JSON: %v", err)
+		}
+		got := config.HTTP.Routers[router].Middlewares
+		if !slices.Contains(got, vars[name]+"@http") && !slices.Contains(got, vars[name]) {
+			t.Errorf("router %s has middlewares %v, want %s among them", router, got, vars[name])
 		}
 	}
 }
