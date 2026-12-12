@@ -170,6 +170,11 @@ func (rw *ResourceWatcher) checkResources() error {
 		return nil
 	}
 
+	index, err := rw.indexFetch(resources.Resources)
+	if err != nil {
+		return err
+	}
+
 	// Process resources
 	for _, resource := range resources.Resources {
 		// Skip invalid resources
@@ -178,7 +183,7 @@ func (rw *ResourceWatcher) checkResources() error {
 		}
 
 		// Process resource and get its internal ID
-		internalID, err := rw.updateOrCreateResource(resource)
+		internalID, err := rw.updateOrCreateResource(resource, index)
 		if err != nil {
 			log.Printf("Error processing resource %s: %v", resource.ID, err)
 			// Continue processing other resources even if one fails
@@ -210,7 +215,7 @@ func (rw *ResourceWatcher) checkResources() error {
 // updateOrCreateResource updates an existing resource or creates a new one
 // Uses internal UUID for stable tracking, pangolin_router_id for Pangolin reference
 // Returns the internal UUID of the resource
-func (rw *ResourceWatcher) updateOrCreateResource(resource models.Resource) (string, error) {
+func (rw *ResourceWatcher) updateOrCreateResource(resource models.Resource, index fetchIndex) (string, error) {
 	pangolinRouterID := util.NormalizeID(resource.ID)
 
 	// Step 1: Try to find existing resource by pangolin_router_id
@@ -228,14 +233,13 @@ func (rw *ResourceWatcher) updateOrCreateResource(resource models.Resource) (str
 		return internalID, nil
 	}
 
-	// Step 2: Try to find by host (handles Pangolin router ID changes)
-	err = rw.db.QueryRow(`
-        SELECT id, status FROM resources
-        WHERE host = ? AND status = 'active'
-    `, resource.Host).Scan(&internalID, &status)
-
-	if err == nil {
-		// Found by host - Pangolin changed the router ID, update pangolin_router_id (only if changed)
+	// Step 2: the router may have been renamed in Pangolin, so look for its
+	// resource by host. Only an unambiguous rename moves a resource (#113).
+	internalID, err = rw.renamedResource(resource.Host, index)
+	if err != nil {
+		return "", err
+	}
+	if internalID != "" {
 		if err := rw.updateExistingResourceByInternalID(internalID, pangolinRouterID, resource); err != nil {
 			return "", err
 		}

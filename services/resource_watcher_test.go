@@ -302,7 +302,7 @@ func TestResourceWatcher_UpdateOrCreateResource_New(t *testing.T) {
 		SourceType: "pangolin",
 	}
 
-	internalID, err := watcher.updateOrCreateResource(resource)
+	internalID, err := watcher.updateOrCreateResource(resource, indexFor(t, watcher, resource))
 	if err != nil {
 		t.Fatalf("updateOrCreateResource() error = %v", err)
 	}
@@ -357,7 +357,7 @@ func TestResourceWatcher_UpdateOrCreateResource_Update(t *testing.T) {
 		SourceType: "pangolin",
 	}
 
-	returnedID, err := watcher.updateOrCreateResource(resource)
+	returnedID, err := watcher.updateOrCreateResource(resource, indexFor(t, watcher, resource))
 	if err != nil {
 		t.Fatalf("updateOrCreateResource() error = %v", err)
 	}
@@ -412,7 +412,7 @@ func TestResourceWatcher_UpdateOrCreateResource_ByHost(t *testing.T) {
 		SourceType: "pangolin",
 	}
 
-	returnedID, err := watcher.updateOrCreateResource(resource)
+	returnedID, err := watcher.updateOrCreateResource(resource, indexFor(t, watcher, resource))
 	if err != nil {
 		t.Fatalf("updateOrCreateResource() error = %v", err)
 	}
@@ -515,7 +515,7 @@ func TestResourceWatcher_PreservesRouterPriorityManual(t *testing.T) {
 		SourceType:     "pangolin",
 	}
 
-	_, err = watcher.updateOrCreateResource(resource)
+	_, err = watcher.updateOrCreateResource(resource, indexFor(t, watcher, resource))
 	if err != nil {
 		t.Fatalf("updateOrCreateResource() error = %v", err)
 	}
@@ -556,7 +556,7 @@ func TestResourceWatcher_CreateWithDefaults(t *testing.T) {
 		// No OrgID, SiteID, Entrypoints, or RouterPriority
 	}
 
-	internalID, err := watcher.updateOrCreateResource(resource)
+	internalID, err := watcher.updateOrCreateResource(resource, indexFor(t, watcher, resource))
 	if err != nil {
 		t.Fatalf("updateOrCreateResource() error = %v", err)
 	}
@@ -650,7 +650,7 @@ func TestResourceWatcherUpdateRefused(t *testing.T) {
 			}
 			refuseWrites(t, db, tt.operation, "resources")
 			rw := &ResourceWatcher{db: db}
-			if _, err := rw.updateOrCreateResource(read); err == nil || !strings.Contains(err.Error(), "write refused") {
+			if _, err := rw.updateOrCreateResource(read, indexFor(t, rw, read)); err == nil || !strings.Contains(err.Error(), "write refused") {
 				t.Fatalf("updateOrCreateResource() error = %v, want the refusal", err)
 			}
 		})
@@ -665,7 +665,8 @@ func TestResourceWatcherUpdatesALegacyRow(t *testing.T) {
 		t.Fatalf("seeding: %v", err)
 	}
 	rw := &ResourceWatcher{db: db}
-	id, err := rw.updateOrCreateResource(models.Resource{ID: "r1", Host: "a.example.com", ServiceID: "svc-new"})
+	read := models.Resource{ID: "r1", Host: "a.example.com", ServiceID: "svc-new"}
+	id, err := rw.updateOrCreateResource(read, indexFor(t, rw, read))
 	if err != nil {
 		t.Fatalf("updateOrCreateResource() error = %v", err)
 	}
