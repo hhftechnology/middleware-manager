@@ -265,6 +265,44 @@ The plugin versions above are the ones the shipped templates were checked agains
 4.  **Verify Dashboard**: Check that Routers/Services/Middlewares counts are loaded.
 5.  **Explore**: Visit **Resources** and open any resource to confirm router details.
 
+## CrowdSec on individual resources
+
+CrowdSec's Traefik plugin can protect only the Pangolin resources you pick, instead of every site behind Traefik. Middleware Manager ships a **Crowdsec** template for the maintained plugin, [crowdsec-bouncer-traefik-plugin](https://plugins.traefik.io/plugins/6335346ca4caa9ddeffda116/crowdsec-bouncer-traefik-plugin), with CrowdSec's web application firewall (AppSec) turned on.
+
+The older `traefik-crowdsec-bouncer` container (fbonalair) is deprecated and does not support AppSec. If a forwardAuth middleware of yours points at that container, follow the steps below, then assign **Crowdsec** in its place and remove the container.
+
+1. **Run CrowdSec with AppSec.** Follow CrowdSec's [AppSec quickstart for Traefik](https://docs.crowdsec.net/docs/appsec/quickstart/traefik/): install the `crowdsecurity/appsec-virtual-patching` and `crowdsecurity/appsec-generic-rules` collections, and add the AppSec acquisition file so AppSec listens on port 7422. The template expects the CrowdSec container to be reachable as `crowdsec`, with its API on port 8080 and AppSec on port 7422.
+2. **Create a bouncer key.**
+   ```bash
+   docker exec crowdsec cscli bouncers add traefik-bouncer -o raw
+   ```
+3. **Load the plugin in Traefik.** Add it to Traefik's static configuration, as in the full example above, and restart Traefik:
+   ```yaml
+   experimental:
+     plugins:
+       crowdsec:
+         moduleName: github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin
+         version: v1.8.4
+   ```
+   The name under `plugins` (`crowdsec` here) must match the first key inside the template's configuration. If you name the plugin `bouncer`, rename that key to `bouncer` too.
+4. **Put the key in the template.** In Middleware Manager, open **Middlewares**, edit **Crowdsec**, and replace `crowdsecLapiKey` with the key from step 2. Check that `crowdsecLapiHost` and `crowdsecAppsecHost` match your CrowdSec container.
+5. **Assign it to a resource.** Open **Resources**, choose the resource, and add **Crowdsec** to its middlewares. Repeat for each resource you want protected. Resources without it are not filtered. Among the middlewares you assign to a resource, a higher priority runs earlier.
+6. **Check it works.** From an address outside the trusted ranges (see below), ban yourself for a few minutes and load the resource:
+   ```bash
+   docker exec crowdsec cscli decisions add --ip <your public IP> --duration 5m
+   ```
+   The resource answers 403 while resources without **Crowdsec** still load. Requesting `/.env` on the resource also answers 403, which shows AppSec is checking requests. Remove the ban with `cscli decisions delete --ip <your public IP>`.
+
+Things to know before you rely on it:
+
+- **Trusted ranges skip CrowdSec entirely.** The template lists the private ranges and `100.89.137.0/20`, part of Pangolin's default tunnel network, in `clientTrustedIPs`. Requests from those addresses are neither checked against bans nor sent to AppSec, so a test from your home network shows nothing. Change the list to suit your network.
+- **CrowdSec fails closed.** A wrong bouncer key, or an AppSec component Traefik cannot reach, makes the resource answer 403 to every request from outside the trusted ranges. If you do not run AppSec, set `crowdsecAppsecEnabled: false`.
+- **Do not also put CrowdSec on the entry point** if you want it per resource. A middleware listed under an entry point's `http.middlewares` in Traefik's static configuration runs for every router on that entry point.
+- **gRPC and long-lived streams.** With AppSec on, the plugin blocks gRPC requests by default. The [plugin's documentation](https://github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin) explains `crowdsecAppsecUnreadableBodyBlock` and `crowdsecAppsecExcludedLocations` for those services.
+- **Upgrading keeps your settings.** An existing installation keeps the Crowdsec middleware it already stored, including its key. Only new installations get the template with the key placeholder.
+
+These steps were checked on Traefik v3.2, v3.6 and v3.8.2 with plugin v1.8.4 and CrowdSec v1.8.3.
+
 ## Documentation
 
 Maintainer documentation lives in a private repository.

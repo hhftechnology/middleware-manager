@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `PLUGIN_CATALOGUE_URL` names where the plugin catalogue is read, for a mirror or an installation without internet access. It defaults to the public Traefik catalogue.
 - An integration test starts the whole service against a fake Pangolin, Traefik API and plugin catalogue, calls every route in the route table, and checks that a cancelled run stops cleanly. A route added without being called by it fails the build.
 - Benchmarks cover reading Pangolin's configuration, the merged answer Traefik polls, and the file provider configuration, each at 10, 100 and 1000 resources or middlewares (`make bench`).
+- The README explains how to put CrowdSec, with its AppSec firewall, on individual Pangolin resources using the shipped **Crowdsec** template and the maintained bouncer plugin, and how to move off the deprecated `traefik-crowdsec-bouncer` container.
 
 ### Changed
 
