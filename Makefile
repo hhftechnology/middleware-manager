@@ -1,4 +1,4 @@
-.PHONY: all build build-ui build-backend run clean docker-build docker-push test cover lint tools fmt fmt-check vet vuln dev dev-ui deps typecheck lint-ui bench
+.PHONY: all build build-ui build-backend run clean docker-build docker-push test cover lint tools fmt fmt-check vet vuln dev dev-ui deps typecheck lint-ui test-ui e2e bench
 
 # Variables
 APP_NAME := middleware-manager
@@ -23,7 +23,7 @@ build: build-ui build-backend
 # Build UI (Vite + TypeScript)
 build-ui:
 	@echo "Building UI..."
-	cd ui && npm install && npm run build
+	cd ui && pnpm install --frozen-lockfile && pnpm run build
 
 # Build backend. The binary is static: the SQLite driver is pure Go, so no C
 # toolchain is involved and the result runs on an image without a libc.
@@ -109,21 +109,34 @@ dev:
 # Run the UI in development mode
 dev-ui:
 	@echo "Running UI in development mode..."
-	cd ui && npm run dev
+	cd ui && pnpm run dev
 
 # Install dependencies
 deps:
 	@echo "Installing Go dependencies..."
 	go mod download
 	@echo "Installing UI dependencies..."
-	cd ui && npm install
+	cd ui && pnpm install --frozen-lockfile
 
 # Type check the UI
 typecheck:
 	@echo "Type checking UI..."
-	cd ui && npm run typecheck
+	cd ui && pnpm run typecheck
 
 # Lint the UI
 lint-ui:
 	@echo "Linting UI..."
-	cd ui && npm run lint
+	cd ui && pnpm run lint
+	cd ui && pnpm run check:ui
+	cd ui && pnpm run test:rules
+
+# UI unit tests with their coverage floors
+test-ui:
+	@echo "Testing UI..."
+	cd ui && pnpm run test
+
+# Browser tests against the real binary and the fake upstream, in light and
+# dark. They serve ui/dist, so the UI is built first.
+e2e: build-ui
+	@echo "Running browser tests..."
+	cd ui && pnpm run test:e2e

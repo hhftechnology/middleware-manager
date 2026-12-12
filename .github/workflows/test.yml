@@ -6,12 +6,13 @@ on:
   pull_request:
     branches: [main, dev, dev-refactor]
 
-# The Go version is declared once. go.mod says `go 1.27.0`, and a tool built
-# with an older Go refuses to analyse a module that targets a newer one, which
-# is why every job below builds its tools with this toolchain rather than
-# downloading a prebuilt binary of unknown provenance.
+# The Go and Node versions are declared once. go.mod says `go 1.27.0`, and a
+# tool built with an older Go refuses to analyse a module that targets a newer
+# one, which is why every job below builds its tools with this toolchain rather
+# than downloading a prebuilt binary of unknown provenance.
 env:
   GO_VERSION: '1.27.5'
+  NODE_VERSION: '22'
   GOTOOLCHAIN: local
 
 jobs:
@@ -174,10 +175,109 @@ jobs:
             exit 1
           fi
 
+  ui:
+    name: UI
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ui
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # pnpm at the version package.json pins in packageManager.
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          package_json_file: ui/package.json
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Type check
+        run: pnpm run typecheck
+
+      - name: Lint
+        run: pnpm run lint
+
+      # Design-system tokens only: no inline styles, raw colours or one-off CSS.
+      - name: UI rules
+        run: |
+          pnpm run check:ui
+          pnpm run test:rules
+
+      - name: Unit tests and coverage floors
+        run: pnpm run test
+
+      - name: Build
+        run: pnpm run build
+
+  e2e:
+    name: Browser tests
+    runs-on: ubuntu-latest
+    needs: [ui]
+    defaults:
+      run:
+        working-directory: ui
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      # The browser tests build and run the real binary.
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+
+      - name: Set up pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          package_json_file: ui/package.json
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: ui/pnpm-lock.yaml
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install the browser
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Build the UI
+        run: pnpm run build
+
+      # Every screen and flow in light and dark, with the WCAG 2.2 AA checks.
+      - name: Run browser tests
+        run: pnpm run test:e2e
+
+      - name: Upload the report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            ui/playwright-report
+            ui/test-results
+          retention-days: 7
+
   build:
     name: Build
     runs-on: ubuntu-latest
-    needs: [test, lint, hygiene]
+    needs: [test, lint, hygiene, ui, e2e]
 
     steps:
       - name: Checkout code

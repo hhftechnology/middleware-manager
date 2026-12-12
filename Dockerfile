@@ -1,19 +1,17 @@
-# Build UI stage (Vite + TypeScript + Shadcn UI)
-FROM node:18-alpine AS ui-builder
+# Build UI stage. pnpm comes from corepack at the version package.json pins,
+# and the lockfile is used as committed, so the image builds the same
+# dependencies the tests ran against.
+FROM node:22-alpine AS ui-builder
 
 WORKDIR /app
 
-# Copy package manifests for ui
-COPY ui/package.json ui/package-lock.json* ./
+RUN corepack enable
 
-# Install dependencies
-RUN npm install
+COPY ui/package.json ui/pnpm-lock.yaml ./
+RUN pnpm install --frozen-lockfile
 
-# Copy all ui source files
 COPY ui/ ./
-
-# Build the UI
-RUN npm run build
+RUN pnpm run build
 
 # Build Go stage. The SQLite driver is pure Go, so there is no CGO, no gcc and
 # no glibc requirement, and the Debian base this used to need is gone.
@@ -47,7 +45,7 @@ RUN CGO_ENABLED=0 GOOS=linux \
     -o middleware-manager .
 
 # Final stage - minimal runtime image
-FROM alpine:3.18
+FROM alpine:3.23
 
 # Install runtime dependencies
 RUN apk add --no-cache ca-certificates curl tzdata
