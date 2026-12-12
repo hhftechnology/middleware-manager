@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -9,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/hhftechnology/middleware-manager/internal/httpjson"
@@ -132,11 +134,45 @@ func (h *PluginHandler) writeTraefikStaticConfig(filePath string, config map[str
 	}
 
 	// Atomic rename
-	if err := os.Rename(tempFile, filePath); err != nil {
-		return fmt.Errorf("failed to finalize configuration: %w", err)
+	if err := renameFile(tempFile, filePath); err != nil {
+		if !errors.Is(err, syscall.EBUSY) && !errors.Is(err, syscall.EXDEV) {
+			_ = os.Remove(tempFile)
+			return fmt.Errorf("failed to finalize configuration: %w", err)
+		}
+		// A file bind-mounted on its own (a volume such as
+		// ./traefik.yml:/etc/traefik/traefik.yml) cannot be replaced by a
+		// rename, so it is rewritten where it stands. The backup above is
+		// the way back if that write is cut short.
+		defer func() { _ = os.Remove(tempFile) }()
+		if err := writeInPlace(filePath, updatedYaml); err != nil {
+			return fmt.Errorf("failed to write configuration in place: %w", err)
+		}
+		slog.Debug("the Traefik static configuration is mounted as a single file, so it was rewritten in place", "file", filePath)
 	}
 
 	return nil
+}
+
+// renameFile is os.Rename, replaceable in tests to stand for a mount that
+// refuses a rename.
+var renameFile = os.Rename
+
+// writeInPlace truncates and rewrites an existing file, keeping its inode,
+// so a file bind-mounted on its own stays the one the mount shows.
+func writeInPlace(filePath string, data []byte) error {
+	f, err := os.OpenFile(filePath, os.O_WRONLY|os.O_TRUNC, 0)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 // shippedPluginKeys holds the key a plugin is installed under where the
