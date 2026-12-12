@@ -8,7 +8,8 @@ import (
 	"github.com/hhftechnology/middleware-manager/database"
 )
 
-func newTestDB(t *testing.T) *database.DB {
+// newTestDB takes a testing.TB so a fuzz target can use it as well as a test.
+func newTestDB(t testing.TB) *database.DB {
 	t.Helper()
 	dbPath := filepath.Join(t.TempDir(), "test.db")
 	db, err := database.InitDB(dbPath)
@@ -22,12 +23,12 @@ func newTestDB(t *testing.T) *database.DB {
 }
 
 // newTestSQLDB returns the underlying *sql.DB for tests that require it
-func newTestSQLDB(t *testing.T) *sql.DB {
+func newTestSQLDB(t testing.TB) *sql.DB {
 	t.Helper()
 	return newTestDB(t).DB
 }
 
-func newTestConfigManager(t *testing.T) *ConfigManager {
+func newTestConfigManager(t testing.TB) *ConfigManager {
 	t.Helper()
 	cfgPath := filepath.Join(t.TempDir(), "config.json")
 	cm, err := NewConfigManager(cfgPath)

@@ -658,27 +658,22 @@ func TestConfigProxyWritesChainsByObjectName(t *testing.T) {
 		t.Fatalf("GetMergedConfig() error = %v", err)
 	}
 
+	// Assert on what Traefik is served, not on the structs behind it.
+	served := serveConfig(t, config)
+
 	// The chain and the middlewares it references are all declared, keyed by id.
 	for _, want := range []string{chainID, allowID, rateID} {
-		if _, ok := config.HTTP.Middlewares[want]; !ok {
-			t.Errorf("middleware %q is missing from the config; middlewares present: %v", want, middlewareKeys(config))
+		if _, ok := served.middlewares[want]; !ok {
+			t.Errorf("middleware %q is missing from the config; middlewares present: %v", want, served.middlewareNames())
 		}
 	}
 	// A middleware neither assigned nor referenced stays out.
-	if _, ok := config.HTTP.Middlewares[unusedID]; ok {
+	if _, ok := served.middlewares[unusedID]; ok {
 		t.Errorf("middleware %q is assigned to nothing and referenced by nothing; it must not be written out", unusedID)
 	}
 
 	// The chain's own references resolve to the declared names.
-	chain, ok := config.HTTP.Middlewares[chainID].(map[string]interface{})
-	if !ok {
-		t.Fatalf("middleware %q = %#v, want a map keyed by middleware type", chainID, config.HTTP.Middlewares[chainID])
-	}
-	chainCfg, ok := chain["chain"].(map[string]interface{})
-	if !ok {
-		t.Fatalf("middleware %q = %#v, want a chain entry", chainID, chain)
-	}
-	gotRefs := toStrings(t, chainCfg["middlewares"])
+	gotRefs := served.chainReferences(t, chainID)
 	wantRefs := []string{allowID, rateID, "chain-internal@file"}
 	if len(gotRefs) != len(wantRefs) {
 		t.Fatalf("chain references = %v, want %v", gotRefs, wantRefs)
@@ -690,16 +685,75 @@ func TestConfigProxyWritesChainsByObjectName(t *testing.T) {
 	}
 
 	// The router names the chain the way the config declares it.
-	router, ok := config.HTTP.Routers[routerID].(*OrderedRouter)
-	if !ok {
-		t.Fatalf("router %q = %#v, want an *OrderedRouter", routerID, config.HTTP.Routers[routerID])
-	}
-	if len(router.Middlewares) != 1 || router.Middlewares[0] != chainID {
-		t.Errorf("router middlewares = %v, want [%q]", router.Middlewares, chainID)
+	routerRefs := served.routerMiddlewares(t, routerID)
+	if len(routerRefs) != 1 || routerRefs[0] != chainID {
+		t.Errorf("router middlewares = %v, want [%q]", routerRefs, chainID)
 	}
 
 	// Nothing emitted may carry a character Traefik will not resolve.
-	assertResolvableNames(t, config)
+	served.assertResolvableNames(t)
+}
+
+// servedConfig is a merged configuration as Traefik receives it: encoded to
+// JSON and read back, so a test sees the response rather than the structs the
+// proxy happens to build it from.
+type servedConfig struct {
+	middlewares map[string]interface{}
+	routers     map[string]interface{}
+}
+
+func serveConfig(t *testing.T, config *ProxiedTraefikConfig) servedConfig {
+	t.Helper()
+	body, err := json.Marshal(config)
+	if err != nil {
+		t.Fatalf("marshal merged config: %v", err)
+	}
+	var decoded struct {
+		HTTP struct {
+			Middlewares map[string]interface{} `json:"middlewares"`
+			Routers     map[string]interface{} `json:"routers"`
+		} `json:"http"`
+	}
+	if err := json.Unmarshal(body, &decoded); err != nil {
+		t.Fatalf("the merged config is not valid JSON: %v\n%s", err, body)
+	}
+	return servedConfig{middlewares: decoded.HTTP.Middlewares, routers: decoded.HTTP.Routers}
+}
+
+func (s servedConfig) middlewareNames() []string {
+	names := make([]string, 0, len(s.middlewares))
+	for name := range s.middlewares {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+// chainReferences reads the middlewares list of one chain middleware.
+func (s servedConfig) chainReferences(t *testing.T, name string) []string {
+	t.Helper()
+	mw, ok := s.middlewares[name].(map[string]interface{})
+	if !ok {
+		t.Fatalf("middleware %q = %#v, want an object keyed by middleware type", name, s.middlewares[name])
+	}
+	chain, ok := mw["chain"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("middleware %q = %#v, want a chain entry", name, mw)
+	}
+	return toStrings(t, chain["middlewares"])
+}
+
+// routerMiddlewares reads the middleware list of one router.
+func (s servedConfig) routerMiddlewares(t *testing.T, name string) []string {
+	t.Helper()
+	router, ok := s.routers[name].(map[string]interface{})
+	if !ok {
+		t.Fatalf("router %q = %#v, want an object", name, s.routers[name])
+	}
+	if router["middlewares"] == nil {
+		return nil
+	}
+	return toStrings(t, router["middlewares"])
 }
 
 // toStrings reads a JSON array of strings out of a decoded config.
@@ -726,14 +780,14 @@ func toStrings(t *testing.T, value interface{}) []string {
 
 var traefikNamePattern = regexp.MustCompile(`^[A-Za-z0-9._-]+(@[A-Za-z0-9._-]+)?$`)
 
-// assertResolvableNames checks every middleware this service declares, and
+// assertResolvableNames checks every middleware the response declares, and
 // every reference to one, against the characters Traefik accepts in a name,
 // and checks that each reference resolves to something.
-func assertResolvableNames(t *testing.T, config *ProxiedTraefikConfig) {
+func (s servedConfig) assertResolvableNames(t *testing.T) {
 	t.Helper()
 
-	declared := make(map[string]struct{}, len(config.HTTP.Middlewares))
-	for name := range config.HTTP.Middlewares {
+	declared := make(map[string]struct{}, len(s.middlewares))
+	for name := range s.middlewares {
 		if !traefikNamePattern.MatchString(name) {
 			t.Errorf("middleware is declared as %q, which Traefik cannot resolve", name)
 		}
@@ -754,26 +808,22 @@ func assertResolvableNames(t *testing.T, config *ProxiedTraefikConfig) {
 		}
 	}
 
-	for name, entry := range config.HTTP.Middlewares {
+	for name, entry := range s.middlewares {
 		mw, ok := entry.(map[string]interface{})
 		if !ok {
 			continue
 		}
-		chainCfg, ok := mw["chain"].(map[string]interface{})
+		chain, ok := mw["chain"].(map[string]interface{})
 		if !ok {
 			continue
 		}
-		for _, ref := range toStrings(t, chainCfg["middlewares"]) {
+		for _, ref := range toStrings(t, chain["middlewares"]) {
 			checkRef(fmt.Sprintf("chain %q", name), ref)
 		}
 	}
 
-	for name, entry := range config.HTTP.Routers {
-		router, ok := entry.(*OrderedRouter)
-		if !ok {
-			continue
-		}
-		for _, ref := range router.Middlewares {
+	for name := range s.routers {
+		for _, ref := range s.routerMiddlewares(t, name) {
 			checkRef(fmt.Sprintf("router %q", name), ref)
 		}
 	}
