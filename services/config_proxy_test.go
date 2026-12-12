@@ -936,3 +936,194 @@ func TestApplyDataSourceCredentials(t *testing.T) {
 		})
 	}
 }
+
+// mergedSecurityConfig serves one upstream router for app.example.com, runs
+// the statements against a fresh database holding one resource for it, and
+// returns the merged configuration as the JSON Traefik would read.
+func mergedSecurityConfig(t *testing.T, statements ...string) map[string]interface{} {
+	t.Helper()
+	db := newTestDB(t)
+	cm := newTestConfigManager(t)
+	if _, err := db.Exec(
+		`INSERT INTO resources (id, pangolin_router_id, host, service_id, org_id, site_id, status, entrypoints)
+		 VALUES ('res-1', 'router-1', 'app.example.com', 'pangolin-svc', 'org', 'site', 'active', 'websecure')`,
+	); err != nil {
+		t.Fatalf("insert resource: %v", err)
+	}
+	for _, statement := range statements {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"http":{"routers":{"router-1":{"rule":"Host(` + "`app.example.com`" + `)","service":"pangolin-svc","entryPoints":["websecure"],"middlewares":["upstream-mw"],"tls":{"certResolver":"letsencrypt"}}},"services":{"pangolin-svc":{"loadBalancer":{"servers":[{"url":"http://10.0.0.1:80"}]}}}}}`))
+	}))
+	defer server.Close()
+
+	cp := NewConfigProxy(db, cm, server.URL)
+	cp.httpClient = server.Client()
+	config, err := cp.GetMergedConfig(context.Background())
+	if err != nil {
+		t.Fatalf("GetMergedConfig() error = %v", err)
+	}
+	raw, err := json.Marshal(config)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var decoded map[string]interface{}
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	return decoded
+}
+
+// at walks a decoded JSON document along keys and returns what it finds there,
+// or nil when any step is missing.
+func at(doc interface{}, keys ...string) interface{} {
+	for _, key := range keys {
+		m, ok := doc.(map[string]interface{})
+		if !ok {
+			return nil
+		}
+		doc = m[key]
+	}
+	return doc
+}
+
+func jsonOf(t *testing.T, v interface{}) string {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	return string(raw)
+}
+
+// TestConfigProxyAppliesResourceSecurity covers the security settings a
+// resource can carry into the served configuration: client certificates,
+// hardened TLS and secure response headers. Each one is a TLS option or a
+// middleware the router must name and the configuration must also declare,
+// because a router that names an option or middleware Traefik cannot find
+// is dropped.
+func TestConfigProxyAppliesResourceSecurity(t *testing.T) {
+	const globalMTLS = `UPDATE mtls_config SET enabled = 1, ca_cert_path = '/certs/ca.crt',
+		middleware_rules = '[{"allowedCN":"ops"}]', middleware_request_headers = '{"X-Client-CN":"[[.Cert.Subject.CommonName]]"}',
+		middleware_reject_message = 'Certificate required', middleware_refresh_interval = 60 WHERE id = 1`
+
+	tests := []struct {
+		name            string
+		statements      []string
+		wantTLSOption   string
+		wantMiddlewares string
+		wantDeclared    map[string]string
+		wantOptions     []string
+	}{
+		{
+			name:            "nothing enabled leaves the router as the upstream sent it",
+			wantMiddlewares: `["upstream-mw"]`,
+		},
+		{
+			name: "client certificates with the global settings",
+			statements: []string{globalMTLS,
+				`UPDATE resources SET mtls_enabled = 1, mtls_reject_code = NULL WHERE id = 'res-1'`},
+			wantTLSOption:   "mtls-verify",
+			wantMiddlewares: `["res-1-mtlsauth","upstream-mw"]`,
+			wantDeclared: map[string]string{
+				"res-1-mtlsauth": `{"plugin":{"mtlswhitelist":{"caFiles":["/certs/ca.crt"],"refreshInterval":"60s","rejectMessage":{"code":403,"message":"Certificate required"},"requestHeaders":{"X-Client-CN":"[[.Cert.Subject.CommonName]]"},"rules":[{"allowedCN":"ops"}]}}}`,
+			},
+			wantOptions: []string{"mtls-verify"},
+		},
+		{
+			name: "client certificates with the resource's own settings",
+			statements: []string{globalMTLS,
+				`UPDATE resources SET mtls_enabled = 1, mtls_rules = '[{"allowedCN":"dev"}]',
+					mtls_request_headers = '{"X-Dev":"1"}', mtls_reject_message = 'Go away',
+					mtls_reject_code = 401, mtls_refresh_interval = '30s',
+					mtls_external_data = '{"url":"https://ca.example.com/list"}' WHERE id = 'res-1'`},
+			wantTLSOption:   "mtls-verify",
+			wantMiddlewares: `["res-1-mtlsauth","upstream-mw"]`,
+			wantDeclared: map[string]string{
+				"res-1-mtlsauth": `{"plugin":{"mtlswhitelist":{"caFiles":["/certs/ca.crt"],"externalData":{"url":"https://ca.example.com/list"},"refreshInterval":"30s","rejectMessage":{"code":401,"message":"Go away"},"requestHeaders":{"X-Dev":"1"},"rules":[{"allowedCN":"dev"}]}}}`,
+			},
+			wantOptions: []string{"mtls-verify"},
+		},
+		{
+			name:            "client certificates while mTLS is off globally change nothing",
+			statements:      []string{`UPDATE resources SET mtls_enabled = 1 WHERE id = 'res-1'`},
+			wantMiddlewares: `["upstream-mw"]`,
+		},
+		{
+			name:            "hardened TLS",
+			statements:      []string{`UPDATE resources SET tls_hardening_enabled = 1 WHERE id = 'res-1'`},
+			wantTLSOption:   "tls-hardened",
+			wantMiddlewares: `["upstream-mw"]`,
+			wantOptions:     []string{"tls-hardened"},
+		},
+		{
+			name: "client certificates take the place of hardened TLS",
+			statements: []string{globalMTLS,
+				`UPDATE resources SET mtls_enabled = 1, tls_hardening_enabled = 1 WHERE id = 'res-1'`},
+			wantTLSOption:   "mtls-verify",
+			wantMiddlewares: `["res-1-mtlsauth","upstream-mw"]`,
+			wantOptions:     []string{"mtls-verify"},
+		},
+		{
+			name: "secure headers",
+			statements: []string{
+				`UPDATE security_config SET secure_headers_enabled = 1, secure_headers_csp = 'default-src ''self''' WHERE id = 1`,
+				`UPDATE resources SET secure_headers_enabled = 1 WHERE id = 'res-1'`},
+			wantMiddlewares: `["res-1-secureheaders","upstream-mw"]`,
+			wantDeclared: map[string]string{
+				"res-1-secureheaders": `{"headers":{"customResponseHeaders":{"Content-Security-Policy":"default-src 'self'","Referrer-Policy":"strict-origin-when-cross-origin","Strict-Transport-Security":"max-age=31536000; includeSubDomains","X-Content-Type-Options":"nosniff","X-Frame-Options":"SAMEORIGIN","X-XSS-Protection":"1; mode=block"}}}`,
+			},
+		},
+		{
+			name: "secure headers with every header blank add nothing",
+			statements: []string{
+				`UPDATE security_config SET secure_headers_enabled = 1, secure_headers_x_content_type_options = '',
+					secure_headers_x_frame_options = '', secure_headers_x_xss_protection = '', secure_headers_hsts = '',
+					secure_headers_referrer_policy = '' WHERE id = 1`,
+				`UPDATE resources SET secure_headers_enabled = 1 WHERE id = 'res-1'`},
+			wantMiddlewares: `["upstream-mw"]`,
+		},
+		{
+			name:            "secure headers while they are off globally change nothing",
+			statements:      []string{`UPDATE resources SET secure_headers_enabled = 1 WHERE id = 'res-1'`},
+			wantMiddlewares: `["upstream-mw"]`,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			doc := mergedSecurityConfig(t, tt.statements...)
+			router := at(doc, "http", "routers", "router-1")
+
+			if got, _ := at(router, "tls", "options").(string); got != tt.wantTLSOption {
+				t.Errorf("router TLS option = %q, want %q", got, tt.wantTLSOption)
+			}
+			if got := jsonOf(t, at(router, "middlewares")); got != tt.wantMiddlewares {
+				t.Errorf("router middlewares = %s, want %s", got, tt.wantMiddlewares)
+			}
+			for name, want := range tt.wantDeclared {
+				if got := jsonOf(t, at(doc, "http", "middlewares", name)); got != want {
+					t.Errorf("middleware %s =\n%s\nwant\n%s", name, got, want)
+				}
+			}
+			options, _ := at(doc, "tls", "options").(map[string]interface{})
+			var gotOptions []string
+			for name := range options {
+				gotOptions = append(gotOptions, name)
+			}
+			sort.Strings(gotOptions)
+			if jsonOf(t, gotOptions) != jsonOf(t, tt.wantOptions) {
+				t.Errorf("declared TLS options = %v, want %v", gotOptions, tt.wantOptions)
+			}
+			if tt.wantTLSOption == "mtls-verify" {
+				if got := jsonOf(t, at(doc, "tls", "options", "mtls-verify", "clientAuth")); got != `{"caFiles":["/certs/ca.crt"],"clientAuthType":"VerifyClientCertIfGiven"}` {
+					t.Errorf("mtls-verify clientAuth = %s", got)
+				}
+			}
+		})
+	}
+}
