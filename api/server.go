@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -406,17 +407,21 @@ func minimalLogger() gin.HandlerFunc {
 
 		// Probes are the most frequent requests this service gets and say
 		// nothing when they succeed, so they are not logged.
-		if !isProbePath(c.Request.URL.Path) {
-			// Log only requests with errors or non-standard responses
-			if c.Writer.Status() >= 400 || len(c.Errors) > 0 {
-				log.Printf("[GIN] %s | %d | %v | %s | %s",
-					c.Request.Method,
-					c.Writer.Status(),
-					time.Since(start),
-					c.ClientIP(),
-					c.Request.URL.Path,
-				)
-			}
+		if isProbePath(c.Request.URL.Path) {
+			return
+		}
+		// Only requests that failed. The request id is what ties this line to
+		// the error body the caller holds and to anything else logged while
+		// the request was being served.
+		if c.Writer.Status() >= http.StatusBadRequest || len(c.Errors) > 0 {
+			slog.Info("request failed",
+				slog.String("request_id", apierrors.RequestIDFrom(c)),
+				slog.String("method", c.Request.Method),
+				slog.String("path", c.Request.URL.Path),
+				slog.Int("status", c.Writer.Status()),
+				slog.Duration("took", time.Since(start)),
+				slog.String("client_ip", c.ClientIP()),
+			)
 		}
 	}
 }

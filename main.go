@@ -3,6 +3,7 @@ package main
 import (
 	"flag"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -15,6 +16,8 @@ import (
 	"github.com/hhftechnology/middleware-manager/api"
 	"github.com/hhftechnology/middleware-manager/config"
 	"github.com/hhftechnology/middleware-manager/database"
+	"github.com/hhftechnology/middleware-manager/internal/buildinfo"
+	"github.com/hhftechnology/middleware-manager/internal/logging"
 	"github.com/hhftechnology/middleware-manager/services"
 )
 
@@ -36,6 +39,7 @@ type Configuration struct {
 	CORSOrigin              string
 	AllowLocalDataSources   bool
 	ActiveDataSource        string
+	LogLevel                string
 	TraefikStaticConfigPath string
 }
 
@@ -67,14 +71,34 @@ func DiscoverTraefikAPI() (string, error) {
 	return "", nil
 }
 
-func main() {
-	log.Println("Starting Middleware Manager...")
+// fatal reports why the process cannot start and stops it.
+//
+// The standard log package's Fatal would report at whatever level the bridge
+// to slog uses, which is the same level as every ordinary line; a failure to
+// start is not an ordinary line. Deferred work is skipped either way, which is
+// why this is used only before anything is running that needs shutting down.
+func fatal(message string, err error) {
+	slog.Error(message, slog.String("error", err.Error()))
+	os.Exit(1)
+}
 
+func main() {
 	var debug bool
 	flag.BoolVar(&debug, "debug", false, "Enable debug mode")
 	flag.Parse()
 
 	cfg := loadConfiguration(debug)
+
+	// Before anything is logged. Every line the process writes goes through
+	// this handler, the standard log package's included, so the level and the
+	// redaction apply to all of it.
+	logging.Configure(os.Stderr, cfg.LogLevel, cfg.Debug)
+
+	slog.Info("starting middleware manager",
+		slog.String("version", buildinfo.Version),
+		slog.String("commit", buildinfo.Revision()),
+		slog.String("built", buildinfo.Built()),
+	)
 
 	if os.Getenv("TRAEFIK_API_URL") == "" {
 		if discoveredURL, err := DiscoverTraefikAPI(); err == nil && discoveredURL != "" {
@@ -85,7 +109,7 @@ func main() {
 
 	db, err := database.InitDB(cfg.DBPath)
 	if err != nil {
-		log.Fatalf("Failed to initialize database: %v", err)
+		fatal("the database could not be opened", err)
 	}
 	defer db.Close()
 
@@ -123,7 +147,7 @@ func main() {
 
 	configManager, err := services.NewConfigManager(filepath.Join(configDir, "config.json"))
 	if err != nil {
-		log.Fatalf("Failed to initialize config manager: %v", err)
+		fatal("the configuration could not be read", err)
 	}
 
 	if err := configManager.EnsureDefaultDataSources(cfg.PangolinAPIURL, cfg.TraefikAPIURL); err != nil {
@@ -144,7 +168,7 @@ func main() {
 
 	resourceWatcher, err := services.NewResourceWatcher(db, configManager)
 	if err != nil {
-		log.Fatalf("Failed to create resource watcher: %v", err)
+		fatal("the resource watcher could not be started", err)
 	}
 	go resourceWatcher.Start(cfg.CheckInterval)
 
@@ -247,6 +271,7 @@ func loadConfiguration(debug bool) Configuration {
 		// Empty means "not pinned": the active data source then comes from
 		// config.json, which is what the UI writes.
 		ActiveDataSource:        getEnv("ACTIVE_DATA_SOURCE", ""),
+		LogLevel:                getEnv("LOG_LEVEL", "info"),
 		CheckInterval:           checkInterval,
 		GenerateInterval:        generateInterval,
 		ServiceInterval:         parsedServiceInterval,

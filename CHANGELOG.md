@@ -35,6 +35,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `page` and `page_size` are refused when they cannot be read instead of being ignored, so `?page=abc` no longer answers as `?page=1` and `?page_size=5000` no longer answers quietly with 100 rows. The maximum page size is still 100.
 - The `status` and `source_type` filters on the resource and service lists accept only their own values, so a typo says so rather than filtering every row out and answering with an empty list.
 - A data source other than `pangolin` or `traefik` is refused before it is looked up. The set is closed, so an empty or unknown name now answers 404 on both the update and the connection-test endpoints.
+- Logging is structured and goes through one handler. Every line carries a timestamp, a level and named fields, including the lines written with the standard library's logger, and a failure that stops startup is reported at error level rather than alongside ordinary output.
+- `LOG_LEVEL` is read. It was documented and never consulted, so a deployment that set `warn` or `debug` saw no difference; `debug`, `info`, `warn` and `error` now take effect, `DEBUG=true` still means debug whatever it says, and an unrecognised value is reported instead of being treated as `info` in silence.
+- A failed request is logged with its request id, method, path, status, duration and client address, so the line can be matched to the error body the caller holds.
 
 ### Removed
 
@@ -68,6 +71,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Cross-origin credentials can no longer be combined with a wildcard origin. With `ALLOW_CORS=true` and no `CORS_ORIGIN`, any origin may call the API but credentials are refused; with `CORS_ORIGIN` set, only those origins are allowed and credentials go with them. A literal `*` in `CORS_ORIGIN` is ignored rather than treated as a named origin.
 - A request id supplied by a caller is filtered and truncated before it is echoed or logged, so it cannot inject a header or split a log line.
 - An error response no longer carries the text of the error behind it. The configuration endpoint answered an unauthenticated caller with the upstream's address and the transport failure verbatim, its status endpoint did the same inside a 200 body, `/ready` reported the database's and the data source's own errors, and every handler that could not decode a body answered with Go's decoding error, naming internal types. All of it now goes to the log with the request id the response carries, and the body carries a stable code and a fixed message.
+- Credentials are stripped from log lines by the handler rather than by each call site. A data source's address is logged in several places and may carry user information; a configuration struct printed with `%+v` carried a bearer token; certificate material read from the database could reach a line whole. The handler now replaces a URL's user information, a `Bearer`, `Basic` or `Token` credential, a field named after a secret, and anything holding a PEM header, whichever logger wrote it.
 
 - Static file serving resolves every request path against the UI directory and refuses anything outside it, symlink targets included.
 
