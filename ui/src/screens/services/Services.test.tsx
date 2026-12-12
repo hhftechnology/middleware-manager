@@ -69,12 +69,13 @@ describe('Service detail', () => {
     ])
   })
 
-  it('deletes a service and goes back to the list', async () => {
-    const { user, router } = renderApp('/services/svc-1', { 'DELETE /api/services/svc-1': { body: {} } })
+  it('deletes a service, goes back to the list and never asks for it again', async () => {
+    const { user, router, server } = renderApp('/services/svc-1', { 'DELETE /api/services/svc-1': { body: {} } })
     await user.click(await screen.findByRole('button', { name: 'Delete' }))
     const dialog = await screen.findByRole('alertdialog', { name: 'Delete backend?' })
     await user.click(within(dialog).getByRole('button', { name: 'Delete service' }))
     await findTitle('Services')
     expect(router.state.location.pathname).toBe('/services')
+    expect(server.sinceFirstWrite()).not.toContain('GET /api/services/svc-1')
   })
 })

@@ -5,8 +5,19 @@ import { Toast } from '@/design-system/components/Toast'
 export interface ChangeOptions<TArgs, TResult> {
   /** The caches the change makes stale. Each is refreshed before the toast. */
   invalidate: readonly QueryKey[]
+  /**
+   * Caches the change ends, such as a deleted middleware's own entry. They are
+   * left out of the refresh, so the screen still showing the deleted thing
+   * does not ask the server for it again on its way out.
+   */
+  forget?: readonly QueryKey[]
   /** What the toast says once the server has taken the change. */
   success: string | ((args: TArgs, result: TResult) => string)
+}
+
+/** Whether a cache key starts with one of the keys a change ends. */
+function within(key: QueryKey, ended: readonly QueryKey[]) {
+  return ended.some((prefix) => prefix.every((part, index) => key[index] === part))
 }
 
 /**
@@ -20,10 +31,15 @@ export function useChange<TArgs, TResult>(
 ) {
   const client = useQueryClient()
   const toast = Toast.useToast()
+  const ended = options.forget ?? []
   return useMutation({
     mutationFn: fn,
     onSuccess: async (result, args) => {
-      await Promise.all(options.invalidate.map((queryKey) => client.invalidateQueries({ queryKey })))
+      await Promise.all(
+        options.invalidate.map((queryKey) =>
+          client.invalidateQueries({ queryKey, predicate: (query) => !within(query.queryKey, ended) }),
+        ),
+      )
       const title = typeof options.success === 'string' ? options.success : options.success(args, result)
       toast.add({ type: 'success', title })
     },

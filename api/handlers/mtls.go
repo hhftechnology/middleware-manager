@@ -22,7 +22,7 @@ import (
 
 // certsPathRefused is the answer when a certificates path leaves the permitted
 // directory. The path itself is logged, not echoed.
-const certsPathRefused = "The certificates path must be inside the permitted certificates directory."
+const certsPathRefused = "The certificate folder must be inside the folder MTLS_CERTS_ROOT names, which is /etc/traefik unless it was changed."
 
 // MTLSHandler handles mTLS-related requests
 type MTLSHandler struct {

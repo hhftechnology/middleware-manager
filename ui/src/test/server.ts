@@ -49,5 +49,10 @@ export function fakeServer(routes: Record<string, Route>) {
     writes(): Call[] {
       return calls.filter((call) => call.method !== 'GET')
     },
+    /** Every request from the first change on, as "METHOD path". */
+    sinceFirstWrite(): string[] {
+      const first = calls.findIndex((call) => call.method !== 'GET')
+      return first === -1 ? [] : calls.slice(first).map((call) => `${call.method} ${call.path}`)
+    },
   }
 }

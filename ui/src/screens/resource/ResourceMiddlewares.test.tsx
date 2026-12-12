@@ -113,6 +113,7 @@ describe('Resource middlewares', () => {
     expect(await screen.findByText('Deleted app1.example.test')).toBeInTheDocument()
     expect(server.writes()).toEqual([{ method: 'DELETE', path: '/api/resources/app1-router', body: undefined }])
     expect(router.state.location.search).toBe('?status=disabled')
+    expect(server.sinceFirstWrite().filter((call) => call.startsWith('GET /api/resources/app1-router'))).toEqual([])
   })
 
   it('moves between tabs through the address', async () => {

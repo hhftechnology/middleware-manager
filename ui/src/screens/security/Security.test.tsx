@@ -104,12 +104,27 @@ describe('Security: mutual TLS', () => {
     expect(screen.getByRole('button', { name: 'Turn on Mutual TLS' })).toBeInTheDocument()
   })
 
-  it('warns when the plugin mutual TLS needs is missing', async () => {
-    renderApp(PATH, {
+  it('lets the certificate folder be chosen before the authority is made', async () => {
+    const { user, server } = renderApp(PATH, { 'PUT /api/mtls/config/path': { body: {} } })
+    const folder = await screen.findByRole('form', { name: 'Certificate folder' })
+    const path = within(folder).getByRole('textbox', { name: 'Certificate folder' })
+    await user.clear(path)
+    await user.type(path, '/data/certs')
+    await user.click(within(folder).getByRole('button', { name: 'Save folder' }))
+    expect(await screen.findByText('Certificate folder saved')).toBeInTheDocument()
+    expect(server.writes()).toEqual([
+      { method: 'PUT', path: '/api/mtls/config/path', body: { certs_base_path: '/data/certs' } },
+    ])
+    expect(screen.getByRole('form', { name: 'New certificate authority' })).toBeInTheDocument()
+  })
+
+  it('warns when the plugin mutual TLS needs is missing, and opens the catalogue', async () => {
+    const { user, router } = renderApp(PATH, {
       'GET /api/mtls/plugin/check': { body: { installed: false, plugin_name: 'mtlswhitelist', version: '' } },
     })
     expect(await screen.findByText('The mtlswhitelist plugin is not installed')).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'plugin catalogue' })).toHaveAttribute('href', '/plugins/catalogue')
+    await user.click(screen.getByRole('button', { name: 'Open the catalogue' }))
+    expect(router.state.location.pathname).toBe('/plugins/catalogue')
   })
 
   it('lists client certificates with their state and how to get each one', async () => {

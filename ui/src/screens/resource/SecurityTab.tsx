@@ -17,6 +17,8 @@ import { MTLSRulesForm } from './MTLSRulesForm'
 
 const PANGOLIN_OWNS =
   "Pangolin's own mutual TLS covers this resource, so its TLS settings stay as Pangolin set them."
+const PANGOLIN_OVERRULES =
+  "Pangolin's own mutual TLS covers this resource, so this setting is not applied and Pangolin's TLS settings stay as they are."
 
 function turned(on: boolean, what: string): string {
   return `${what} turned ${on ? 'on' : 'off'}`
@@ -48,14 +50,22 @@ export function SecurityTab({ resource }: { resource: Resource }) {
 
   const locked = resource.status !== 'active' ? 'Turn the resource back on in Pangolin to change this.' : undefined
   const mtlsReady = mtls.data?.enabled === true && mtls.data.has_ca
+  // A setting Pangolin's mutual TLS overrules cannot be turned on, but one
+  // that is already on can still be turned off.
   const mtlsLock =
     locked ??
-    (pangolinMTLS ? PANGOLIN_OWNS : undefined) ??
-    (!resource.mtls_enabled && !mtlsReady ? 'Set up a certificate authority and turn mutual TLS on first.' : undefined)
+    (resource.mtls_enabled
+      ? undefined
+      : pangolinMTLS
+        ? PANGOLIN_OWNS
+        : !mtlsReady
+          ? 'Set up a certificate authority and turn mutual TLS on first.'
+          : undefined)
   const hardeningLock =
     locked ??
-    (pangolinMTLS ? PANGOLIN_OWNS : undefined) ??
+    (pangolinMTLS && !resource.tls_hardening_enabled ? PANGOLIN_OWNS : undefined) ??
     (resource.mtls_enabled ? 'Mutual TLS already includes TLS hardening.' : undefined)
+  const overruled = (enabled: boolean) => (pangolinMTLS && enabled ? PANGOLIN_OVERRULES : undefined)
   const headersLock =
     locked ??
     (!resource.secure_headers_enabled && security.data?.secure_headers_enabled === false
@@ -81,6 +91,7 @@ export function SecurityTab({ resource }: { resource: Resource }) {
               pending={setMTLS.isPending}
               onChange={(on) => setMTLS.mutate(on)}
               lockedReason={mtlsLock}
+              note={overruled(resource.mtls_enabled)}
             />
             <Divider />
             <ToggleRow
@@ -90,6 +101,7 @@ export function SecurityTab({ resource }: { resource: Resource }) {
               pending={setHardening.isPending}
               onChange={(on) => setHardening.mutate(on)}
               lockedReason={hardeningLock}
+              note={overruled(resource.tls_hardening_enabled)}
             />
             <Divider />
             <ToggleRow

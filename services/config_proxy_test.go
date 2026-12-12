@@ -942,7 +942,15 @@ func mergedConfigFrom(t *testing.T, upstream string, statements ...string) map[s
 // mergedWithWarnings is mergedConfigFrom with the warnings the merge raised.
 func mergedWithWarnings(t *testing.T, upstream string, statements ...string) (map[string]interface{}, []ProxyWarning) {
 	t.Helper()
-	return mergeUpstream(t, upstream, append([]string{
+	doc, cp := mergedWithResource(t, upstream, statements...)
+	return doc, cp.Warnings()
+}
+
+// mergedWithResource merges upstream with res-1 stored for router-1 and the
+// statements run, and returns the proxy beside the document.
+func mergedWithResource(t *testing.T, upstream string, statements ...string) (map[string]interface{}, *ConfigProxy) {
+	t.Helper()
+	return mergedProxy(t, upstream, append([]string{
 		`INSERT INTO resources (id, pangolin_router_id, host, service_id, org_id, site_id, status, entrypoints)
 		 VALUES ('res-1', 'router-1', 'app.example.com', 'pangolin-svc', 'org', 'site', 'active', 'websecure')`,
 	}, statements...)...)

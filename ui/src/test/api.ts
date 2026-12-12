@@ -48,7 +48,7 @@ export function baseRoutes(): Record<string, Route> {
     'GET /api/traefik/middlewares': { body: [{ name: 'crowdsec@file', provider: 'file', status: 'enabled' }] },
     'GET /api/traefik/entrypoints': { body: [{ name: 'websecure', address: ':443' }] },
     'GET /api/datasource': { body: { active_source: 'pangolin', sources: { pangolin: makeDataSource() } } },
-    'GET /api/traefik-config/status': { body: { status: 'ok', message: 'Serving', warnings: [] } },
+    'GET /api/traefik-config/status': { body: { status: 'ok', message: 'Serving', warnings: [], pangolin_mtls: [] } },
     'GET /api/security/config': {
       body: {
         tls_hardening_enabled: false,

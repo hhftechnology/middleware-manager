@@ -25,6 +25,14 @@ const (
 // the merge raised.
 func mergeUpstream(t *testing.T, upstream string, statements ...string) (map[string]interface{}, []ProxyWarning) {
 	t.Helper()
+	decoded, cp := mergedProxy(t, upstream, statements...)
+	return decoded, cp.Warnings()
+}
+
+// mergedProxy is mergeUpstream that also returns the proxy, so a test can
+// read what else the merge recorded.
+func mergedProxy(t *testing.T, upstream string, statements ...string) (map[string]interface{}, *ConfigProxy) {
+	t.Helper()
 	db := newTestDB(t)
 	cm := newTestConfigManager(t)
 	for _, statement := range statements {
@@ -52,7 +60,7 @@ func mergeUpstream(t *testing.T, upstream string, statements ...string) (map[str
 	if err := json.Unmarshal(raw, &decoded); err != nil {
 		t.Fatalf("unmarshal: %v", err)
 	}
-	return decoded, cp.Warnings()
+	return decoded, cp
 }
 
 // decodeJSON reads a document as plain values, so two documents compare equal

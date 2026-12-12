@@ -20,13 +20,16 @@ import (
 // copy. Every middleware and every service created here is served then, not
 // only the assigned ones, because a router of Traefik's own may reference any
 // of them by name with the `@http` provider suffix.
-func (cp *ConfigProxy) mergeMiddlewareManagerConfig(config *ProxiedTraefikConfig, owned map[string]string) ([]ProxyWarning, error) {
+//
+// It returns the overrides it left out and the resources it found under
+// Pangolin's own mutual TLS.
+func (cp *ConfigProxy) mergeMiddlewareManagerConfig(config *ProxiedTraefikConfig, owned map[string]string) ([]ProxyWarning, []string, error) {
 	state := newMergeState(config)
 
 	// Load resources and their middleware assignments
 	resources, err := cp.fetchResourceData()
 	if err != nil {
-		return nil, fmt.Errorf("failed to fetch resources: %w", err)
+		return nil, nil, fmt.Errorf("failed to fetch resources: %w", err)
 	}
 
 	// Load global security config
@@ -57,21 +60,21 @@ func (cp *ConfigProxy) mergeMiddlewareManagerConfig(config *ProxiedTraefikConfig
 	if hasMTLSResources {
 		cfg, err := cp.loadGlobalMTLSConfig()
 		if err != nil {
-			return nil, fmt.Errorf("failed to load global mTLS config: %w", err)
+			return nil, nil, fmt.Errorf("failed to load global mTLS config: %w", err)
 		}
 		mtlsCfg = cfg
 	}
 
 	if owned != nil {
 		if err := cp.addStandaloneDefinitions(assignedMiddlewareIDs, assignedServiceIDs); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 
 	// Only add MW-manager middlewares that are assigned to resources/routers
 	if len(assignedMiddlewareIDs) > 0 {
 		if err := cp.applyMiddlewares(config, state, assignedMiddlewareIDs); err != nil {
-			return nil, fmt.Errorf("failed to apply middlewares: %w", err)
+			return nil, nil, fmt.Errorf("failed to apply middlewares: %w", err)
 		}
 	}
 
@@ -81,7 +84,7 @@ func (cp *ConfigProxy) mergeMiddlewareManagerConfig(config *ProxiedTraefikConfig
 	// router for referencing a service it does not know.
 	if len(assignedServiceIDs) > 0 {
 		if err := cp.applyServices(config, state, assignedServiceIDs); err != nil {
-			return nil, fmt.Errorf("failed to apply services: %w", err)
+			return nil, nil, fmt.Errorf("failed to apply services: %w", err)
 		}
 	}
 
@@ -93,7 +96,7 @@ func (cp *ConfigProxy) mergeMiddlewareManagerConfig(config *ProxiedTraefikConfig
 	// Sanitize mtlswhitelist requestHeaders to ensure map type (Traefik plugin is strict)
 	cp.sanitizeMTLSWhitelist(config, state.ours)
 
-	return state.sortedWarnings(), nil
+	return state.sortedWarnings(), state.sortedPangolinMTLS(), nil
 }
 
 // addStandaloneDefinitions adds to the wanted sets every middleware and every

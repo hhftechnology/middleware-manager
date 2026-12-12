@@ -100,7 +100,14 @@ export function CertificateAuthority({ config }: { config: MTLSConfig }) {
     <ContentBlock headingLevel={2}>
       <ContentBlock.Header icon={BadgeCheck}>Certificate authority</ContentBlock.Header>
       <ContentBlock.Content>
-        {config.has_ca ? <ExistingAuthority config={config} /> : <NewAuthority />}
+        {config.has_ca ? (
+          <ExistingAuthority config={config} />
+        ) : (
+          <div className="flex flex-col gap-6">
+            <CertsPathForm initial={config.certs_base_path} />
+            <NewAuthority />
+          </div>
+        )}
       </ContentBlock.Content>
     </ContentBlock>
   )

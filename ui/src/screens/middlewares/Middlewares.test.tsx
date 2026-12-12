@@ -124,20 +124,21 @@ describe('Edit middleware', () => {
     expect(await within(dialog).findByText('Auth is still used by app1.example.test')).toBeInTheDocument()
   })
 
-  it('deletes and goes back to the list', async () => {
-    const { user, router } = renderApp('/middlewares/m1', { 'DELETE /api/middlewares/m1': { body: {} } })
+  it('deletes, goes back to the list and never asks for the deleted one again', async () => {
+    const { user, router, server } = renderApp('/middlewares/m1', { 'DELETE /api/middlewares/m1': { body: {} } })
     await user.click(await screen.findByRole('button', { name: 'Delete' }))
     const dialog = await screen.findByRole('alertdialog', { name: 'Delete Auth?' })
     await user.click(within(dialog).getByRole('button', { name: 'Delete middleware' }))
     await findTitle('Middlewares')
     expect(router.state.location.pathname).toBe('/middlewares')
     expect(screen.getByText('Auth deleted')).toBeInTheDocument()
+    expect(server.sinceFirstWrite()).not.toContain('GET /api/middlewares/m1')
   })
 
   it('shows a warning about this middleware from the proxy', async () => {
     renderApp('/middlewares/m1', {
       'GET /api/traefik-config/status': {
-        body: { status: 'ok', message: '', warnings: [{ code: 'x', message: 'Unknown plugin', middleware: 'm1' }] },
+        body: { status: 'ok', message: '', warnings: [{ code: 'x', message: 'Unknown plugin', middleware: 'm1' }], pangolin_mtls: [] },
       },
     })
     expect(await screen.findByText('Unknown plugin')).toBeInTheDocument()

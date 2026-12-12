@@ -13,6 +13,8 @@ export interface ToggleRowProps {
   onChange: (enabled: boolean) => void
   /** Why the row cannot be changed right now, shown in place of the button. */
   lockedReason?: string
+  /** Something to know about the setting as it stands, shown beside the button. */
+  note?: string
 }
 
 /**
@@ -20,7 +22,7 @@ export interface ToggleRowProps {
  * button, not a switch: a switch promises an instant change, and this one
  * goes to the server and can fail.
  */
-export function ToggleRow({ label, description, enabled, pending, onChange, lockedReason }: ToggleRowProps) {
+export function ToggleRow({ label, description, enabled, pending, onChange, lockedReason, note }: ToggleRowProps) {
   return (
     <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
       <div className="flex min-w-0 flex-col gap-1">
@@ -31,9 +33,9 @@ export function ToggleRow({ label, description, enabled, pending, onChange, lock
         <Text size="sm" color="subtle">
           {description}
         </Text>
-        {lockedReason ? (
+        {lockedReason ?? note ? (
           <Text size="sm" color="subtle">
-            {lockedReason}
+            {lockedReason ?? note}
           </Text>
         ) : null}
       </div>

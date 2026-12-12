@@ -90,6 +90,11 @@ function DeleteResource({ resource }: { resource: Resource }) {
   const name = resourceName(resource)
   const remove = useChange(() => resourcesApi.remove(resource.id), {
     invalidate: [keys.resources.all],
+    forget: [
+      keys.resources.one(resource.id),
+      keys.resources.external(resource.id),
+      keys.resources.service(resource.id),
+    ],
     success: `Deleted ${name}`,
   })
   return (

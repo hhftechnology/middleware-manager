@@ -76,9 +76,16 @@ func (h *ProxyHandler) GetProxyStatus(w http.ResponseWriter, r *http.Request) {
 	if warnings == nil {
 		warnings = []services.ProxyWarning{}
 	}
+	// pangolin_mtls names the resources Pangolin's own mutual TLS covers,
+	// whose TLS settings this service never changes. It is always a list.
+	pangolinMTLS := h.ConfigProxy.PangolinMTLSResources()
+	if pangolinMTLS == nil {
+		pangolinMTLS = []string{}
+	}
 	httpjson.Write(w, http.StatusOK, map[string]interface{}{
-		"status":   "healthy",
-		"message":  "Config proxy is operational",
-		"warnings": warnings,
+		"status":        "healthy",
+		"message":       "Config proxy is operational",
+		"warnings":      warnings,
+		"pangolin_mtls": pangolinMTLS,
 	})
 }

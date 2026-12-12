@@ -39,6 +39,9 @@ type mergeState struct {
 	// mistake.
 	refused  map[string]struct{}
 	warnings []ProxyWarning
+	// pangolinMTLS names the resources whose router uses a TLS option of
+	// Pangolin's that asks for client certificates.
+	pangolinMTLS map[string]struct{}
 }
 
 // newMergeState records the names the upstream sent, before anything is
@@ -48,6 +51,8 @@ func newMergeState(config *ProxiedTraefikConfig) *mergeState {
 		upstream: map[string]map[string]struct{}{},
 		ours:     map[string]struct{}{},
 		refused:  map[string]struct{}{},
+
+		pangolinMTLS: map[string]struct{}{},
 	}
 	s.upstream[objectKindMiddleware] = namesOf(config.HTTP.Middlewares)
 	services := namesOf(config.HTTP.Services)
@@ -148,12 +153,76 @@ func (s *mergeState) routerTLSBlock(config *ProxiedTraefikConfig, router map[str
 	if current == "" || current == mtlsVerifyOption || current == tlsHardenedOption {
 		return "", ""
 	}
-	if option, ok := config.TLS.Options[current].(map[string]interface{}); ok {
-		if _, upstream := s.upstream[objectKindTLSOption][current]; upstream {
-			if _, clientAuth := option["clientAuth"]; clientAuth {
-				return warnPangolinMTLS, fmt.Sprintf("Pangolin's mutual TLS is on for this resource (TLS option %q), so its TLS settings are left as Pangolin set them and this service's mutual TLS and hardened TLS are not applied.", current)
-			}
-		}
+	if s.upstreamClientAuth(config, current) {
+		return warnPangolinMTLS, fmt.Sprintf("Pangolin's mutual TLS is on for this resource (TLS option %q), so its TLS settings are left as Pangolin set them and this service's mutual TLS and hardened TLS are not applied.", current)
 	}
 	return warnUpstreamTLS, fmt.Sprintf("The router already uses the TLS option %q from Pangolin, so this service's mutual TLS and hardened TLS are not applied.", current)
+}
+
+// upstreamClientAuth reports whether option is a TLS option the upstream sent
+// that asks for client certificates, which is how Pangolin's own mutual TLS
+// reaches Traefik.
+func (s *mergeState) upstreamClientAuth(config *ProxiedTraefikConfig, option string) bool {
+	if _, upstream := s.upstream[objectKindTLSOption][option]; !upstream {
+		return false
+	}
+	settings, ok := config.TLS.Options[option].(map[string]interface{})
+	if !ok {
+		return false
+	}
+	_, clientAuth := settings["clientAuth"]
+	return clientAuth
+}
+
+// notePangolinMTLS records the resource when its router uses Pangolin's own
+// mutual TLS. It runs for every resource, so the screen can say a setting
+// will not apply before anyone turns it on.
+func (s *mergeState) notePangolinMTLS(config *ProxiedTraefikConfig, resourceID string, router map[string]interface{}) {
+	tlsConfig, ok := router["tls"].(map[string]interface{})
+	if !ok {
+		return
+	}
+	if option, _ := tlsConfig["options"].(string); option != "" && s.upstreamClientAuth(config, option) {
+		s.pangolinMTLS[resourceID] = struct{}{}
+	}
+}
+
+// sortedPangolinMTLS returns the resources under Pangolin's mutual TLS in a
+// stable order, or nil when there are none.
+func (s *mergeState) sortedPangolinMTLS() []string {
+	if len(s.pangolinMTLS) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(s.pangolinMTLS))
+	for id := range s.pangolinMTLS {
+		out = append(out, id)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// ProxyWarning reports an override this service did not apply, so the
+// operator can see why a setting has no effect.
+type ProxyWarning struct {
+	ResourceID string `json:"resource_id,omitempty"`
+	Router     string `json:"router,omitempty"`
+	Middleware string `json:"middleware,omitempty"`
+	Code       string `json:"code"`
+	Message    string `json:"message"`
+}
+
+// Warnings returns the overrides the last merge left out.
+func (cp *ConfigProxy) Warnings() []ProxyWarning {
+	cp.cacheMutex.RLock()
+	defer cp.cacheMutex.RUnlock()
+	return append([]ProxyWarning(nil), cp.warnings...)
+}
+
+// PangolinMTLSResources names, in order, the resources whose router the last
+// merge found under Pangolin's own mutual TLS, whether or not anything of this
+// service's was asked for them.
+func (cp *ConfigProxy) PangolinMTLSResources() []string {
+	cp.cacheMutex.RLock()
+	defer cp.cacheMutex.RUnlock()
+	return append([]string(nil), cp.pangolinMTLS...)
 }

@@ -166,21 +166,35 @@ describe('Resource security', () => {
     })
   })
 
-  it("leaves the TLS rows alone when Pangolin's own mutual TLS covers the resource", async () => {
-    renderApp(PATH, {
-      ...readyMTLS,
-      'GET /api/resources/app1-router': { body: makeResource({ mtls_enabled: true }) },
-      'GET /api/traefik-config/status': {
-        body: {
-          status: 'ok',
-          message: '',
-          warnings: [{ code: 'pangolin_mtls', message: 'Pangolin handles mutual TLS', resource_id: 'app1-router' }],
-        },
-      },
-    })
+  const coveredByPangolin = {
+    'GET /api/traefik-config/status': {
+      body: { status: 'ok', message: '', warnings: [], pangolin_mtls: ['app1-router'] },
+    },
+  }
+
+  it("locks the TLS rows before anything is tried when Pangolin's own mutual TLS covers the resource", async () => {
+    renderApp(PATH, { ...readyMTLS, ...coveredByPangolin })
     const reasons = await screen.findAllByText(/Pangolin's own mutual TLS covers this resource/)
     expect(reasons).toHaveLength(2)
+    expect(screen.queryByRole('button', { name: 'Turn on Mutual TLS' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Turn on TLS hardening' })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Turn on Secure headers' })).toBeInTheDocument()
+  })
+
+  it("lets a setting Pangolin's mutual TLS overrules be turned off, and never shows its rules", async () => {
+    const { user, server } = renderApp(PATH, {
+      ...readyMTLS,
+      ...coveredByPangolin,
+      'GET /api/resources/app1-router': { body: makeResource({ mtls_enabled: true }) },
+      'PUT /api/resources/app1-router/config/mtls': { body: {} },
+    })
+    expect(await screen.findByText(/so this setting is not applied/)).toBeInTheDocument()
     expect(screen.queryByRole('form', { name: 'Certificate rules' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Turn off Mutual TLS' }))
+    expect(await screen.findByText('Mutual TLS turned off')).toBeInTheDocument()
+    expect(server.writes()).toEqual([
+      { method: 'PUT', path: '/api/resources/app1-router/config/mtls', body: { mtls_enabled: false } },
+    ])
   })
 
   it('saves certificate rules and checks every field first', async () => {

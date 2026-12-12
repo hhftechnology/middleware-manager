@@ -22,7 +22,9 @@ const pangolinMTLSUpstream = `{"http":{"routers":{"router-1":{"rule":"Host(` + "
 // Whatever this service is asked to do for that resource, the router, the
 // option and Pangolin's passTLSClientCert middleware reach Traefik exactly as
 // Pangolin sent them, nothing of this service's TLS is declared for it, and
-// the status endpoint says why the setting has no effect.
+// the status endpoint says why the setting has no effect. The resource is
+// named as one Pangolin's mutual TLS covers whether or not anything is turned
+// on for it, so the screen can say so before a setting is tried.
 func TestConfigProxyLeavesPangolinMTLSInPlace(t *testing.T) {
 	pangolinMTLS := func(option string) ProxyWarning {
 		return ProxyWarning{ResourceID: "res-1", Router: "router-1", Code: warnPangolinMTLS,
@@ -39,28 +41,33 @@ func TestConfigProxyLeavesPangolinMTLSInPlace(t *testing.T) {
 		extra        string
 		statements   []string
 		wantWarnings []ProxyWarning
+		wantCovered  []string
 	}{
 		{
-			name:   "nothing enabled here",
-			option: "resource-1-mtls",
+			name:        "nothing enabled here",
+			option:      "resource-1-mtls",
+			wantCovered: []string{"res-1"},
 		},
 		{
 			name:         "hardened TLS on the resource",
 			option:       "resource-1-mtls",
 			statements:   []string{hardenResource},
 			wantWarnings: []ProxyWarning{pangolinMTLS("resource-1-mtls")},
+			wantCovered:  []string{"res-1"},
 		},
 		{
 			name:         "this service's mTLS on the resource",
 			option:       "resource-1-mtls",
 			statements:   []string{globalMTLSOn, mtlsResource},
 			wantWarnings: []ProxyWarning{pangolinMTLS("resource-1-mtls")},
+			wantCovered:  []string{"res-1"},
 		},
 		{
 			name:         "this service's mTLS and hardened TLS on the resource",
 			option:       "resource-1-mtls",
 			statements:   []string{globalMTLSOn, mtlsResource, hardenResource},
 			wantWarnings: []ProxyWarning{pangolinMTLS("resource-1-mtls")},
+			wantCovered:  []string{"res-1"},
 		},
 		{
 			name:         "an option of another provider",
@@ -80,12 +87,15 @@ func TestConfigProxyLeavesPangolinMTLSInPlace(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			upstream := strings.NewReplacer("%OPTION%", tt.option, "%EXTRA%", tt.extra).Replace(pangolinMTLSUpstream)
-			doc, warnings := mergedWithWarnings(t, upstream, tt.statements...)
+			doc, cp := mergedWithResource(t, upstream, tt.statements...)
 			if want := decodeJSON(t, upstream); !reflect.DeepEqual(doc, want) {
 				t.Errorf("served\n%s\nwant Pangolin's own\n%s", jsonOf(t, doc), jsonOf(t, want))
 			}
-			if !reflect.DeepEqual(warnings, tt.wantWarnings) {
+			if warnings := cp.Warnings(); !reflect.DeepEqual(warnings, tt.wantWarnings) {
 				t.Errorf("warnings =\n%+v\nwant\n%+v", warnings, tt.wantWarnings)
+			}
+			if covered := cp.PangolinMTLSResources(); !reflect.DeepEqual(covered, tt.wantCovered) {
+				t.Errorf("resources under Pangolin's mutual TLS = %v, want %v", covered, tt.wantCovered)
 			}
 		})
 	}

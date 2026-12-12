@@ -184,9 +184,13 @@ func resourceMTLSMiddleware(resource *resourceData, mtlsCfg *mtlsConfigData, not
 
 	// Resource-level overrides
 	if resource.MTLSRules.Valid && strings.TrimSpace(resource.MTLSRules.String) != "" {
+		// An empty list is what the screen saves when the rules field is left
+		// blank, which means "use the shared rules".
 		var rules []interface{}
 		if err := json.Unmarshal([]byte(resource.MTLSRules.String), &rules); err == nil {
-			pluginConfig["rules"] = rules
+			if len(rules) > 0 {
+				pluginConfig["rules"] = rules
+			}
 		} else {
 			notice(notices, "mtls-rules:"+resource.ID, "the resource's mTLS rules are not valid JSON, so they are left out; save them again in the mTLS settings",
 				slog.String("resource", resource.ID), slog.String("error", err.Error()))
@@ -215,8 +219,11 @@ func resourceMTLSMiddleware(resource *resourceData, mtlsCfg *mtlsConfigData, not
 		entry := map[string]interface{}{
 			"code": code,
 		}
+		// A blank message of the resource's own keeps the shared one.
 		if resource.MTLSRejectMsg.Valid && strings.TrimSpace(resource.MTLSRejectMsg.String) != "" {
 			entry["message"] = resource.MTLSRejectMsg.String
+		} else if mtlsCfg.RejectMessage != "" {
+			entry["message"] = mtlsCfg.RejectMessage
 		}
 		pluginConfig["rejectMessage"] = entry
 	}

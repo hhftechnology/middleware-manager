@@ -470,7 +470,7 @@ const cases: Case[] = [
     call: () => systemApi.proxyStatus(),
     method: 'GET',
     path: '/api/traefik-config/status',
-    answer: { body: { status: 'ok', message: '', warnings: [] } },
+    answer: { body: { status: 'ok', message: '', warnings: [], pangolin_mtls: [] } },
   },
   {
     name: 'traefik overview',

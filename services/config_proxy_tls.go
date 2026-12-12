@@ -75,6 +75,7 @@ func (cp *ConfigProxy) loadGlobalMTLSConfig() (*mtlsConfigData, error) {
 // postQuantumOnly makes the option it sets accept only post-quantum key
 // exchange. It changes this service's options only, never the upstream's.
 func (cp *ConfigProxy) applyRouterTLS(config *ProxiedTraefikConfig, state *mergeState, resource *resourceData, routerKey string, router map[string]interface{}, mtlsCfg *mtlsConfigData, postQuantumOnly bool) []string {
+	state.notePangolinMTLS(config, resource.ID, router)
 	wantMTLS := resource.MTLSEnabled && mtlsCfg != nil
 	// Hardened TLS applies when mTLS does not, because the mTLS option is
 	// already hardened.

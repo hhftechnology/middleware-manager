@@ -32,6 +32,7 @@ describe('Overview', () => {
             { code: 'file_provider_reference', message: 'crowdsec@file is not defined', router: 'app1' },
             { code: 'other', message: 'Second thing' },
           ],
+          pangolin_mtls: [],
         },
       },
     })

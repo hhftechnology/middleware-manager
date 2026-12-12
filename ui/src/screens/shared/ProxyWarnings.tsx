@@ -55,7 +55,5 @@ export function ProxyWarnings({ resourceId, middlewareId }: WarningScope) {
 /** Whether Pangolin's own mutual TLS covers a resource, which puts its TLS settings out of our hands. */
 export function usePangolinMTLS(resourceId: string): boolean {
   const status = useQuery({ queryKey: keys.system.proxyStatus, queryFn: systemApi.proxyStatus })
-  return (status.data?.warnings ?? []).some(
-    (warning) => warning.resource_id === resourceId && warning.code === 'pangolin_mtls',
-  )
+  return status.data?.pangolin_mtls.includes(resourceId) ?? false
 }

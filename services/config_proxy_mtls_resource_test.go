@@ -14,7 +14,8 @@ func text(s string) sql.NullString { return sql.NullString{String: s, Valid: tru
 
 // TestResourceMTLSMiddleware builds the mtlswhitelist middleware of one
 // resource from the global mTLS settings and the resource's own. A resource
-// setting replaces the global one; a resource setting that is not valid JSON
+// setting replaces the global one; an empty one, as the screen saves a field
+// left blank, keeps the global one; a resource setting that is not valid JSON
 // is left out with a warning, so the global one still applies.
 func TestResourceMTLSMiddleware(t *testing.T) {
 	global := &mtlsConfigData{
@@ -84,6 +85,19 @@ func TestResourceMTLSMiddleware(t *testing.T) {
 				MTLSRejectMsg: text(" "), MTLSRefresh: text(""), MTLSExternal: text(" ")},
 			want: `{"caFiles":["/certs/ca.crt"],"refreshInterval":"10m","requestHeaders":{"X-Client":"[[.Cert.Subject.CommonName]]"},` +
 				`"rules":[{"type":"header"}]}`,
+		},
+		{
+			name:   "a resource saved with its rules and message left empty keeps the global ones",
+			global: &mtlsConfigData{CACertPath: "/certs/ca.crt", Rules: global.Rules, RejectMessage: "Certificate needed", RejectCode: 403},
+			resource: resourceData{ID: "res-1", MTLSRules: text(`[]`), MTLSRequestHdrs: text(`{}`),
+				MTLSRejectMsg: text(""), MTLSRejectCode: sql.NullInt64{Int64: 403, Valid: true}, MTLSRefresh: text(""), MTLSExternal: text("")},
+			want: `{"caFiles":["/certs/ca.crt"],"rejectMessage":{"code":403,"message":"Certificate needed"},"rules":[{"type":"header"}]}`,
+		},
+		{
+			name:     "a resource row never saved keeps the global message",
+			global:   &mtlsConfigData{CACertPath: "/certs/ca.crt", RejectMessage: "Certificate needed", RejectCode: 403},
+			resource: resourceData{ID: "res-1", MTLSRules: text(""), MTLSRejectCode: sql.NullInt64{Int64: 403, Valid: true}},
+			want:     `{"caFiles":["/certs/ca.crt"],"rejectMessage":{"code":403,"message":"Certificate needed"}}`,
 		},
 		{
 			name:   "resource settings that are not JSON are left out with a warning",

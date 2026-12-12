@@ -74,6 +74,7 @@ function EditMiddleware({ middleware }: { middleware: Middleware }) {
   })
   const remove = useChange(() => middlewaresApi.remove(middleware.id), {
     invalidate,
+    forget: [keys.middlewares.one(middleware.id)],
     success: `${middleware.name} deleted`,
   })
 

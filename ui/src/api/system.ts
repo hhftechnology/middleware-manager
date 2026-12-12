@@ -17,6 +17,8 @@ const statusSchema = z.object({
   status: z.string(),
   message: z.string(),
   warnings: z.array(warningSchema),
+  /** Resources Pangolin's own mutual TLS covers, whose TLS settings are never changed here. */
+  pangolin_mtls: z.array(z.string()),
 })
 
 export const systemApi = {

@@ -75,6 +75,9 @@ type ConfigProxy struct {
 	// warnings are the overrides the last merge left out, kept with the
 	// cache they describe.
 	warnings []ProxyWarning
+	// pangolinMTLS names the resources the last merge found under
+	// Pangolin's own mutual TLS, kept with the cache like warnings.
+	pangolinMTLS []string
 
 	// notices and builds keep a problem that every build runs into from
 	// being written to the log on every Traefik poll.
@@ -152,7 +155,7 @@ func (cp *ConfigProxy) mergedConfig(ctx context.Context) (config *ProxiedTraefik
 			return nil, false, err
 		}
 	}
-	warnings, err := cp.mergeMiddlewareManagerConfig(config, owned)
+	warnings, pangolinMTLS, err := cp.mergeMiddlewareManagerConfig(config, owned)
 	if err != nil {
 		return nil, false, fmt.Errorf("failed to merge MW-manager config: %w", err)
 	}
@@ -172,6 +175,7 @@ func (cp *ConfigProxy) mergedConfig(ctx context.Context) (config *ProxiedTraefik
 	cp.cacheExpiry = time.Now().Add(cp.cacheDuration)
 	changed := !reflect.DeepEqual(cp.warnings, warnings)
 	cp.warnings = warnings
+	cp.pangolinMTLS = pangolinMTLS
 	cp.cacheMutex.Unlock()
 	cp.notices.EndPass()
 
@@ -375,25 +379,8 @@ func (cp *ConfigProxy) pruneEmptySections(config *ProxiedTraefikConfig) {
 	}
 }
 
-// ProxyWarning reports an override this service did not apply, so the
-// operator can see why a setting has no effect.
-type ProxyWarning struct {
-	ResourceID string `json:"resource_id,omitempty"`
-	Router     string `json:"router,omitempty"`
-	Middleware string `json:"middleware,omitempty"`
-	Code       string `json:"code"`
-	Message    string `json:"message"`
-}
-
 // SetFileConfigEnabled records whether the file writer runs beside the proxy.
 // It is set once, before the proxy serves its first request.
 func (cp *ConfigProxy) SetFileConfigEnabled(enabled bool) {
 	cp.fileConfig = enabled
-}
-
-// Warnings returns the overrides the last merge left out.
-func (cp *ConfigProxy) Warnings() []ProxyWarning {
-	cp.cacheMutex.RLock()
-	defer cp.cacheMutex.RUnlock()
-	return append([]ProxyWarning(nil), cp.warnings...)
 }

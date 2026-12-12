@@ -1,10 +1,11 @@
 import { useQuery } from '@tanstack/react-query'
+import { useNavigate } from 'react-router'
 
 import { keys } from '@/api/keys'
 import { mtlsApi } from '@/api/mtls'
 import { QueryState } from '@/components/QueryState'
-import { AppLink } from '@/components/RouterLinks'
 import { Banner } from '@/design-system/components/Banner'
+import { Button } from '@/design-system/components/Button'
 
 import { CertificateAuthority } from './mtls/CertificateAuthority'
 import { ClientCertificates } from './mtls/ClientCertificates'
@@ -19,13 +20,22 @@ import { WhitelistDefaults } from './mtls/WhitelistDefaults'
 export function MTLSTab() {
   const config = useQuery({ queryKey: keys.mtls.config, queryFn: mtlsApi.config })
   const plugin = useQuery({ queryKey: keys.mtls.plugin, queryFn: mtlsApi.pluginCheck })
+  const navigate = useNavigate()
 
   return (
     <div className="flex flex-col gap-4 pt-4">
       {plugin.data && !plugin.data.installed ? (
-        <Banner type="warning" title="The mtlswhitelist plugin is not installed">
-          Resources with mutual TLS need it to check certificates. Install it from the{' '}
-          <AppLink to="/plugins/catalogue">plugin catalogue</AppLink>, then restart Traefik.
+        <Banner
+          type="warning"
+          title="The mtlswhitelist plugin is not installed"
+          action={
+            <Button appearance="secondary" size="small" onClick={() => void navigate('/plugins/catalogue')}>
+              Open the catalogue
+            </Button>
+          }
+        >
+          Resources with mutual TLS need it to check certificates. Install it from the plugin catalogue, then restart
+          Traefik.
         </Banner>
       ) : null}
       <QueryState query={config} label="the mutual TLS settings" rows={4}>

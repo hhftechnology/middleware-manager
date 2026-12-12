@@ -40,17 +40,26 @@
         "entryPoints": ["websecure"],
         "priority": 200,
         "tls": {"certResolver": "letsencrypt"}
+      },
+      "5-vault-router": {
+        "rule": "Host(`vault.example.com`)",
+        "service": "5-vault-service",
+        "entryPoints": ["websecure"],
+        "middlewares": ["5-vault-mtls-headers", "badger"],
+        "tls": {"certResolver": "letsencrypt", "options": "5-vault-mtls"}
       }
     },
     "services": {
       "1-app-service": {"loadBalancer": {"servers": [{"url": "http://10.0.0.11:8080"}], "passHostHeader": true}},
       "2-grafana-service": {"loadBalancer": {"servers": [{"url": "http://10.0.0.12:3000"}, {"url": "http://10.0.0.13:3000"}]}},
       "3-docs-service": {"loadBalancer": {"servers": [{"url": "http://10.0.0.14:80"}]}},
-      "3-docs-api-service": {"loadBalancer": {"servers": [{"url": "http://10.0.0.15:9000"}]}}
+      "3-docs-api-service": {"loadBalancer": {"servers": [{"url": "http://10.0.0.15:9000"}]}},
+      "5-vault-service": {"loadBalancer": {"servers": [{"url": "http://10.0.0.17:8200"}]}}
     },
     "middlewares": {
       "redirect-to-https": {"redirectScheme": {"scheme": "https", "permanent": true}},
-      "badger": {"plugin": {"badger": {"apiBaseUrl": "http://pangolin:3001/api/v1", "resourceSessionRequestParam": "p_session_request"}}}
+      "badger": {"plugin": {"badger": {"apiBaseUrl": "http://pangolin:3001/api/v1", "resourceSessionRequestParam": "p_session_request"}}},
+      "5-vault-mtls-headers": {"passTLSClientCert": {"pem": false, "info": {"subject": {"commonName": true}}}}
     },
     "serversTransports": {}
   },
@@ -60,6 +69,11 @@
     },
     "services": {
       "4-ssh-service": {"loadBalancer": {"servers": [{"address": "10.0.0.16:22"}]}}
+    }
+  },
+  "tls": {
+    "options": {
+      "5-vault-mtls": {"clientAuth": {"caFiles": ["/etc/pangolin/ca/5-vault.pem"], "clientAuthType": "RequireAndVerifyClientCert"}}
     }
   }
 }

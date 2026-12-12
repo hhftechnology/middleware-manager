@@ -100,6 +100,7 @@ function EditService({ service }: { service: Service }) {
   })
   const remove = useChange(() => servicesApi.remove(service.id), {
     invalidate,
+    forget: [keys.services.one(service.id)],
     success: `${service.name} deleted`,
   })
 

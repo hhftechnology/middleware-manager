@@ -246,8 +246,9 @@ func TestProxyHandlerReportsSkippedOverrides(t *testing.T) {
 			c, rec := testutil.NewRequest(t, http.MethodGet, "/api/traefik-config/status", nil)
 			handler.GetProxyStatus(rec, c)
 			var body struct {
-				Status   string                   `json:"status"`
-				Warnings []map[string]interface{} `json:"warnings"`
+				Status       string                   `json:"status"`
+				Warnings     []map[string]interface{} `json:"warnings"`
+				PangolinMTLS []string                 `json:"pangolin_mtls"`
 			}
 			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 				t.Fatalf("decode %s: %v", rec.Body.String(), err)
@@ -264,6 +265,11 @@ func TestProxyHandlerReportsSkippedOverrides(t *testing.T) {
 			}
 			if !reflect.DeepEqual(codes, tt.wantCodes) {
 				t.Errorf("warning codes = %v, want %v", codes, tt.wantCodes)
+			}
+			// The resource is named either way, so the screen can lock its
+			// TLS settings before anyone tries one.
+			if !reflect.DeepEqual(body.PangolinMTLS, []string{"res-1"}) {
+				t.Errorf("pangolin_mtls = %v, want [res-1]: %s", body.PangolinMTLS, rec.Body.String())
 			}
 		})
 	}
