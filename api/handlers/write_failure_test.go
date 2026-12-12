@@ -1,8 +1,10 @@
 package handlers
 
 import (
+	"database/sql"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -70,6 +72,35 @@ func refuse(t *testing.T, db *database.DB, operation, table string) {
 		operation, table))
 }
 
+// refuseCommit makes the database accept every statement of one kind on one
+// table and then turn down the commit, the way a full disk or a lost lock
+// would at the last moment. The statement records a row that breaks a
+// foreign key checked only at commit, so the refusal needs a connection that
+// enforces foreign keys: the returned handle is one, to the same file.
+func refuseCommit(t *testing.T, db *database.DB, operation, table string) *database.DB {
+	t.Helper()
+	var seq int
+	var name, file string
+	if err := db.QueryRow(`PRAGMA database_list`).Scan(&seq, &name, &file); err != nil {
+		t.Fatalf("finding the database file: %v", err)
+	}
+	testutil.MustExec(t, db, `CREATE TABLE commit_guard (id TEXT PRIMARY KEY)`)
+	testutil.MustExec(t, db, `CREATE TABLE commit_breaker (guard_id TEXT REFERENCES commit_guard(id) DEFERRABLE INITIALLY DEFERRED)`)
+	testutil.MustExec(t, db, fmt.Sprintf(
+		`CREATE TRIGGER refuse_commit AFTER %s ON %s BEGIN INSERT INTO commit_breaker VALUES ('missing'); END`,
+		operation, table))
+
+	dsn := (&url.URL{Scheme: "file", Opaque: (&url.URL{Path: file}).EscapedPath(), RawQuery: url.Values{"_pragma": []string{
+		"busy_timeout(5000)", "foreign_keys(1)",
+	}}.Encode()}).String()
+	strict, err := sql.Open("sqlite3", dsn)
+	if err != nil {
+		t.Fatalf("opening a strict handle: %v", err)
+	}
+	t.Cleanup(func() { _ = strict.Close() })
+	return &database.DB{DB: strict}
+}
+
 func linkMiddleware(t *testing.T, db *database.DB) {
 	t.Helper()
 	testutil.MustExec(t, db, `INSERT INTO resource_middlewares (resource_id, middleware_id, priority) VALUES ('res-1', 'mw-1', 100)`)
@@ -86,7 +117,8 @@ func linkService(t *testing.T, db *database.DB) {
 }
 
 // TestHandlersAnswerARefusedWrite runs each handler that writes inside a
-// transaction against a database that turns down one of its statements.
+// transaction against a database that turns down one of its statements, and
+// again against one that accepts the statements and turns down the commit.
 // Every one must answer with the internal error envelope, show the caller
 // none of the driver's text, and leave every table as it was before.
 func TestHandlersAnswerARefusedWrite(t *testing.T) {
@@ -255,22 +287,36 @@ func TestHandlersAnswerARefusedWrite(t *testing.T) {
 		},
 	}
 
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			db := testutil.NewTempDB(t)
-			tt.seed(t, db)
-			refuse(t, db, tt.operation, tt.table)
-			before := snapshot(t, db)
+	modes := []struct {
+		name   string
+		refuse func(t *testing.T, db *database.DB, operation, table string) *database.DB
+		driver string
+	}{
+		{"statement", func(t *testing.T, db *database.DB, operation, table string) *database.DB {
+			refuse(t, db, operation, table)
+			return db
+		}, "write refused"},
+		{"commit", refuseCommit, "FOREIGN KEY"},
+	}
 
-			rec := call(t, tt.handler(db), tt.method, "/", tt.body, tt.params)
+	for _, mode := range modes {
+		for _, tt := range tests {
+			t.Run(mode.name+"/"+tt.name, func(t *testing.T) {
+				db := testutil.NewTempDB(t)
+				tt.seed(t, db)
+				handlerDB := mode.refuse(t, db, tt.operation, tt.table)
+				before := snapshot(t, db)
 
-			wantError(t, rec, http.StatusInternalServerError, "internal_error")
-			if body := rec.Body.String(); strings.Contains(body, "write refused") {
-				t.Errorf("the response passes the driver's text to the caller: %s", body)
-			}
-			if after := snapshot(t, db); after != before {
-				t.Errorf("a refused write changed the data\nbefore:\n%safter:\n%s", before, after)
-			}
-		})
+				rec := call(t, tt.handler(handlerDB), tt.method, "/", tt.body, tt.params)
+
+				wantError(t, rec, http.StatusInternalServerError, "internal_error")
+				if body := rec.Body.String(); strings.Contains(body, mode.driver) {
+					t.Errorf("the response passes the driver's text to the caller: %s", body)
+				}
+				if after := snapshot(t, db); after != before {
+					t.Errorf("a refused write changed the data\nbefore:\n%safter:\n%s", before, after)
+				}
+			})
+		}
 	}
 }

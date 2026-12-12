@@ -12,8 +12,9 @@ import (
 )
 
 // Every per-resource configuration update shares one prologue: an allowlisted
-// id, a JSON body, a resource that exists and is not disabled. These cases run
-// that prologue against each handler, so a handler that skips a step fails here.
+// id, a JSON body, a resource that exists and is not disabled, and one epilogue:
+// a write the database turns down is the service's fault. These cases run both
+// against each handler, so a handler that skips a step fails here.
 func TestConfigHandler_UpdatesShareTheirRefusals(t *testing.T) {
 	handlers := []struct {
 		name    string
@@ -35,11 +36,13 @@ func TestConfigHandler_UpdatesShareTheirRefusals(t *testing.T) {
 		body       string // empty means the handler's valid body
 		wantStatus int
 		wantCode   string
+		refused    bool // the database turns down the update itself
 	}{
-		{"an id the allowlist refuses", "res active", "", http.StatusBadRequest, "invalid_request"},
-		{"a body that is not json", "res-active", `{"broken`, http.StatusBadRequest, "invalid_request"},
-		{"a resource that does not exist", "res-missing", "", http.StatusNotFound, "not_found"},
-		{"a disabled resource", "res-disabled", "", http.StatusBadRequest, "invalid_request"},
+		{"an id the allowlist refuses", "res active", "", http.StatusBadRequest, "invalid_request", false},
+		{"a body that is not json", "res-active", `{"broken`, http.StatusBadRequest, "invalid_request", false},
+		{"a resource that does not exist", "res-missing", "", http.StatusNotFound, "not_found", false},
+		{"a disabled resource", "res-disabled", "", http.StatusBadRequest, "invalid_request", false},
+		{"an update the database turns down", "res-active", "", http.StatusInternalServerError, "internal_error", true},
 	}
 
 	for _, hh := range handlers {
@@ -49,6 +52,9 @@ func TestConfigHandler_UpdatesShareTheirRefusals(t *testing.T) {
 				handler := NewConfigHandler(db.DB)
 				seedResource(t, db, "res-active", "active")
 				seedResource(t, db, "res-disabled", "disabled")
+				if tt.refused {
+					refuse(t, db, "UPDATE", "resources")
+				}
 
 				body := tt.body
 				if body == "" {
@@ -325,5 +331,38 @@ func TestConfigHandler_UpdateWithTheDatabaseGone(t *testing.T) {
 	wantError(t, rec, http.StatusInternalServerError, "internal_error")
 	if body := rec.Body.String(); strings.Contains(body, "sql") || strings.Contains(body, "closed") {
 		t.Fatalf("the envelope named an internal: %s", body)
+	}
+}
+
+// Turning mTLS on for a resource reads the global setting first and then
+// writes. A failure at either step is the service's fault, and neither may
+// leave the resource changed.
+func TestConfigHandler_UpdateMTLSConfigFailures(t *testing.T) {
+	tests := []struct {
+		name    string
+		prepare func(*testing.T, *database.DB)
+	}{
+		{"the global setting cannot be read", func(t *testing.T, db *database.DB) {
+			testutil.MustExec(t, db, `ALTER TABLE mtls_config RENAME TO mtls_config_gone`)
+		}},
+		{"the update is turned down", func(t *testing.T, db *database.DB) {
+			testutil.MustExec(t, db, `UPDATE mtls_config SET enabled = 1 WHERE id = 1`)
+			refuse(t, db, "UPDATE", "resources")
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db := testutil.NewTempDB(t)
+			seedResource(t, db, "res-1", "active")
+			tt.prepare(t, db)
+
+			rec := call(t, NewConfigHandler(db.DB).UpdateMTLSConfig, http.MethodPut,
+				"/api/resources/res-1/config/mtls", `{"mtls_enabled":true}`, params("id", "res-1"))
+
+			wantError(t, rec, http.StatusInternalServerError, "internal_error")
+			if got := resourceColumn(t, db, "res-1", "mtls_enabled"); got != "0" {
+				t.Errorf("mtls_enabled = %q after a failure, want 0", got)
+			}
+		})
 	}
 }

@@ -5,7 +5,9 @@ import (
 	"net/url"
 	"testing"
 
+	"github.com/gin-gonic/gin"
 	"github.com/hhftechnology/middleware-manager/internal/testutil"
+	"github.com/hhftechnology/middleware-manager/models"
 )
 
 func TestSecurityHandler_UpdateResourceTLSHardening(t *testing.T) {
@@ -162,4 +164,50 @@ func TestSecurityHandler_GlobalSwitches(t *testing.T) {
 	}
 	wantError(t, call(t, handler.EnableTLSHardening, http.MethodPost, "/", "", nil),
 		http.StatusInternalServerError, "internal_error")
+}
+
+// A per-resource switch the database turns down is the service's fault and
+// leaves the resource as it was.
+func TestSecurityHandler_ResourceSwitchesRefused(t *testing.T) {
+	tests := []struct {
+		name   string
+		pick   func(*SecurityHandler) func(*gin.Context)
+		column string
+	}{
+		{"tls hardening", func(h *SecurityHandler) func(*gin.Context) { return h.UpdateResourceTLSHardening }, "tls_hardening_enabled"},
+		{"secure headers", func(h *SecurityHandler) func(*gin.Context) { return h.UpdateResourceSecureHeaders }, "secure_headers_enabled"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db := testutil.NewTempDB(t)
+			seedResource(t, db, "res-1", "active")
+			testutil.MustExec(t, db, `UPDATE security_config SET secure_headers_enabled = 1 WHERE id = 1`)
+			refuse(t, db, "UPDATE", "resources")
+			handler := NewSecurityHandler(db.DB, testutil.NewTestConfigManager(t))
+
+			rec := call(t, tt.pick(handler), http.MethodPut, "/api/security/resources/res-1", `{"enabled":true}`, params("id", "res-1"))
+
+			wantError(t, rec, http.StatusInternalServerError, "internal_error")
+			if got := resourceColumn(t, db, "res-1", tt.column); got != "0" {
+				t.Errorf("%s = %q after a refused update, want 0", tt.column, got)
+			}
+		})
+	}
+}
+
+// With no stored settings row the global configuration reads as the
+// defaults: both switches off and the default secure headers.
+func TestSecurityHandler_GetConfigWithoutARow(t *testing.T) {
+	db := testutil.NewTempDB(t)
+	testutil.MustExec(t, db, `DELETE FROM security_config`)
+	handler := NewSecurityHandler(db.DB, testutil.NewTestConfigManager(t))
+
+	got := wantStatus(t, call(t, handler.GetConfig, http.MethodGet, "/api/security/config", "", nil), http.StatusOK)
+	if got["tls_hardening_enabled"] != false || got["secure_headers_enabled"] != false {
+		t.Errorf("switches = %v / %v, want both off", got["tls_hardening_enabled"], got["secure_headers_enabled"])
+	}
+	headers, ok := got["secure_headers"].(map[string]interface{})
+	if !ok || headers["x_frame_options"] != models.DefaultSecureHeaders().XFrameOptions {
+		t.Errorf("secure headers = %v, want the defaults", got["secure_headers"])
+	}
 }

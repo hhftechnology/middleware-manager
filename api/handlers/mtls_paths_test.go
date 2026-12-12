@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gin-gonic/gin"
 	"github.com/hhftechnology/middleware-manager/database"
 	"github.com/hhftechnology/middleware-manager/internal/testutil"
 	"github.com/hhftechnology/middleware-manager/models"
@@ -149,6 +150,50 @@ func TestMTLSHandler_ClientLifecycle(t *testing.T) {
 	t.Run("an id with a path in it is refused", func(t *testing.T) {
 		rec := call(t, handler.DownloadClientP12, http.MethodGet, "/api/mtls/clients/x/p12", "", params("id", "../ca"))
 		wantError(t, rec, http.StatusBadRequest, "invalid_request")
+	})
+
+	t.Run("the client is listed and read back", func(t *testing.T) {
+		rec := call(t, handler.GetClients, http.MethodGet, "/api/mtls/clients", "", nil)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), id) {
+			t.Fatalf("clients = %d %s, want the new client", rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), "BEGIN CERTIFICATE") {
+			t.Errorf("the list carries a client certificate: %s", rec.Body.String())
+		}
+		got := wantStatus(t, call(t, handler.GetClient, http.MethodGet, "/api/mtls/clients/"+id, "", params("id", id)), http.StatusOK)
+		if got["id"] != id || got["name"] != name {
+			t.Errorf("client = %v, want id %s named %q", got, id, name)
+		}
+	})
+
+	t.Run("an id with a path in it is refused by every client endpoint", func(t *testing.T) {
+		for _, endpoint := range []gin.HandlerFunc{handler.GetClient, handler.RevokeClient, handler.DeleteClient} {
+			wantError(t, call(t, endpoint, http.MethodGet, "/api/mtls/clients/x", "", params("id", "../ca")), http.StatusBadRequest, "invalid_request")
+		}
+	})
+
+	t.Run("mtls turns on once there is a certificate authority", func(t *testing.T) {
+		got := wantStatus(t, call(t, handler.EnableMTLS, http.MethodPut, "/api/mtls/enable", "", nil), http.StatusOK)
+		if got["enabled"] != true {
+			t.Errorf("enable = %v", got)
+		}
+	})
+
+	t.Run("a client is revoked and then deleted", func(t *testing.T) {
+		got := wantStatus(t, call(t, handler.RevokeClient, http.MethodPost, "/api/mtls/clients/"+id+"/revoke", "", params("id", id)), http.StatusOK)
+		if got["id"] != id {
+			t.Errorf("revoke = %v", got)
+		}
+		if n := countRows(t, db, "SELECT COUNT(*) FROM mtls_clients WHERE id = ? AND revoked = 1", id); n != 1 {
+			t.Errorf("revoked clients with id %s = %d, want 1", id, n)
+		}
+		got = wantStatus(t, call(t, handler.DeleteClient, http.MethodDelete, "/api/mtls/clients/"+id, "", params("id", id)), http.StatusOK)
+		if got["id"] != id {
+			t.Errorf("delete = %v", got)
+		}
+		if n := countRows(t, db, "SELECT COUNT(*) FROM mtls_clients WHERE id = ?", id); n != 0 {
+			t.Errorf("clients with id %s after the delete = %d, want 0", id, n)
+		}
 	})
 
 	t.Run("deleting the CA takes its clients with it", func(t *testing.T) {

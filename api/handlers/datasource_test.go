@@ -9,6 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/hhftechnology/middleware-manager/internal/testutil"
+	"github.com/hhftechnology/middleware-manager/models"
 )
 
 // TestNewDataSourceHandler tests data source handler creation
@@ -522,5 +523,34 @@ func TestDataSourceHandler_SecretsAreWriteOnly(t *testing.T) {
 	}
 	if after.BearerToken != token {
 		t.Errorf("stored bearer token = %q, want the one already stored to be kept", after.BearerToken)
+	}
+}
+
+// TestDataSourceHandler_TestDataSourceConnectionBodies pins how the request
+// body chooses what is tested: no body tests the stored source, and a body
+// that is not json is refused without testing anything.
+func TestDataSourceHandler_TestDataSourceConnectionBodies(t *testing.T) {
+	var probes int
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		probes++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"Version":"3.2.0"}`))
+	}))
+	t.Cleanup(server.Close)
+
+	cm := testutil.NewTestConfigManager(t)
+	if err := cm.UpdateDataSource("traefik", models.DataSourceConfig{Type: models.TraefikAPI, URL: server.URL}); err != nil {
+		t.Fatalf("UpdateDataSource: %v", err)
+	}
+	handler := NewDataSourceHandler(cm, true)
+
+	stored := wantStatus(t, call(t, handler.TestDataSourceConnection, http.MethodPost, "/api/datasource/traefik/test", "", params("name", "traefik")), http.StatusOK)
+	if stored["success"] != true || probes != 1 {
+		t.Fatalf("testing the stored source = %v after %d probes, want success after one", stored, probes)
+	}
+
+	wantError(t, call(t, handler.TestDataSourceConnection, http.MethodPost, "/api/datasource/traefik/test", `{"broken`, params("name", "traefik")), http.StatusBadRequest, "invalid_request")
+	if probes != 1 {
+		t.Errorf("a refused body still probed the source: %d probes", probes)
 	}
 }

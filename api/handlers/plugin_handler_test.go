@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"github.com/hhftechnology/middleware-manager/models"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/hhftechnology/middleware-manager/internal/testutil"
+	"github.com/hhftechnology/middleware-manager/models"
 )
 
 // TestNewPluginHandler tests plugin handler creation
@@ -187,21 +187,60 @@ func TestPluginHandler_RemovePlugin_InvalidJSON(t *testing.T) {
 	}
 }
 
-// TestPluginHandler_GetPluginUsage tests getting plugin usage info
+// TestPluginHandler_GetPluginUsage pins the usage answer for one plugin: the
+// plugin as Traefik reports it, a refusal for a name that is not allowed or
+// not in use, and an internal failure when the plugins cannot be read.
 func TestPluginHandler_GetPluginUsage(t *testing.T) {
-	db := testutil.NewTempDB(t)
-	cm := testutil.NewTestConfigManager(t)
-	configPath := filepath.Join(t.TempDir(), "traefik.yml")
+	traefik := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/http/middlewares" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"name":"badger@file","type":"plugin","status":"enabled","config":{"plugin":{"badger":{}}}}]`))
+	}))
+	t.Cleanup(traefik.Close)
+	down := httptest.NewServer(http.NotFoundHandler())
+	down.Close()
 
-	handler := NewPluginHandler(db.DB, configPath, cm)
+	handlerFor := func(t *testing.T, source models.DataSourceConfig) *PluginHandler {
+		t.Helper()
+		cm := testutil.NewTestConfigManager(t)
+		if err := cm.UpdateDataSource("current", source); err != nil {
+			t.Fatalf("UpdateDataSource: %v", err)
+		}
+		if err := cm.SetActiveDataSource("current"); err != nil {
+			t.Fatalf("SetActiveDataSource: %v", err)
+		}
+		return NewPluginHandler(testutil.NewTempDB(t).DB, filepath.Join(t.TempDir(), "traefik.yml"), cm)
+	}
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/plugins/test-plugin/usage", nil)
-	c.Params = gin.Params{{Key: "name", Value: "test-plugin"}}
-	handler.GetPluginUsage(c)
-
-	// Depending on fetcher configuration, this may be 404 or 500, but should not panic
-	if rec.Code != http.StatusOK && rec.Code != http.StatusNotFound && rec.Code != http.StatusInternalServerError {
-		t.Fatalf("unexpected status code %d", rec.Code)
+	tests := []struct {
+		name   string
+		source models.DataSourceConfig
+		plugin string
+		status int
+		code   string
+	}{
+		{"a plugin in use", models.DataSourceConfig{Type: models.TraefikAPI, URL: traefik.URL}, "badger", http.StatusOK, ""},
+		{"a plugin not in use", models.DataSourceConfig{Type: models.TraefikAPI, URL: traefik.URL}, "otter", http.StatusNotFound, "not_found"},
+		{"a name the allowlist refuses", models.DataSourceConfig{Type: models.TraefikAPI, URL: traefik.URL}, "bad name", http.StatusBadRequest, "invalid_request"},
+		{"a Traefik that cannot be reached", models.DataSourceConfig{Type: models.TraefikAPI, URL: down.URL}, "badger", http.StatusInternalServerError, "internal_error"},
+		{"an active source that cannot be read", models.DataSourceConfig{URL: traefik.URL}, "badger", http.StatusInternalServerError, "internal_error"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handler := handlerFor(t, tt.source)
+			rec := call(t, handler.GetPluginUsage, http.MethodGet, "/api/plugins/usage", "", params("name", tt.plugin))
+			if tt.code != "" {
+				wantError(t, rec, tt.status, tt.code)
+				return
+			}
+			got := wantStatus(t, rec, tt.status)
+			if got["name"] != tt.plugin || got["status"] != "enabled" {
+				t.Errorf("usage = %v, want %s enabled", got, tt.plugin)
+			}
+		})
 	}
 }
 

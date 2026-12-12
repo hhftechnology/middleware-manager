@@ -131,23 +131,134 @@ func TestTraefikHandler_UpstreamUnreachable(t *testing.T) {
 	endpoints := []struct {
 		name     string
 		endpoint traefikEndpoint
+		path     string
 	}{
-		{"overview", (*TraefikHandler).GetOverview},
-		{"version", (*TraefikHandler).GetVersion},
-		{"entrypoints", (*TraefikHandler).GetEntrypoints},
-		{"routers", (*TraefikHandler).GetRouters},
-		{"services", (*TraefikHandler).GetServices},
-		{"middlewares", (*TraefikHandler).GetMiddlewares},
-		{"full data", (*TraefikHandler).GetFullData},
+		{"overview", (*TraefikHandler).GetOverview, "/api/traefik/overview"},
+		{"version", (*TraefikHandler).GetVersion, "/api/traefik/version"},
+		{"entrypoints", (*TraefikHandler).GetEntrypoints, "/api/traefik/entrypoints"},
+		{"routers", (*TraefikHandler).GetRouters, "/api/traefik/routers"},
+		{"tcp routers", (*TraefikHandler).GetRouters, "/api/traefik/routers?type=tcp"},
+		{"udp routers", (*TraefikHandler).GetRouters, "/api/traefik/routers?type=udp"},
+		{"every router", (*TraefikHandler).GetRouters, "/api/traefik/routers?type=all"},
+		{"services", (*TraefikHandler).GetServices, "/api/traefik/services"},
+		{"tcp services", (*TraefikHandler).GetServices, "/api/traefik/services?type=tcp"},
+		{"udp services", (*TraefikHandler).GetServices, "/api/traefik/services?type=udp"},
+		{"every service", (*TraefikHandler).GetServices, "/api/traefik/services?type=all"},
+		{"middlewares", (*TraefikHandler).GetMiddlewares, "/api/traefik/middlewares"},
+		{"tcp middlewares", (*TraefikHandler).GetMiddlewares, "/api/traefik/middlewares?type=tcp"},
+		{"every middleware", (*TraefikHandler).GetMiddlewares, "/api/traefik/middlewares?type=all"},
+		{"full data", (*TraefikHandler).GetFullData, "/api/traefik/data"},
 	}
 	for _, tt := range endpoints {
 		t.Run(tt.name, func(t *testing.T) {
-			rec := call(t, tt.endpoint.on(handler), http.MethodGet, "/api/traefik/"+strings.ReplaceAll(tt.name, " ", "-"), "", nil)
+			rec := call(t, tt.endpoint.on(handler), http.MethodGet, tt.path, "", nil)
 
 			wantError(t, rec, http.StatusBadGateway, "upstream_unavailable")
 			if body := rec.Body.String(); strings.Contains(body, address) || strings.Contains(body, "refused") {
 				t.Errorf("the upstream failure reached the caller: %s", body)
 			}
 		})
+	}
+}
+
+// traefikEndpoints lists every endpoint of the handler with a path to call it on.
+var traefikEndpoints = []struct {
+	name     string
+	endpoint traefikEndpoint
+}{
+	{"overview", (*TraefikHandler).GetOverview},
+	{"version", (*TraefikHandler).GetVersion},
+	{"entrypoints", (*TraefikHandler).GetEntrypoints},
+	{"routers", (*TraefikHandler).GetRouters},
+	{"services", (*TraefikHandler).GetServices},
+	{"middlewares", (*TraefikHandler).GetMiddlewares},
+	{"full data", (*TraefikHandler).GetFullData},
+}
+
+// TestTraefikHandler_ActiveSourceUnusable pins that a configuration whose
+// active data source cannot be read is reported as an internal failure by
+// every endpoint, before any request leaves for Traefik.
+func TestTraefikHandler_ActiveSourceUnusable(t *testing.T) {
+	cm := testutil.NewTestConfigManager(t)
+	if err := cm.UpdateDataSource("custom", models.DataSourceConfig{URL: "http://127.0.0.1:1"}); err != nil {
+		t.Fatalf("UpdateDataSource: %v", err)
+	}
+	if err := cm.SetActiveDataSource("custom"); err != nil {
+		t.Fatalf("SetActiveDataSource: %v", err)
+	}
+	handler := NewTraefikHandler(testutil.NewTempDB(t).DB, cm)
+
+	for _, tt := range traefikEndpoints {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := call(t, tt.endpoint.on(handler), http.MethodGet, "/api/traefik/"+strings.ReplaceAll(tt.name, " ", "-"), "", nil)
+			wantError(t, rec, http.StatusInternalServerError, "internal_error")
+		})
+	}
+}
+
+// TestTraefikHandler_PangolinActiveReadsTraefik pins that while Pangolin is
+// the active source, the Traefik endpoints read the Traefik source, since
+// Pangolin does not serve the Traefik API.
+func TestTraefikHandler_PangolinActiveReadsTraefik(t *testing.T) {
+	traefik := fakeTraefikAPI(t)
+	pangolin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Errorf("the Pangolin source was asked for %s", r.URL.Path)
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(pangolin.Close)
+
+	cm := testutil.NewTestConfigManager(t)
+	for name, source := range map[string]models.DataSourceConfig{
+		"pangolin": {Type: models.PangolinAPI, URL: pangolin.URL},
+		"traefik":  {Type: models.TraefikAPI, URL: traefik.URL},
+	} {
+		if err := cm.UpdateDataSource(name, source); err != nil {
+			t.Fatalf("UpdateDataSource(%s): %v", name, err)
+		}
+	}
+	if err := cm.SetActiveDataSource("pangolin"); err != nil {
+		t.Fatalf("SetActiveDataSource: %v", err)
+	}
+	handler := NewTraefikHandler(testutil.NewTempDB(t).DB, cm)
+
+	rec := call(t, traefikEndpoint((*TraefikHandler).GetRouters).on(handler), http.MethodGet, "/api/traefik/routers", "", nil)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "app@file") {
+		t.Fatalf("routers = %d %s, want the Traefik source's router", rec.Code, rec.Body.String())
+	}
+}
+
+// TestTraefikHandler_EmptyOverviewAndVersion pins the answers given when
+// Traefik serves no overview and a version that cannot be read: zero counts
+// in every protocol, and a version of unknown.
+func TestTraefikHandler_EmptyOverviewAndVersion(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/version":
+			_, _ = w.Write([]byte(`["not a version"]`))
+		case "/api/http/routers":
+			_, _ = w.Write([]byte(`[]`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	handler := newTraefikHandlerFor(t, server.URL)
+
+	overview := wantStatus(t, call(t, traefikEndpoint((*TraefikHandler).GetOverview).on(handler), http.MethodGet, "/api/traefik/overview", "", nil), http.StatusOK)
+	for _, protocol := range []string{"http", "tcp", "udp"} {
+		counts, ok := overview[protocol].(map[string]interface{})
+		if !ok {
+			t.Fatalf("overview lacks %s: %v", protocol, overview)
+		}
+		for _, kind := range []string{"routers", "services", "middlewares"} {
+			if got, _ := counts[kind].(map[string]interface{}); got["total"] != float64(0) {
+				t.Errorf("%s %s = %v, want a total of 0", protocol, kind, counts[kind])
+			}
+		}
+	}
+
+	version := wantStatus(t, call(t, traefikEndpoint((*TraefikHandler).GetVersion).on(handler), http.MethodGet, "/api/traefik/version", "", nil), http.StatusOK)
+	if version["version"] != "unknown" || version["codename"] != "unknown" {
+		t.Errorf("version = %v, want unknown", version)
 	}
 }
