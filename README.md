@@ -224,13 +224,16 @@ experimental:
     plugins:
         badger:
             moduleName: github.com/fosrl/badger
-            version: v1.2.0
+            version: v1.8.0
         crowdsec:
             moduleName: github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin
-            version: v1.4.4
+            version: v1.8.4
+        geoblock:
+            moduleName: github.com/PascalMinder/geoblock
+            version: v0.3.9
         mtlswhitelist:
             moduleName: github.com/smerschjohann/mtlswhitelist
-            version: v0.3.0
+            version: v0.4.2
 log:
     compress: true
     filePath: /var/log/traefik/traefik.log
@@ -251,6 +254,8 @@ serversTransport:
     insecureSkipVerify: true
 ```
 </details>
+
+The plugin versions above are the ones the shipped templates were checked against. Keep the badger version your Pangolin installer set if it differs. The shipped templates load on Traefik v3.2 and later.
 
 ### 4. First Boot Checklist
 

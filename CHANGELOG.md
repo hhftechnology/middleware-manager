@@ -58,6 +58,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `make test` and continuous integration enforce coverage floors: 95 percent of statements in `services` and `api/handlers`, the packages that build what Traefik reads and what the API answers, and 80 percent in every other package. A package below its floor fails the run and is named.
 - The configuration file written for Traefik quotes a value only where YAML needs the quotes to read it back as text, such as `""`, `"true"`, `"on"` or `"0700"`. Values under header and other text fields were quoted whether or not they needed it. Traefik reads both forms the same.
 
+- The default templates come from one place. The middleware and service templates files are built into the binary, the files written into the configuration folder are exact copies of them, comments included, and the second list kept in code, which had fallen behind the files (28 middlewares and 8 services against 32 and 21), is gone. On each start the templates file the operator keeps in `CONFIG_DIR` is read first, so its entries win on a fresh database, and every shipped template not yet stored or deleted is then added, so an upgrade brings new templates to an existing install. Earlier releases ignored `CONFIG_DIR` here and read `config/` beside the working directory.
+- The templates are stored as written. The startup pass that rewrote each template's values was a second copy of the processing done when the configuration is served and changed nothing for the shipped templates.
+- The forward-auth templates for TinyAuth and MCP authentication state `trustForwardHeader: false`, so a client cannot supply the forwarded headers they check.
+- New templates: `strip-prefix-regex`, and a `security-chain` that applies `rate-limit` then `ip-allowlist`.
+- The traffic mirroring service templates set `maxBodySize`, so Traefik no longer warns that each mirrored request body is held in memory without a limit.
+- A start that adds templates logs each one it adds at debug level, and a start that adds none logs none.
+
 ### Removed
 
 - Around a thousand lines of unreachable code: duplicate database accessors, two sets of transaction helpers, a parallel cleanup manager, the generator's abandoned router and service builders, unused identifier helpers, a service schema step that looked for a file no release has shipped, and a second creation of the external middleware table. Nothing on the Traefik configuration contract was touched.
@@ -68,6 +75,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The `docs/` directory and the Next.js documentation site it built are gone; the README carries the quick start and the environment-variable reference, and maintainer documentation lives in a private repository.
 - The retry loop around each configuration file pass. SQLite already waits up to five seconds for a lock and a read in WAL mode is never blocked by a writer, so the loop only repeated a pass that had already waited.
 - A special case in reading `HostRegexp` rules that applied to one hard-coded domain. A regular expression host now reads the same way for every domain.
+
+- The TCP service templates that set `proxyProtocol` and `terminationDelay` on the load balancer. Traefik deprecates both there from v3.5.2; a single TCP template now points at a servers transport, and its comment shows how to declare one with those settings. Templates already stored are kept.
+- `forceSlash` from the strip-prefix template. Traefik deprecates it and it changed nothing the template relied on.
+- The sample LAPI key in the CrowdSec template, replaced by a placeholder that says what to put there.
 
 ### Fixed
 
@@ -116,6 +127,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A configuration file pass that could not write the file is tried again on the next pass. The new content was remembered as written before the write, so after a failed write the file stayed out of date until the configuration changed again.
 - Reading the cached Pangolin configuration while a fetch replaced it was a data race. The cache is now read under its lock.
 
+- The Compress and In-Flight Request templates work. Every release from 3.0.0 to 4.5.0 shipped Compress with `excludedContentTypes` beside `includedContentTypes` and In-Flight Request with an IP strategy beside `requestHost`, two pairs Traefik refuses, so Traefik dropped every router either was assigned to. Both templates are corrected, and a database that still holds exactly the configuration an earlier release stored is updated at startup with a log line naming the template and the reason; an edited template is left as it is.
+- A configuration folder mounted over the image's own, as the README's compose file does, now gets the full set of templates. The files written into an empty folder came from the shorter list in code, and an older templates file kept new templates out.
+- A templates file in the configuration folder that cannot be read or parsed no longer stops the shipped templates being added; the file is named in a warning and passed over.
+
 ### Security
 
 - Pangolin's own mutual TLS is left exactly as Pangolin sets it. Turning on hardened TLS for a resource pointed its router at `tls-hardened`, which replaced the option Pangolin sets when its mutual TLS is on for that resource (`resource-<id>-mtls`, which requires a client certificate), so clients reached the resource without one. This service now never changes a router's TLS options once Pangolin has chosen them: when this service's mutual TLS or hardened TLS is turned on for such a resource, neither is applied, nothing of this service's TLS is declared for it, and `/api/traefik-config/status` lists the resource with the reason. A router without TLS is no longer given a TLS block either, because that stopped it answering plain HTTP. Both settings apply as before to a TLS router Pangolin gave no option.
@@ -134,6 +149,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Static file serving resolves every request path against the UI directory and refuses anything outside it, symlink targets included.
 
+- The CrowdSec template no longer trusts `X-Forwarded-For` from any address. It listed `0.0.0.0/0` in `forwardedHeadersTrustedIPs`, so any client could name the IP CrowdSec checked and walk past a ban. The setting is left out, with a comment to list only the proxies in front of Traefik.
+
 ### Migration
 
 Upgrading from 4.x:
@@ -150,5 +167,7 @@ Upgrading from 4.x:
 - **The Traefik data source no longer falls back to built-in addresses.** A deployment whose Traefik URL is wrong but that worked through `traefik:8080`, `localhost:8080`, `127.0.0.1:8080` or `host.docker.internal:8080` now reports Traefik as unreachable. Set the Traefik URL to the address that works; an address on this host also needs `ALLOW_LOCAL_DATA_SOURCES=true`.
 - **This service's TLS options are renamed** `mm-mtls-verify` and `mm-tls-hardened`, from `mtls-verify` and `tls-hardened`, so they cannot share a name with an option Pangolin declares. A router of another provider that names either option by its old name, such as `mtls-verify@file` or `tls-hardened@http`, should use the new name.
 - **The error response body has changed.** `code` is now a stable string rather than the status number, `status` carries the number, `details` is gone, and `request_id` names the log line that holds the reason. A client that displayed `details` should show `message` and quote `request_id` in a report. The success bodies of every endpoint are unchanged, the configuration endpoint included.
+- **The shipped templates need Traefik v3.2 or later.** They were loaded on Traefik v3.2, v3.3, v3.4, v3.6 and v3.8.2 with the CrowdSec bouncer v1.8.4, geoblock v0.3.9, mtlswhitelist v0.4.2 and badger v1.8.0 plugins; the README's example configuration names those versions.
+- **A templates file in `CONFIG_DIR` is now read.** If the folder holds a `templates.yaml` or `templates_services.yaml` an earlier release wrote, its entries are used for templates not yet stored, and the Compress and In-Flight Request entries in it are repaired after loading. Remove the file to have the shipped copy written in its place.
 
 [5.0.0]: https://github.com/hhftechnology/middleware-manager/compare/v4.5.0...v5.0.0

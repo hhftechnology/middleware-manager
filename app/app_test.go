@@ -238,11 +238,18 @@ func TestRunStandaloneWithPangolinDown(t *testing.T) {
 			t.Errorf("GET %s with Pangolin down = %d: %s", path, resp.StatusCode, body)
 			continue
 		}
-		// Nothing is configured, so the answer is an empty document: an
-		// http section with nothing in it is one Traefik refuses.
-		var config map[string]json.RawMessage
-		if err := json.Unmarshal(body, &config); err != nil || len(config) != 0 {
-			t.Errorf("GET %s answered %s, want an empty configuration document", path, body)
+		// No resource is configured, so the answer holds only the shipped
+		// middleware templates, which standalone mode serves for routers
+		// in other providers to use, and no router or service.
+		var config struct {
+			HTTP map[string]map[string]json.RawMessage `json:"http"`
+		}
+		if err := json.Unmarshal(body, &config); err != nil {
+			t.Errorf("GET %s answered %s, want JSON: %v", path, body, err)
+			continue
+		}
+		if len(config.HTTP) != 1 || config.HTTP["middlewares"]["rate-limit"] == nil {
+			t.Errorf("GET %s answered %s, want only the shipped middlewares", path, body)
 		}
 	}
 

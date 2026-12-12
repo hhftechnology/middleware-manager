@@ -226,13 +226,13 @@ func prepareTemplates(db *database.DB, configDir string) {
 	if err := config.SaveTemplateFile(configDir); err != nil {
 		slog.Warn("the default middleware templates could not be written; check that the config folder is writable", "error", err)
 	}
-	if err := config.LoadDefaultTemplates(db); err != nil {
+	if err := config.LoadDefaultTemplates(db, configDir); err != nil {
 		slog.Warn("the default middleware templates could not be loaded", "error", err)
 	}
 	if err := config.SaveTemplateServicesFile(configDir); err != nil {
 		slog.Warn("the default service templates could not be written; check that the config folder is writable", "error", err)
 	}
-	if err := config.LoadDefaultServiceTemplates(db); err != nil {
+	if err := config.LoadDefaultServiceTemplates(db, configDir); err != nil {
 		slog.Warn("the default service templates could not be loaded", "error", err)
 	}
 

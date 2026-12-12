@@ -52,7 +52,7 @@ func TestSaveTemplateServicesFileIdempotent(t *testing.T) {
 func TestLoadDefaultTemplatesInsertRecords(t *testing.T) {
 	db := testutil.NewTempDB(t)
 
-	if err := LoadDefaultTemplates(db); err != nil {
+	if err := LoadDefaultTemplates(db, "config"); err != nil {
 		t.Fatalf("load templates failed: %v", err)
 	}
 
@@ -68,7 +68,7 @@ func TestLoadDefaultTemplatesInsertRecords(t *testing.T) {
 func TestLoadDefaultServiceTemplatesInsertRecords(t *testing.T) {
 	db := testutil.NewTempDB(t)
 
-	if err := LoadDefaultServiceTemplates(db); err != nil {
+	if err := LoadDefaultServiceTemplates(db, "config"); err != nil {
 		t.Fatalf("load service templates failed: %v", err)
 	}
 

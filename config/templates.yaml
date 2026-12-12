@@ -1,4 +1,10 @@
 # Default middleware templates
+#
+# Only options every Traefik v3 release accepts are used here: Traefik
+# refuses its whole configuration from this service when one middleware
+# carries an option it does not know. On Traefik v3.6.9 and later, add
+# maxResponseBodySize (for example 1048576) to a forwardAuth middleware to
+# cap the auth service's response and silence Traefik's warning about it.
 middlewares:
   # Authentication middlewares
   - id: authelia
@@ -30,7 +36,10 @@ middlewares:
     name: Tiny Auth
     type: forwardAuth
     config:
-      address: "http://tinyauth:10000/api/auth/traefik"      
+      address: "http://tinyauth:10000/api/auth/traefik"
+      # Traefik v3.6.14 and later warn when this is not set. false keeps
+      # the client's own X-Forwarded-* headers away from the auth service.
+      trustForwardHeader: false
 
   - id: basic-auth
     name: Basic Auth
@@ -111,13 +120,20 @@ middlewares:
           depth: 2
           excludedIPs:
             - "127.0.0.1/32"
-        requestHost: true  # Added this option shown in the examples
 
   - id: pass-tls-cert
     name: Pass TLS Client Certificate
     type: passTLSClientCert
     config:
       pem: true
+
+  - id: security-chain
+    name: Security Chain
+    type: chain
+    config:
+      middlewares:
+        - "rate-limit"
+        - "ip-allowlist"
 
   # Path manipulation middlewares
   - id: add-prefix
@@ -133,8 +149,13 @@ middlewares:
       prefixes:
         - "/api"
         - "/v1"
-      forceSlash: true
 
+  - id: strip-prefix-regex
+    name: Strip Prefix Regex
+    type: stripPrefixRegex
+    config:
+      regex:
+        - "/foo/[a-z0-9]+/[0-9]+/"
 
   - id: replace-path
     name: Replace Path
@@ -171,16 +192,13 @@ middlewares:
     name: Compress Response
     type: compress
     config:
-      excludedContentTypes:
-        - text/event-stream
+      # Traefik refuses excludedContentTypes next to includedContentTypes.
+      # Only the listed types are compressed, so event streams are not.
       includedContentTypes:
         - text/html
         - text/plain
         - application/json
       minResponseBodyBytes: 1024
-      encodings:
-        - gzip
-        - br
 
   - id: buffering
     name: Request/Response Buffering
@@ -238,7 +256,7 @@ middlewares:
     config:
       regex: "^/.well-known/ca(l|rd)dav"
       replacement: "/remote.php/dav/"
-  
+
   # Custom headers example with properly quoted values
   - id: custom-headers-example
     name: Custom Headers Example
@@ -251,7 +269,7 @@ middlewares:
       customResponseHeaders:
         X-Custom-Response-Header: "value"
         Server: ""  # Empty string to remove Server header
-  
+
   # Plugin middleware templates
   - id: "geoblock"
     name: "Geoblock"
@@ -291,23 +309,26 @@ middlewares:
         crowdsecAppsecFailureBlock: true
         crowdsecAppsecUnreachableBlock: true
         crowdsecAppsecBodyLimit: 10485760  # Using plain number to avoid scientific notation
-        crowdsecLapiKey: "ENwhi7t7wEaFIn3aZTRbXNdowNDs6Ogr9tK/pzAtNz8"  # API key with special chars preserved exactly
+        # The key printed by: cscli bouncers add traefik-bouncer
+        crowdsecLapiKey: "PUT_YOUR_BOUNCER_KEY_HERE_OR_IT_WILL_NOT_WORK"
         crowdsecLapiHost: "crowdsec:8080"
         crowdsecLapiScheme: "http"
-        forwardedHeadersTrustedIPs:
-          - "0.0.0.0/0"
+        # forwardedHeadersTrustedIPs lists only the proxies in front of
+        # Traefik, such as Cloudflare's ranges. Each address listed may set
+        # the client IP that CrowdSec checks, so never list 0.0.0.0/0.
         clientTrustedIPs:
           - "10.0.0.0/8"
           - "172.16.0.0/12"
           - "192.168.0.0/16"
           - "100.89.137.0/20"
-  
+
   # MCP middlewares
   - id: mcp-auth
     name: MCP Auth (Forward Authentication)
     type: forwardAuth
     config:
       address: "http://mcpauth:11000/auth"
+      trustForwardHeader: false
       authResponseHeaders:
         - "X-Forwarded-User"
 

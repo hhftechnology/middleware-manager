@@ -93,22 +93,22 @@ services:
         - address: "backend:8443"
           tls: true
 
-  - id: "tcp-proxy-protocol"
-    name: "TCP with Proxy Protocol"
+  # Traefik v3.5.2 and later configure the PROXY protocol and the termination
+  # delay on a TCP servers transport, and warn when a load balancer still sets
+  # them. Define the transport in Traefik's file provider, for example:
+  #   tcp:
+  #     serversTransports:
+  #       tcp-transport:
+  #         proxyProtocol:
+  #           version: 2
+  #         terminationDelay: 200ms
+  - id: "tcp-servers-transport"
+    name: "TCP with a Servers Transport"
     type: "loadBalancer"
     config:
       servers:
         - address: "backend:8080"
-      proxyProtocol:
-        version: 1
-
-  - id: "tcp-termination-delay"
-    name: "TCP with Termination Delay"
-    type: "loadBalancer"
-    config:
-      servers:
-        - address: "backend:8080"
-      terminationDelay: 200
+      serversTransport: "tcp-transport@file"
 
   # UDP services
   - id: "udp-service"
@@ -159,6 +159,7 @@ services:
     type: "mirroring"
     config:
       service: "main-service@file"
+      maxBodySize: 1048576
       mirrors:
         - name: "test-service@file"
           percent: 10
@@ -180,6 +181,7 @@ services:
     config:
       healthCheck: {}
       service: "main-service@file"
+      maxBodySize: 1048576
       mirrors:
         - name: "test-service@file"
           percent: 10

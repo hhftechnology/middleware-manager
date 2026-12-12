@@ -18,10 +18,12 @@ type shippedTemplateRepair struct {
 	typ    string
 	broken []string
 	fixed  string
+	reason string
 }
 
-// shippedTemplateRepairs lists the chains earlier releases stored with every
-// reference pointed at the file provider (#93). The file provider holds none
+// shippedTemplateRepairs lists the templates earlier releases stored in a
+// form Traefik cannot use. The two chains had every reference pointed at the
+// file provider (#93). The file provider holds none
 // of this service's middlewares unless ENABLE_FILE_CONFIG is on, so Traefik
 // dropped the chain and every router it was assigned to. The security chain
 // also named ip-whitelist, a template that no longer exists; a templates file
@@ -33,6 +35,7 @@ var shippedTemplateRepairs = []shippedTemplateRepair{
 		typ:    "chain",
 		broken: []string{`{"middlewares":["mcp-cors-headers@file","mcp-redirect-regex@file","mcp-auth@file"]}`},
 		fixed:  `{"middlewares":["mcp-cors-headers","mcp-redirect-regex","mcp-auth"]}`,
+		reason: "its chain pointed at the file provider",
 	},
 	{
 		id:  "security-chain",
@@ -41,7 +44,28 @@ var shippedTemplateRepairs = []shippedTemplateRepair{
 			`{"middlewares":["rate-limit@file","ip-whitelist@file"]}`,
 			`{"middlewares":["rate-limit","ip-whitelist"]}`,
 		},
-		fixed: `{"middlewares":["rate-limit","ip-allowlist"]}`,
+		fixed:  `{"middlewares":["rate-limit","ip-allowlist"]}`,
+		reason: "its chain pointed at the file provider",
+	},
+	// Every release from 3.0.0 to 4.5.0 shipped these two with options
+	// Traefik refuses together, so Traefik dropped each router they were
+	// assigned to. The compress template keeps its included types, which
+	// already leave event streams uncompressed, and leaves the encodings to
+	// Traefik, whose list releases before v3.2 do not accept; the limiter
+	// keeps its IP strategy.
+	{
+		id:     "compress",
+		typ:    "compress",
+		broken: []string{`{"encodings":["gzip","br"],"excludedContentTypes":["text/event-stream"],"includedContentTypes":["text/html","text/plain","application/json"],"minResponseBodyBytes":1024}`},
+		fixed:  `{"includedContentTypes":["text/html","text/plain","application/json"],"minResponseBodyBytes":1024}`,
+		reason: "Traefik refuses excludedContentTypes next to includedContentTypes",
+	},
+	{
+		id:     "in-flight-req",
+		typ:    "inFlightReq",
+		broken: []string{`{"amount":10,"sourceCriterion":{"ipStrategy":{"depth":2,"excludedIPs":["127.0.0.1/32"]},"requestHost":true}}`},
+		fixed:  `{"amount":10,"sourceCriterion":{"ipStrategy":{"depth":2,"excludedIPs":["127.0.0.1/32"]}}}`,
+		reason: "Traefik refuses an IP strategy next to requestHost",
 	},
 }
 
@@ -66,7 +90,7 @@ func repairShippedTemplates(db *database.DB) error {
 		if _, err := db.Exec(`UPDATE middlewares SET config = ? WHERE id = ?`, repair.fixed, repair.id); err != nil {
 			return fmt.Errorf("failed to repair template %s: %w", repair.id, err)
 		}
-		slog.Info("repaired a shipped template whose chain pointed at the file provider", "middleware", repair.id)
+		slog.Info("repaired a shipped template Traefik could not use", "middleware", repair.id, "reason", repair.reason)
 	}
 	return nil
 }

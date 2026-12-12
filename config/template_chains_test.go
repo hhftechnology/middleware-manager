@@ -48,65 +48,28 @@ func TestTemplateChainsReferenceTheirOwnSet(t *testing.T) {
 		t.Fatalf("parse the shipped templates.yaml: %v", err)
 	}
 
-	sets := []struct {
-		name      string
-		templates []DefaultMiddleware
-	}{
-		{"shipped templates.yaml", fromFile.Middlewares},
-		{"built-in catalogue", defaultTemplateMiddlewares()},
+	ids := map[string]bool{}
+	for _, tmpl := range fromFile.Middlewares {
+		ids[tmpl.ID] = true
 	}
-	for _, set := range sets {
-		t.Run(set.name, func(t *testing.T) {
-			ids := map[string]bool{}
-			for _, tmpl := range set.templates {
-				ids[tmpl.ID] = true
+	chains := 0
+	for _, tmpl := range fromFile.Middlewares {
+		if tmpl.Type != "chain" {
+			continue
+		}
+		chains++
+		for _, ref := range chainRefs(t, tmpl.Config) {
+			if strings.Contains(ref, "@") {
+				t.Errorf("chain %s references %q, which names a provider; reference the member by id", tmpl.ID, ref)
+				continue
 			}
-			chains := 0
-			for _, tmpl := range set.templates {
-				if tmpl.Type != "chain" {
-					continue
-				}
-				chains++
-				for _, ref := range chainRefs(t, tmpl.Config) {
-					if strings.Contains(ref, "@") {
-						t.Errorf("chain %s references %q, which names a provider; reference the member by id", tmpl.ID, ref)
-						continue
-					}
-					if !ids[ref] {
-						t.Errorf("chain %s references %q, which is not a template in this set", tmpl.ID, ref)
-					}
-				}
+			if !ids[ref] {
+				t.Errorf("chain %s references %q, which is not a shipped template", tmpl.ID, ref)
 			}
-			if chains == 0 {
-				t.Fatalf("no chain template in this set; the check would pass vacuously")
-			}
-		})
+		}
 	}
-}
-
-// TestProcessChainingMiddlewareKeepsReferences checks that loading a chain
-// template leaves its references as written. The loader used to append
-// "@file" to every reference without a provider, which pointed a chain at the
-// file provider even where this service serves its middlewares over HTTP.
-func TestProcessChainingMiddlewareKeepsReferences(t *testing.T) {
-	tests := []struct {
-		name string
-		refs []interface{}
-	}{
-		{"plain ids", []interface{}{"rate-limit", "ip-allowlist"}},
-		{"another provider's middleware", []interface{}{"rate-limit", "crowdsec@docker"}},
-		{"empty chain", []interface{}{}},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			want := make([]interface{}, len(tt.refs))
-			copy(want, tt.refs)
-			config := map[string]interface{}{"middlewares": tt.refs}
-			processChainingMiddleware(&config)
-			if got := config["middlewares"]; !reflect.DeepEqual(got, want) {
-				t.Errorf("middlewares = %v, want %v", got, want)
-			}
-		})
+	if chains < 2 {
+		t.Fatalf("found %d chain templates, want both shipped chains; the check would pass vacuously", chains)
 	}
 }
 
@@ -142,6 +105,15 @@ func TestLoadDefaultTemplatesRepairsShippedChains(t *testing.T) {
 			`{"middlewares":["rate-limit@file","ip-whitelist@file"],"note":"mine"}`, "Security Chain"},
 		{"row of another type under the id is left alone", "security-chain", "headers", oldSecurity, oldSecurity, "Security Chain"},
 		{"row that is not valid JSON is left alone", "security-chain", "chain", `{"middlewares":`, `{"middlewares":`, "Security Chain"},
+		{"unedited compress template is repaired", "compress", "compress",
+			`{"encodings":["gzip","br"],"excludedContentTypes":["text/event-stream"],"includedContentTypes":["text/html","text/plain","application/json"],"minResponseBodyBytes":1024}`,
+			`{"includedContentTypes":["text/html","text/plain","application/json"],"minResponseBodyBytes":1024}`, "Compress Response"},
+		{"edited compress template is left alone", "compress", "compress",
+			`{"excludedContentTypes":["text/event-stream"],"includedContentTypes":["text/html"]}`,
+			`{"excludedContentTypes":["text/event-stream"],"includedContentTypes":["text/html"]}`, "Compress Response"},
+		{"unedited in-flight limiter is repaired", "in-flight-req", "inFlightReq",
+			`{"amount":10,"sourceCriterion":{"ipStrategy":{"depth":2,"excludedIPs":["127.0.0.1/32"]},"requestHost":true}}`,
+			`{"amount":10,"sourceCriterion":{"ipStrategy":{"depth":2,"excludedIPs":["127.0.0.1/32"]}}}`, "In-Flight Request Limiter"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -152,7 +124,7 @@ func TestLoadDefaultTemplatesRepairsShippedChains(t *testing.T) {
 			}
 
 			for pass := 1; pass <= 2; pass++ {
-				if err := LoadDefaultTemplates(db); err != nil {
+				if err := LoadDefaultTemplates(db, "config"); err != nil {
 					t.Fatalf("pass %d: LoadDefaultTemplates() error = %v", pass, err)
 				}
 				var got, gotName string
@@ -194,7 +166,7 @@ func TestLoadDefaultTemplatesRepairsRowsItJustInserted(t *testing.T) {
 	}
 	db := testutil.NewTempDB(t)
 	t.Chdir(dir)
-	if err := LoadDefaultTemplates(db); err != nil {
+	if err := LoadDefaultTemplates(db, "config"); err != nil {
 		t.Fatalf("LoadDefaultTemplates() error = %v", err)
 	}
 	var got string
@@ -217,7 +189,7 @@ func TestRepairShippedTemplatesReportsReadFailures(t *testing.T) {
 	if err := repairShippedTemplates(db); err == nil {
 		t.Fatal("repairShippedTemplates() error = nil, want the read failure")
 	}
-	if err := LoadDefaultTemplates(db); err == nil {
+	if err := LoadDefaultTemplates(db, "config"); err == nil {
 		t.Fatal("LoadDefaultTemplates() error = nil, want the read failure")
 	}
 }
@@ -230,4 +202,90 @@ func sameJSON(a, b string) bool {
 		return a == b
 	}
 	return reflect.DeepEqual(va, vb)
+}
+
+// TestRepairedTemplatesMatchAFreshInstall holds each repair to the shipped
+// template: a repaired row ends up as a new install stores it, and the broken
+// form is not what a new install stores.
+func TestRepairedTemplatesMatchAFreshInstall(t *testing.T) {
+	db := testutil.NewTempDB(t)
+	if err := LoadDefaultTemplates(db, "config"); err != nil {
+		t.Fatalf("LoadDefaultTemplates() error = %v", err)
+	}
+	for _, repair := range shippedTemplateRepairs {
+		t.Run(repair.id, func(t *testing.T) {
+			var typ, stored string
+			if err := db.QueryRow(`SELECT type, config FROM middlewares WHERE id = ?`, repair.id).Scan(&typ, &stored); err != nil {
+				t.Fatalf("read the fresh %s: %v", repair.id, err)
+			}
+			if typ != repair.typ {
+				t.Errorf("type = %s, want %s", typ, repair.typ)
+			}
+			if !sameJSON(stored, repair.fixed) {
+				t.Errorf("fresh install stores %s, repair writes %s", stored, repair.fixed)
+			}
+			if matchesAny(stored, repair.broken) {
+				t.Errorf("fresh install stores the broken form %s", stored)
+			}
+			if repair.reason == "" {
+				t.Error("the repair gives no reason for its log line")
+			}
+		})
+	}
+}
+
+// TestAReleaseFourTemplatesFileIsRepaired loads the templates file release
+// 4.5.0 wrote into the config folder. Every template it shipped broken is
+// stored in its working form.
+func TestAReleaseFourTemplatesFileIsRepaired(t *testing.T) {
+	old := `middlewares:
+  - id: compress
+    name: Compress Response
+    type: compress
+    config:
+      excludedContentTypes:
+        - text/event-stream
+      includedContentTypes:
+        - text/html
+        - text/plain
+        - application/json
+      minResponseBodyBytes: 1024
+      encodings:
+        - gzip
+        - br
+  - id: in-flight-req
+    name: In-Flight Request Limiter
+    type: inFlightReq
+    config:
+      amount: 10
+      sourceCriterion:
+        ipStrategy:
+          depth: 2
+          excludedIPs:
+            - "127.0.0.1/32"
+        requestHost: true  # Added this option shown in the examples
+`
+	db := testutil.NewTempDB(t)
+	t.Chdir(t.TempDir())
+	if err := EnsureConfigDirectory("config"); err != nil {
+		t.Fatalf("make config folder: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join("config", "templates.yaml"), []byte(old), 0o600); err != nil {
+		t.Fatalf("write the 4.5.0 file: %v", err)
+	}
+	if err := LoadDefaultTemplates(db, "config"); err != nil {
+		t.Fatalf("LoadDefaultTemplates() error = %v", err)
+	}
+	for _, repair := range shippedTemplateRepairs {
+		if repair.id != "compress" && repair.id != "in-flight-req" {
+			continue
+		}
+		var stored string
+		if err := db.QueryRow(`SELECT config FROM middlewares WHERE id = ?`, repair.id).Scan(&stored); err != nil {
+			t.Fatalf("read %s: %v", repair.id, err)
+		}
+		if !sameJSON(stored, repair.fixed) {
+			t.Errorf("%s = %s, want %s", repair.id, stored, repair.fixed)
+		}
+	}
 }
