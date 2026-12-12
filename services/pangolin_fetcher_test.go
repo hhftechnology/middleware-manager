@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -375,5 +376,75 @@ func TestPangolinFetcher_RateLimiting(t *testing.T) {
 	// Should have only made 1 request to the server (second used cache)
 	if requestCount != 1 {
 		t.Errorf("requestCount = %d, want 1 (rate limiting should use cache)", requestCount)
+	}
+}
+
+// TestPangolinFetcherConvertsEveryServiceKind checks each kind of Pangolin
+// service comes through GetTraefikServices with its settings intact, and that
+// a setting of the wrong shape is dropped instead of failing the read.
+func TestPangolinFetcherConvertsEveryServiceKind(t *testing.T) {
+	answer := `{"http":{"routers":{},"middlewares":{},"services":{
+		"weighted":{"weighted":{"services":[{"name":"a","weight":3},{"name":"b","weight":1}]}},
+		"mirrored":{"mirroring":{"service":"main","mirrors":[{"name":"copy","percent":10}],"maxBodySize":1024,"mirrorBody":true}},
+		"failover":{"failover":{"service":"main","fallback":"spare"}},
+		"broken":{"weighted":"not an object","mirroring":[1],"failover":7,"loadBalancer":"none"}
+	}}}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(answer))
+	}))
+	t.Cleanup(server.Close)
+
+	services, err := NewPangolinFetcher(models.DataSourceConfig{Type: models.PangolinAPI, URL: server.URL}).
+		GetTraefikServices(context.Background())
+	if err != nil {
+		t.Fatalf("GetTraefikServices() error = %v", err)
+	}
+	byName := map[string]models.TraefikService{}
+	for _, s := range services {
+		byName[s.Name] = s
+	}
+
+	tests := []struct {
+		name  string
+		check func(s models.TraefikService) string
+	}{
+		{"weighted", func(s models.TraefikService) string {
+			if s.Weighted == nil || len(s.Weighted.Services) != 2 || s.Weighted.Services[0].Name != "a" || s.Weighted.Services[0].Weight != 3 {
+				return fmt.Sprintf("weighted = %+v", s.Weighted)
+			}
+			return ""
+		}},
+		{"mirrored", func(s models.TraefikService) string {
+			m := s.Mirroring
+			if m == nil || m.Service != "main" || len(m.Mirrors) != 1 || m.Mirrors[0].Percent != 10 ||
+				m.MaxBodySize == nil || *m.MaxBodySize != 1024 || m.MirrorBody == nil || !*m.MirrorBody {
+				return fmt.Sprintf("mirroring = %+v", m)
+			}
+			return ""
+		}},
+		{"failover", func(s models.TraefikService) string {
+			if s.Failover == nil || s.Failover.Service != "main" || s.Failover.Fallback != "spare" {
+				return fmt.Sprintf("failover = %+v", s.Failover)
+			}
+			return ""
+		}},
+		{"broken", func(s models.TraefikService) string {
+			if s.Weighted != nil || s.Mirroring != nil || s.Failover != nil || s.LoadBalancer != nil {
+				return fmt.Sprintf("service = %+v, want every malformed setting dropped", s)
+			}
+			return ""
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s, ok := byName[tt.name]
+			if !ok {
+				t.Fatalf("service %q missing from %v", tt.name, services)
+			}
+			if problem := tt.check(s); problem != "" {
+				t.Error(problem)
+			}
+		})
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -445,6 +446,139 @@ func TestJoinCriticalErrors(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := joinCriticalErrors(tt.errs).Error(); got != tt.want {
 				t.Errorf("joinCriticalErrors() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestTraefikFetcherGettersReadMapAnswers checks every getter returns its own
+// part of the full read, and that an answer keyed by name lists its entries
+// in name order with each name taken from its key.
+func TestTraefikFetcherGettersReadMapAnswers(t *testing.T) {
+	keyed := `{"zeta":{},"alpha":{},"mike":{}}`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/api/overview":
+			_, _ = w.Write([]byte(`{"providers":["file","docker"]}`))
+		case "/api/version":
+			_, _ = w.Write([]byte(`{"version":"3.4.1","codename":"chaource"}`))
+		default:
+			_, _ = w.Write([]byte(keyed))
+		}
+	}))
+	t.Cleanup(server.Close)
+	f := NewTraefikFetcher(models.DataSourceConfig{Type: models.TraefikAPI, URL: server.URL})
+	ctx := context.Background()
+	want := []string{"alpha", "mike", "zeta"}
+
+	names := func(n int, name func(i int) string) []string {
+		out := make([]string, 0, n)
+		for i := range n {
+			out = append(out, name(i))
+		}
+		return out
+	}
+
+	tests := []struct {
+		name string
+		get  func() ([]string, error)
+		want []string
+	}{
+		{"http routers", func() ([]string, error) {
+			l, err := f.GetTraefikRouters(ctx)
+			return names(len(l), func(i int) string { return l[i].Name }), err
+		}, want},
+		{"http services", func() ([]string, error) {
+			l, err := f.GetTraefikServices(ctx)
+			return names(len(l), func(i int) string { return l[i].Name }), err
+		}, want},
+		{"http middlewares", func() ([]string, error) {
+			l, err := f.GetTraefikMiddlewares(ctx)
+			return names(len(l), func(i int) string { return l[i].Name }), err
+		}, want},
+		{"tcp routers", func() ([]string, error) {
+			l, err := f.GetTCPRouters(ctx)
+			return names(len(l), func(i int) string { return l[i].Name }), err
+		}, want},
+		{"tcp services", func() ([]string, error) {
+			l, err := f.GetTCPServices(ctx)
+			return names(len(l), func(i int) string { return l[i].Name }), err
+		}, want},
+		{"tcp middlewares", func() ([]string, error) {
+			l, err := f.GetTCPMiddlewares(ctx)
+			return names(len(l), func(i int) string { return l[i].Name }), err
+		}, want},
+		{"udp routers", func() ([]string, error) {
+			l, err := f.GetUDPRouters(ctx)
+			return names(len(l), func(i int) string { return l[i].Name }), err
+		}, want},
+		{"udp services", func() ([]string, error) {
+			l, err := f.GetUDPServices(ctx)
+			return names(len(l), func(i int) string { return l[i].Name }), err
+		}, want},
+		{"entrypoints", func() ([]string, error) {
+			l, err := f.GetEntrypoints(ctx)
+			return names(len(l), func(i int) string { return l[i].Name }), err
+		}, want},
+		{"overview", func() ([]string, error) {
+			o, err := f.GetOverview(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return o.Providers, nil
+		}, []string{"file", "docker"}},
+		{"version", func() ([]string, error) {
+			v, err := f.GetVersion(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return []string{v.Version, v.Codename}, nil
+		}, []string{"3.4.1", "chaource"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := tt.get()
+			if err != nil {
+				t.Fatalf("error = %v", err)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("got %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestTraefikFetcherGettersReportAFailedRead checks every getter passes on the
+// error when Traefik cannot be read, rather than an empty answer.
+func TestTraefikFetcherGettersReportAFailedRead(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	t.Cleanup(server.Close)
+	f := NewTraefikFetcher(models.DataSourceConfig{Type: models.TraefikAPI, URL: server.URL})
+	ctx := context.Background()
+
+	tests := []struct {
+		name string
+		get  func() error
+	}{
+		{"http routers", func() error { _, err := f.GetTraefikRouters(ctx); return err }},
+		{"http services", func() error { _, err := f.GetTraefikServices(ctx); return err }},
+		{"http middlewares", func() error { _, err := f.GetTraefikMiddlewares(ctx); return err }},
+		{"tcp routers", func() error { _, err := f.GetTCPRouters(ctx); return err }},
+		{"tcp services", func() error { _, err := f.GetTCPServices(ctx); return err }},
+		{"tcp middlewares", func() error { _, err := f.GetTCPMiddlewares(ctx); return err }},
+		{"udp routers", func() error { _, err := f.GetUDPRouters(ctx); return err }},
+		{"udp services", func() error { _, err := f.GetUDPServices(ctx); return err }},
+		{"entrypoints", func() error { _, err := f.GetEntrypoints(ctx); return err }},
+		{"overview", func() error { _, err := f.GetOverview(ctx); return err }},
+		{"version", func() error { _, err := f.GetVersion(ctx); return err }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := tt.get(); err == nil {
+				t.Fatal("error = nil, want the failed read reported")
 			}
 		})
 	}
