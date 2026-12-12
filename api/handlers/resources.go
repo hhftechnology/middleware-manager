@@ -392,29 +392,25 @@ func (h *ResourceHandler) DeleteResource(c *gin.Context) {
 		return
 	}
 
-	// If something goes wrong, rollback
-	var txErr error
-	defer func() {
-		if txErr != nil {
-			tx.Rollback()
-			log.Printf("Transaction rolled back due to error: %v", txErr)
-		}
-	}()
+	// Every way out of the handler that does not commit rolls back, which is
+	// what releases the connection and the write lock the transaction holds.
+	// After a commit the rollback does nothing.
+	defer func() { _ = tx.Rollback() }()
 
 	// First delete any middleware relationships
 	log.Printf("Removing middleware relationships for resource %s", id)
-	_, txErr = tx.Exec("DELETE FROM resource_middlewares WHERE resource_id = ?", id)
-	if txErr != nil {
-		log.Printf("Error removing resource middlewares: %v", txErr)
+	_, err = tx.Exec("DELETE FROM resource_middlewares WHERE resource_id = ?", id)
+	if err != nil {
+		log.Printf("Error removing resource middlewares: %v", err)
 		ResponseWithError(c, http.StatusInternalServerError, "Failed to delete resource")
 		return
 	}
 
 	// Then delete the resource
 	log.Printf("Deleting resource %s", id)
-	result, txErr := tx.Exec("DELETE FROM resources WHERE id = ?", id)
-	if txErr != nil {
-		log.Printf("Error deleting resource: %v", txErr)
+	result, err := tx.Exec("DELETE FROM resources WHERE id = ?", id)
+	if err != nil {
+		log.Printf("Error deleting resource: %v", err)
 		ResponseWithError(c, http.StatusInternalServerError, "Failed to delete resource")
 		return
 	}
@@ -434,8 +430,8 @@ func (h *ResourceHandler) DeleteResource(c *gin.Context) {
 	log.Printf("Delete affected %d rows", rowsAffected)
 
 	// Commit the transaction
-	if txErr = tx.Commit(); txErr != nil {
-		log.Printf("Error committing transaction: %v", txErr)
+	if err = tx.Commit(); err != nil {
+		log.Printf("Error committing transaction: %v", err)
 		ResponseWithError(c, http.StatusInternalServerError, "Database error")
 		return
 	}
@@ -463,13 +459,10 @@ func (h *ResourceHandler) DeleteDisabledResources(c *gin.Context) {
 		return
 	}
 
-	var txErr error
-	defer func() {
-		if txErr != nil {
-			tx.Rollback()
-			log.Printf("Transaction rolled back due to error: %v", txErr)
-		}
-	}()
+	// Every way out of the handler that does not commit rolls back, which is
+	// what releases the connection and the write lock the transaction holds.
+	// After a commit the rollback does nothing.
+	defer func() { _ = tx.Rollback() }()
 
 	placeholders := strings.Repeat("?,", len(payload.IDs))
 	placeholders = strings.TrimSuffix(placeholders, ",")
@@ -483,7 +476,6 @@ func (h *ResourceHandler) DeleteDisabledResources(c *gin.Context) {
 
 	rows, err := tx.Query(query, args...)
 	if err != nil {
-		txErr = err
 		log.Printf("Error checking resource statuses: %v", err)
 		ResponseWithError(c, http.StatusInternalServerError, "Database error")
 		return
@@ -494,7 +486,6 @@ func (h *ResourceHandler) DeleteDisabledResources(c *gin.Context) {
 	for rows.Next() {
 		var rid, status string
 		if err := rows.Scan(&rid, &status); err != nil {
-			txErr = err
 			log.Printf("Error scanning resource row: %v", err)
 			ResponseWithError(c, http.StatusInternalServerError, "Database error")
 			return
@@ -506,7 +497,6 @@ func (h *ResourceHandler) DeleteDisabledResources(c *gin.Context) {
 	// This decides which resources are allowed to be deleted, so a truncated
 	// read must not be mistaken for "none of them qualify".
 	if err := rows.Err(); err != nil {
-		txErr = err
 		log.Printf("Error reading resource statuses: %v", err)
 		ResponseWithError(c, http.StatusInternalServerError, "Database error")
 		return
@@ -535,31 +525,30 @@ func (h *ResourceHandler) DeleteDisabledResources(c *gin.Context) {
 
 	// Delete resource_middlewares first
 	rmQuery := fmt.Sprintf("DELETE FROM resource_middlewares WHERE resource_id IN (%s)", dPlaceholders)
-	if _, txErr = tx.Exec(rmQuery, dArgs...); txErr != nil {
-		log.Printf("Error deleting resource_middlewares: %v", txErr)
+	if _, err = tx.Exec(rmQuery, dArgs...); err != nil {
+		log.Printf("Error deleting resource_middlewares: %v", err)
 		ResponseWithError(c, http.StatusInternalServerError, "Failed to delete resources")
 		return
 	}
 
 	// Delete resources
 	resQuery := fmt.Sprintf("DELETE FROM resources WHERE id IN (%s) AND status = 'disabled'", dPlaceholders)
-	result, txErr := tx.Exec(resQuery, dArgs...)
-	if txErr != nil {
-		log.Printf("Error deleting resources: %v", txErr)
+	result, err := tx.Exec(resQuery, dArgs...)
+	if err != nil {
+		log.Printf("Error deleting resources: %v", err)
 		ResponseWithError(c, http.StatusInternalServerError, "Failed to delete resources")
 		return
 	}
 
 	rowsAffected, err := result.RowsAffected()
 	if err != nil {
-		txErr = err
 		log.Printf("Error getting rows affected: %v", err)
 		ResponseWithError(c, http.StatusInternalServerError, "Database error")
 		return
 	}
 
-	if txErr = tx.Commit(); txErr != nil {
-		log.Printf("Error committing transaction: %v", txErr)
+	if err = tx.Commit(); err != nil {
+		log.Printf("Error committing transaction: %v", err)
 		ResponseWithError(c, http.StatusInternalServerError, "Database error")
 		return
 	}
@@ -630,24 +619,20 @@ func (h *ResourceHandler) AssignMiddleware(c *gin.Context) {
 		return
 	}
 
-	// If something goes wrong, rollback
-	var txErr error
-	defer func() {
-		if txErr != nil {
-			tx.Rollback()
-			log.Printf("Transaction rolled back due to error: %v", txErr)
-		}
-	}()
+	// Every way out of the handler that does not commit rolls back, which is
+	// what releases the connection and the write lock the transaction holds.
+	// After a commit the rollback does nothing.
+	defer func() { _ = tx.Rollback() }()
 
 	// First delete any existing relationship
 	log.Printf("Removing existing middleware relationship: resource=%s, middleware=%s",
 		resourceID, input.MiddlewareID)
-	_, txErr = tx.Exec(
+	_, err = tx.Exec(
 		"DELETE FROM resource_middlewares WHERE resource_id = ? AND middleware_id = ?",
 		resourceID, input.MiddlewareID,
 	)
-	if txErr != nil {
-		log.Printf("Error removing existing relationship: %v", txErr)
+	if err != nil {
+		log.Printf("Error removing existing relationship: %v", err)
 		ResponseWithError(c, http.StatusInternalServerError, "Database error")
 		return
 	}
@@ -655,12 +640,12 @@ func (h *ResourceHandler) AssignMiddleware(c *gin.Context) {
 	// Then insert the new relationship
 	log.Printf("Creating new middleware relationship: resource=%s, middleware=%s, priority=%d",
 		resourceID, input.MiddlewareID, input.Priority)
-	result, txErr := tx.Exec(
+	result, err := tx.Exec(
 		"INSERT INTO resource_middlewares (resource_id, middleware_id, priority) VALUES (?, ?, ?)",
 		resourceID, input.MiddlewareID, input.Priority,
 	)
-	if txErr != nil {
-		log.Printf("Error assigning middleware: %v", txErr)
+	if err != nil {
+		log.Printf("Error assigning middleware: %v", err)
 		ResponseWithError(c, http.StatusInternalServerError, "Failed to assign middleware")
 		return
 	}
@@ -671,8 +656,8 @@ func (h *ResourceHandler) AssignMiddleware(c *gin.Context) {
 	}
 
 	// Commit the transaction
-	if txErr = tx.Commit(); txErr != nil {
-		log.Printf("Error committing transaction: %v", txErr)
+	if err = tx.Commit(); err != nil {
+		log.Printf("Error committing transaction: %v", err)
 		ResponseWithError(c, http.StatusInternalServerError, "Database error")
 		return
 	}
@@ -732,14 +717,10 @@ func (h *ResourceHandler) AssignMultipleMiddlewares(c *gin.Context) {
 		return
 	}
 
-	// If something goes wrong, rollback
-	var txErr error
-	defer func() {
-		if txErr != nil {
-			tx.Rollback()
-			log.Printf("Transaction rolled back due to error: %v", txErr)
-		}
-	}()
+	// Every way out of the handler that does not commit rolls back, which is
+	// what releases the connection and the write lock the transaction holds.
+	// After a commit the rollback does nothing.
+	defer func() { _ = tx.Rollback() }()
 
 	// Process each middleware
 	successful := make([]map[string]interface{}, 0)
@@ -767,12 +748,12 @@ func (h *ResourceHandler) AssignMultipleMiddlewares(c *gin.Context) {
 		// First delete any existing relationship
 		log.Printf("Removing existing relationship: resource=%s, middleware=%s",
 			resourceID, mw.MiddlewareID)
-		_, txErr = tx.Exec(
+		_, err = tx.Exec(
 			"DELETE FROM resource_middlewares WHERE resource_id = ? AND middleware_id = ?",
 			resourceID, mw.MiddlewareID,
 		)
-		if txErr != nil {
-			log.Printf("Error removing existing relationship: %v", txErr)
+		if err != nil {
+			log.Printf("Error removing existing relationship: %v", err)
 			ResponseWithError(c, http.StatusInternalServerError, "Database error")
 			return
 		}
@@ -780,12 +761,12 @@ func (h *ResourceHandler) AssignMultipleMiddlewares(c *gin.Context) {
 		// Then insert the new relationship
 		log.Printf("Creating new relationship: resource=%s, middleware=%s, priority=%d",
 			resourceID, mw.MiddlewareID, mw.Priority)
-		result, txErr := tx.Exec(
+		result, err := tx.Exec(
 			"INSERT INTO resource_middlewares (resource_id, middleware_id, priority) VALUES (?, ?, ?)",
 			resourceID, mw.MiddlewareID, mw.Priority,
 		)
-		if txErr != nil {
-			log.Printf("Error assigning middleware: %v", txErr)
+		if err != nil {
+			log.Printf("Error assigning middleware: %v", err)
 			ResponseWithError(c, http.StatusInternalServerError, "Failed to assign middleware")
 			return
 		}
@@ -804,8 +785,8 @@ func (h *ResourceHandler) AssignMultipleMiddlewares(c *gin.Context) {
 	}
 
 	// Commit the transaction
-	if txErr = tx.Commit(); txErr != nil {
-		log.Printf("Error committing transaction: %v", txErr)
+	if err = tx.Commit(); err != nil {
+		log.Printf("Error committing transaction: %v", err)
 		ResponseWithError(c, http.StatusInternalServerError, "Database error")
 		return
 	}
@@ -838,22 +819,18 @@ func (h *ResourceHandler) RemoveMiddleware(c *gin.Context) {
 		return
 	}
 
-	// If something goes wrong, rollback
-	var txErr error
-	defer func() {
-		if txErr != nil {
-			tx.Rollback()
-			log.Printf("Transaction rolled back due to error: %v", txErr)
-		}
-	}()
+	// Every way out of the handler that does not commit rolls back, which is
+	// what releases the connection and the write lock the transaction holds.
+	// After a commit the rollback does nothing.
+	defer func() { _ = tx.Rollback() }()
 
-	result, txErr := tx.Exec(
+	result, err := tx.Exec(
 		"DELETE FROM resource_middlewares WHERE resource_id = ? AND middleware_id = ?",
 		resourceID, middlewareID,
 	)
 
-	if txErr != nil {
-		log.Printf("Error removing middleware: %v", txErr)
+	if err != nil {
+		log.Printf("Error removing middleware: %v", err)
 		ResponseWithError(c, http.StatusInternalServerError, "Failed to remove middleware")
 		return
 	}
@@ -874,8 +851,8 @@ func (h *ResourceHandler) RemoveMiddleware(c *gin.Context) {
 	log.Printf("Delete affected %d rows", rowsAffected)
 
 	// Commit the transaction
-	if txErr = tx.Commit(); txErr != nil {
-		log.Printf("Error committing transaction: %v", txErr)
+	if err = tx.Commit(); err != nil {
+		log.Printf("Error committing transaction: %v", err)
 		ResponseWithError(c, http.StatusInternalServerError, "Database error")
 		return
 	}
@@ -940,38 +917,35 @@ func (h *ResourceHandler) AssignExternalMiddleware(c *gin.Context) {
 		return
 	}
 
-	var txErr error
-	defer func() {
-		if txErr != nil {
-			tx.Rollback()
-			log.Printf("Transaction rolled back due to error: %v", txErr)
-		}
-	}()
+	// Every way out of the handler that does not commit rolls back, which is
+	// what releases the connection and the write lock the transaction holds.
+	// After a commit the rollback does nothing.
+	defer func() { _ = tx.Rollback() }()
 
 	// Delete any existing relationship first
-	_, txErr = tx.Exec(
+	_, err = tx.Exec(
 		"DELETE FROM resource_external_middlewares WHERE resource_id = ? AND middleware_name = ?",
 		resourceID, input.MiddlewareName,
 	)
-	if txErr != nil {
-		log.Printf("Error removing existing external middleware: %v", txErr)
+	if err != nil {
+		log.Printf("Error removing existing external middleware: %v", err)
 		ResponseWithError(c, http.StatusInternalServerError, "Database error")
 		return
 	}
 
 	// Insert new relationship
-	_, txErr = tx.Exec(
+	_, err = tx.Exec(
 		"INSERT INTO resource_external_middlewares (resource_id, middleware_name, priority, provider) VALUES (?, ?, ?, ?)",
 		resourceID, input.MiddlewareName, input.Priority, input.Provider,
 	)
-	if txErr != nil {
-		log.Printf("Error assigning external middleware: %v", txErr)
+	if err != nil {
+		log.Printf("Error assigning external middleware: %v", err)
 		ResponseWithError(c, http.StatusInternalServerError, "Failed to assign external middleware")
 		return
 	}
 
-	if txErr = tx.Commit(); txErr != nil {
-		log.Printf("Error committing transaction: %v", txErr)
+	if err = tx.Commit(); err != nil {
+		log.Printf("Error committing transaction: %v", err)
 		ResponseWithError(c, http.StatusInternalServerError, "Database error")
 		return
 	}
@@ -1006,20 +980,17 @@ func (h *ResourceHandler) RemoveExternalMiddleware(c *gin.Context) {
 		return
 	}
 
-	var txErr error
-	defer func() {
-		if txErr != nil {
-			tx.Rollback()
-			log.Printf("Transaction rolled back due to error: %v", txErr)
-		}
-	}()
+	// Every way out of the handler that does not commit rolls back, which is
+	// what releases the connection and the write lock the transaction holds.
+	// After a commit the rollback does nothing.
+	defer func() { _ = tx.Rollback() }()
 
-	result, txErr := tx.Exec(
+	result, err := tx.Exec(
 		"DELETE FROM resource_external_middlewares WHERE resource_id = ? AND middleware_name = ?",
 		resourceID, middlewareName,
 	)
-	if txErr != nil {
-		log.Printf("Error removing external middleware: %v", txErr)
+	if err != nil {
+		log.Printf("Error removing external middleware: %v", err)
 		ResponseWithError(c, http.StatusInternalServerError, "Failed to remove external middleware")
 		return
 	}
@@ -1036,8 +1007,8 @@ func (h *ResourceHandler) RemoveExternalMiddleware(c *gin.Context) {
 		return
 	}
 
-	if txErr = tx.Commit(); txErr != nil {
-		log.Printf("Error committing transaction: %v", txErr)
+	if err = tx.Commit(); err != nil {
+		log.Printf("Error committing transaction: %v", err)
 		ResponseWithError(c, http.StatusInternalServerError, "Database error")
 		return
 	}

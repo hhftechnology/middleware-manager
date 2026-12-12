@@ -137,25 +137,21 @@ func (h *MiddlewareHandler) CreateMiddleware(c *gin.Context) {
 		return
 	}
 
-	// If something goes wrong, rollback
-	var txErr error
-	defer func() {
-		if txErr != nil {
-			tx.Rollback()
-			log.Printf("Transaction rolled back due to error: %v", txErr)
-		}
-	}()
+	// Every way out of the handler that does not commit rolls back, which is
+	// what releases the connection and the write lock the transaction holds.
+	// After a commit the rollback does nothing.
+	defer func() { _ = tx.Rollback() }()
 
 	log.Printf("Attempting to insert middleware with ID=%s, name=%s, type=%s",
 		id, middleware.Name, middleware.Type)
 
-	result, txErr := tx.Exec(
+	result, err := tx.Exec(
 		"INSERT INTO middlewares (id, name, type, config) VALUES (?, ?, ?, ?)",
 		id, middleware.Name, middleware.Type, string(configJSON),
 	)
 
-	if txErr != nil {
-		log.Printf("Error inserting middleware: %v", txErr)
+	if err != nil {
+		log.Printf("Error inserting middleware: %v", err)
 		ResponseWithError(c, http.StatusInternalServerError, "Failed to save middleware")
 		return
 	}
@@ -169,8 +165,8 @@ func (h *MiddlewareHandler) CreateMiddleware(c *gin.Context) {
 	_, _ = tx.Exec("DELETE FROM deleted_templates WHERE id = ? AND type = 'middleware'", id)
 
 	// Commit the transaction
-	if txErr = tx.Commit(); txErr != nil {
-		log.Printf("Error committing transaction: %v", txErr)
+	if err = tx.Commit(); err != nil {
+		log.Printf("Error committing transaction: %v", err)
 		ResponseWithError(c, http.StatusInternalServerError, "Database error")
 		return
 	}
@@ -268,25 +264,21 @@ func (h *MiddlewareHandler) UpdateMiddleware(c *gin.Context) {
 		return
 	}
 
-	// If something goes wrong, rollback
-	var txErr error
-	defer func() {
-		if txErr != nil {
-			tx.Rollback()
-			log.Printf("Transaction rolled back due to error: %v", txErr)
-		}
-	}()
+	// Every way out of the handler that does not commit rolls back, which is
+	// what releases the connection and the write lock the transaction holds.
+	// After a commit the rollback does nothing.
+	defer func() { _ = tx.Rollback() }()
 
 	log.Printf("Attempting to update middleware %s with name=%s, type=%s",
 		id, middleware.Name, middleware.Type)
 
-	result, txErr := tx.Exec(
+	result, err := tx.Exec(
 		"UPDATE middlewares SET name = ?, type = ?, config = ?, updated_at = ? WHERE id = ?",
 		middleware.Name, middleware.Type, string(configJSON), time.Now(), id,
 	)
 
-	if txErr != nil {
-		log.Printf("Error updating middleware: %v", txErr)
+	if err != nil {
+		log.Printf("Error updating middleware: %v", err)
 		ResponseWithError(c, http.StatusInternalServerError, "Failed to update middleware")
 		return
 	}
@@ -300,8 +292,8 @@ func (h *MiddlewareHandler) UpdateMiddleware(c *gin.Context) {
 	}
 
 	// Commit the transaction
-	if txErr = tx.Commit(); txErr != nil {
-		log.Printf("Error committing transaction: %v", txErr)
+	if err = tx.Commit(); err != nil {
+		log.Printf("Error committing transaction: %v", err)
 		ResponseWithError(c, http.StatusInternalServerError, "Database error")
 		return
 	}
@@ -355,20 +347,16 @@ func (h *MiddlewareHandler) DeleteMiddleware(c *gin.Context) {
 		return
 	}
 
-	// If something goes wrong, rollback
-	var txErr error
-	defer func() {
-		if txErr != nil {
-			tx.Rollback()
-			log.Printf("Transaction rolled back due to error: %v", txErr)
-		}
-	}()
+	// Every way out of the handler that does not commit rolls back, which is
+	// what releases the connection and the write lock the transaction holds.
+	// After a commit the rollback does nothing.
+	defer func() { _ = tx.Rollback() }()
 
 	log.Printf("Attempting to delete middleware %s", id)
 
-	result, txErr := tx.Exec("DELETE FROM middlewares WHERE id = ?", id)
-	if txErr != nil {
-		log.Printf("Error deleting middleware: %v", txErr)
+	result, err := tx.Exec("DELETE FROM middlewares WHERE id = ?", id)
+	if err != nil {
+		log.Printf("Error deleting middleware: %v", err)
 		ResponseWithError(c, http.StatusInternalServerError, "Failed to delete middleware")
 		return
 	}
@@ -386,17 +374,17 @@ func (h *MiddlewareHandler) DeleteMiddleware(c *gin.Context) {
 	}
 
 	// Track deletion to prevent template from being re-created on restart
-	_, txErr = tx.Exec("INSERT OR REPLACE INTO deleted_templates (id, type) VALUES (?, 'middleware')", id)
-	if txErr != nil {
-		log.Printf("Warning: Failed to track deleted template: %v", txErr)
+	_, err = tx.Exec("INSERT OR REPLACE INTO deleted_templates (id, type) VALUES (?, 'middleware')", id)
+	if err != nil {
+		log.Printf("Warning: Failed to track deleted template: %v", err)
 		// Continue anyway - this is not critical
 	}
 
 	log.Printf("Delete affected %d rows", rowsAffected)
 
 	// Commit the transaction
-	if txErr = tx.Commit(); txErr != nil {
-		log.Printf("Error committing transaction: %v", txErr)
+	if err = tx.Commit(); err != nil {
+		log.Printf("Error committing transaction: %v", err)
 		ResponseWithError(c, http.StatusInternalServerError, "Database error")
 		return
 	}

@@ -160,25 +160,21 @@ func (h *ServiceHandler) CreateService(c *gin.Context) {
 		return
 	}
 
-	// If something goes wrong, rollback
-	var txErr error
-	defer func() {
-		if txErr != nil {
-			tx.Rollback()
-			log.Printf("Transaction rolled back due to error: %v", txErr)
-		}
-	}()
+	// Every way out of the handler that does not commit rolls back, which is
+	// what releases the connection and the write lock the transaction holds.
+	// After a commit the rollback does nothing.
+	defer func() { _ = tx.Rollback() }()
 
 	log.Printf("Attempting to insert service with ID=%s, name=%s, type=%s",
 		id, service.Name, service.Type)
 
-	result, txErr := tx.Exec(
+	result, err := tx.Exec(
 		"INSERT INTO services (id, name, type, config, status, source_type) VALUES (?, ?, ?, ?, 'active', 'manual')",
 		id, service.Name, service.Type, string(configJSON),
 	)
 
-	if txErr != nil {
-		log.Printf("Error inserting service: %v", txErr)
+	if err != nil {
+		log.Printf("Error inserting service: %v", err)
 		ResponseWithError(c, http.StatusInternalServerError, "Failed to save service")
 		return
 	}
@@ -192,8 +188,8 @@ func (h *ServiceHandler) CreateService(c *gin.Context) {
 	_, _ = tx.Exec("DELETE FROM deleted_templates WHERE id = ? AND type = 'service'", id)
 
 	// Commit the transaction
-	if txErr = tx.Commit(); txErr != nil {
-		log.Printf("Error committing transaction: %v", txErr)
+	if err = tx.Commit(); err != nil {
+		log.Printf("Error committing transaction: %v", err)
 		ResponseWithError(c, http.StatusInternalServerError, "Database error")
 		return
 	}
@@ -293,25 +289,21 @@ func (h *ServiceHandler) UpdateService(c *gin.Context) {
 		return
 	}
 
-	// If something goes wrong, rollback
-	var txErr error
-	defer func() {
-		if txErr != nil {
-			tx.Rollback()
-			log.Printf("Transaction rolled back due to error: %v", txErr)
-		}
-	}()
+	// Every way out of the handler that does not commit rolls back, which is
+	// what releases the connection and the write lock the transaction holds.
+	// After a commit the rollback does nothing.
+	defer func() { _ = tx.Rollback() }()
 
 	log.Printf("Attempting to update service %s with name=%s, type=%s",
 		id, service.Name, service.Type)
 
-	result, txErr := tx.Exec(
+	result, err := tx.Exec(
 		"UPDATE services SET name = ?, type = ?, config = ?, updated_at = ? WHERE id = ?",
 		service.Name, service.Type, string(configJSON), time.Now(), rec.ID,
 	)
 
-	if txErr != nil {
-		log.Printf("Error updating service: %v", txErr)
+	if err != nil {
+		log.Printf("Error updating service: %v", err)
 		ResponseWithError(c, http.StatusInternalServerError, "Failed to update service")
 		return
 	}
@@ -325,8 +317,8 @@ func (h *ServiceHandler) UpdateService(c *gin.Context) {
 	}
 
 	// Commit the transaction
-	if txErr = tx.Commit(); txErr != nil {
-		log.Printf("Error committing transaction: %v", txErr)
+	if err = tx.Commit(); err != nil {
+		log.Printf("Error committing transaction: %v", err)
 		ResponseWithError(c, http.StatusInternalServerError, "Database error")
 		return
 	}
@@ -390,20 +382,16 @@ func (h *ServiceHandler) DeleteService(c *gin.Context) {
 		return
 	}
 
-	// If something goes wrong, rollback
-	var txErr error
-	defer func() {
-		if txErr != nil {
-			tx.Rollback()
-			log.Printf("Transaction rolled back due to error: %v", txErr)
-		}
-	}()
+	// Every way out of the handler that does not commit rolls back, which is
+	// what releases the connection and the write lock the transaction holds.
+	// After a commit the rollback does nothing.
+	defer func() { _ = tx.Rollback() }()
 
 	log.Printf("Attempting to delete service %s", rec.ID)
 
-	result, txErr := tx.Exec("DELETE FROM services WHERE id = ?", rec.ID)
-	if txErr != nil {
-		log.Printf("Error deleting service: %v", txErr)
+	result, err := tx.Exec("DELETE FROM services WHERE id = ?", rec.ID)
+	if err != nil {
+		log.Printf("Error deleting service: %v", err)
 		ResponseWithError(c, http.StatusInternalServerError, "Failed to delete service")
 		return
 	}
@@ -421,17 +409,17 @@ func (h *ServiceHandler) DeleteService(c *gin.Context) {
 	}
 
 	// Track deletion to prevent template from being re-created on restart
-	_, txErr = tx.Exec("INSERT OR REPLACE INTO deleted_templates (id, type) VALUES (?, 'service')", rec.ID)
-	if txErr != nil {
-		log.Printf("Warning: Failed to track deleted template: %v", txErr)
+	_, err = tx.Exec("INSERT OR REPLACE INTO deleted_templates (id, type) VALUES (?, 'service')", rec.ID)
+	if err != nil {
+		log.Printf("Warning: Failed to track deleted template: %v", err)
 		// Continue anyway - this is not critical
 	}
 
 	log.Printf("Delete affected %d rows", rowsAffected)
 
 	// Commit the transaction
-	if txErr = tx.Commit(); txErr != nil {
-		log.Printf("Error committing transaction: %v", txErr)
+	if err = tx.Commit(); err != nil {
+		log.Printf("Error committing transaction: %v", err)
 		ResponseWithError(c, http.StatusInternalServerError, "Database error")
 		return
 	}
@@ -494,23 +482,19 @@ func (h *ServiceHandler) AssignServiceToResource(c *gin.Context) {
 		return
 	}
 
-	// If something goes wrong, rollback
-	var txErr error
-	defer func() {
-		if txErr != nil {
-			tx.Rollback()
-			log.Printf("Transaction rolled back due to error: %v", txErr)
-		}
-	}()
+	// Every way out of the handler that does not commit rolls back, which is
+	// what releases the connection and the write lock the transaction holds.
+	// After a commit the rollback does nothing.
+	defer func() { _ = tx.Rollback() }()
 
 	// First delete any existing relationship
 	log.Printf("Removing existing service relationship: resource=%s", resourceID)
-	_, txErr = tx.Exec(
+	_, err = tx.Exec(
 		"DELETE FROM resource_services WHERE resource_id = ?",
 		resourceID,
 	)
-	if txErr != nil {
-		log.Printf("Error removing existing relationship: %v", txErr)
+	if err != nil {
+		log.Printf("Error removing existing relationship: %v", err)
 		ResponseWithError(c, http.StatusInternalServerError, "Database error")
 		return
 	}
@@ -518,13 +502,13 @@ func (h *ServiceHandler) AssignServiceToResource(c *gin.Context) {
 	// Then insert the new relationship
 	log.Printf("Creating new service relationship: resource=%s, service=%s",
 		resourceID, serviceRec.ID)
-	result, txErr := tx.Exec(
+	result, err := tx.Exec(
 		"INSERT INTO resource_services (resource_id, service_id) VALUES (?, ?)",
 		resourceID, serviceRec.ID,
 	)
 
-	if txErr != nil {
-		log.Printf("Error assigning service: %v", txErr)
+	if err != nil {
+		log.Printf("Error assigning service: %v", err)
 		ResponseWithError(c, http.StatusInternalServerError, "Failed to assign service")
 		return
 	}
@@ -535,8 +519,8 @@ func (h *ServiceHandler) AssignServiceToResource(c *gin.Context) {
 	}
 
 	// Commit the transaction
-	if txErr = tx.Commit(); txErr != nil {
-		log.Printf("Error committing transaction: %v", txErr)
+	if err = tx.Commit(); err != nil {
+		log.Printf("Error committing transaction: %v", err)
 		ResponseWithError(c, http.StatusInternalServerError, "Database error")
 		return
 	}
@@ -566,22 +550,18 @@ func (h *ServiceHandler) RemoveServiceFromResource(c *gin.Context) {
 		return
 	}
 
-	// If something goes wrong, rollback
-	var txErr error
-	defer func() {
-		if txErr != nil {
-			tx.Rollback()
-			log.Printf("Transaction rolled back due to error: %v", txErr)
-		}
-	}()
+	// Every way out of the handler that does not commit rolls back, which is
+	// what releases the connection and the write lock the transaction holds.
+	// After a commit the rollback does nothing.
+	defer func() { _ = tx.Rollback() }()
 
-	result, txErr := tx.Exec(
+	result, err := tx.Exec(
 		"DELETE FROM resource_services WHERE resource_id = ?",
 		resourceID,
 	)
 
-	if txErr != nil {
-		log.Printf("Error removing service: %v", txErr)
+	if err != nil {
+		log.Printf("Error removing service: %v", err)
 		ResponseWithError(c, http.StatusInternalServerError, "Failed to remove service")
 		return
 	}
@@ -602,8 +582,8 @@ func (h *ServiceHandler) RemoveServiceFromResource(c *gin.Context) {
 	log.Printf("Delete affected %d rows", rowsAffected)
 
 	// Commit the transaction
-	if txErr = tx.Commit(); txErr != nil {
-		log.Printf("Error committing transaction: %v", txErr)
+	if err = tx.Commit(); err != nil {
+		log.Printf("Error committing transaction: %v", err)
 		ResponseWithError(c, http.StatusInternalServerError, "Database error")
 		return
 	}

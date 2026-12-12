@@ -82,6 +82,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The service watcher disables the services Pangolin no longer has when Pangolin answers with none. It stopped at an empty list and left every one of them active, where the resource watcher disables its resources.
 - A Traefik response that keys its entries by name is read in name order, so the lists built from it are the same on every read.
 - When both critical Traefik endpoints fail, the error names them in the same order every time.
+- A delete or unassign that finds nothing to remove no longer locks the database. The handler answered 404 with its transaction still open, which held the write lock until the process stopped, so every later write waited five seconds and failed. Deleting a middleware or resource that does not exist, removing a middleware, external middleware or service a resource does not have, and a bulk delete with nothing disabled each did this; every transaction in the API is now rolled back on any way out that does not commit.
 - The twelve service tests that were skipped run again, and the service tests that waited on a fixed delay now wait on the event itself.
 
 ### Security
