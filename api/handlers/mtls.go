@@ -180,9 +180,8 @@ func (h *MTLSHandler) CreateClient(c *gin.Context) {
 
 // GetClient returns a specific client certificate
 func (h *MTLSHandler) GetClient(c *gin.Context) {
-	id := c.Param("id")
-	if id == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Client ID is required")
+	id, ok := validParam(c, "id", "The client id")
+	if !ok {
 		return
 	}
 
@@ -198,9 +197,8 @@ func (h *MTLSHandler) GetClient(c *gin.Context) {
 
 // DownloadClientP12 downloads the PKCS#12 file for a client
 func (h *MTLSHandler) DownloadClientP12(c *gin.Context) {
-	id := c.Param("id")
-	if id == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Client ID is required")
+	id, ok := validParam(c, "id", "The client id")
+	if !ok {
 		return
 	}
 
@@ -219,9 +217,8 @@ func (h *MTLSHandler) DownloadClientP12(c *gin.Context) {
 
 // RevokeClient revokes a client certificate
 func (h *MTLSHandler) RevokeClient(c *gin.Context) {
-	id := c.Param("id")
-	if id == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Client ID is required")
+	id, ok := validParam(c, "id", "The client id")
+	if !ok {
 		return
 	}
 
@@ -239,9 +236,8 @@ func (h *MTLSHandler) RevokeClient(c *gin.Context) {
 
 // DeleteClient deletes a client certificate
 func (h *MTLSHandler) DeleteClient(c *gin.Context) {
-	id := c.Param("id")
-	if id == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Client ID is required")
+	id, ok := validParam(c, "id", "The client id")
+	if !ok {
 		return
 	}
 

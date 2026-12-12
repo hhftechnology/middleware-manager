@@ -183,9 +183,8 @@ func (h *SecurityHandler) CheckMiddlewareDuplicates(c *gin.Context) {
 
 // UpdateResourceTLSHardening updates TLS hardening for a specific resource
 func (h *SecurityHandler) UpdateResourceTLSHardening(c *gin.Context) {
-	resourceID := c.Param("id")
-	if resourceID == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Resource ID is required")
+	resourceID, ok := validParam(c, "id", "The resource id")
+	if !ok {
 		return
 	}
 
@@ -237,9 +236,8 @@ func (h *SecurityHandler) UpdateResourceTLSHardening(c *gin.Context) {
 
 // UpdateResourceSecureHeaders updates secure headers for a specific resource
 func (h *SecurityHandler) UpdateResourceSecureHeaders(c *gin.Context) {
-	resourceID := c.Param("id")
-	if resourceID == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Resource ID is required")
+	resourceID, ok := validParam(c, "id", "The resource id")
+	if !ok {
 		return
 	}
 

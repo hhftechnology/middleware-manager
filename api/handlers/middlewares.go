@@ -26,7 +26,10 @@ func NewMiddlewareHandler(db *sql.DB) *MiddlewareHandler {
 // Supports pagination via ?page=N&page_size=M query parameters
 func (h *MiddlewareHandler) GetMiddlewares(c *gin.Context) {
 	usePagination := IsPaginationRequested(c)
-	params := GetPaginationParams(c)
+	params, ok := GetPaginationParams(c)
+	if !ok {
+		return
+	}
 
 	var total int
 	if usePagination {
@@ -183,9 +186,8 @@ func (h *MiddlewareHandler) CreateMiddleware(c *gin.Context) {
 
 // GetMiddleware returns a specific middleware configuration
 func (h *MiddlewareHandler) GetMiddleware(c *gin.Context) {
-	id := c.Param("id")
-	if id == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Middleware ID is required")
+	id, ok := validParam(c, "id", "The middleware id")
+	if !ok {
 		return
 	}
 
@@ -216,9 +218,8 @@ func (h *MiddlewareHandler) GetMiddleware(c *gin.Context) {
 
 // UpdateMiddleware updates a middleware configuration
 func (h *MiddlewareHandler) UpdateMiddleware(c *gin.Context) {
-	id := c.Param("id")
-	if id == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Middleware ID is required")
+	id, ok := validParam(c, "id", "The middleware id")
+	if !ok {
 		return
 	}
 
@@ -327,9 +328,8 @@ func (h *MiddlewareHandler) UpdateMiddleware(c *gin.Context) {
 
 // DeleteMiddleware deletes a middleware configuration
 func (h *MiddlewareHandler) DeleteMiddleware(c *gin.Context) {
-	id := c.Param("id")
-	if id == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Middleware ID is required")
+	id, ok := validParam(c, "id", "The middleware id")
+	if !ok {
 		return
 	}
 

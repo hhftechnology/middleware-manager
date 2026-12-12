@@ -28,11 +28,21 @@ func NewResourceHandler(db *sql.DB) *ResourceHandler {
 func (h *ResourceHandler) GetResources(c *gin.Context) {
 	// Check if pagination is requested
 	usePagination := IsPaginationRequested(c)
-	params := GetPaginationParams(c)
+	params, ok := GetPaginationParams(c)
+	if !ok {
+		return
+	}
 
-	// Get optional filters
-	sourceType := c.Query("source_type")
-	statusFilter := c.DefaultQuery("status", "active") // Default to active resources only
+	// Get optional filters. An unknown value is refused rather than filtering
+	// everything out: the two sets are closed, and a typo should say so.
+	sourceType, ok := validEnumQuery(c, "source_type", "", "pangolin", "traefik")
+	if !ok {
+		return
+	}
+	statusFilter, ok := validEnumQuery(c, "status", "active", "active", "disabled", "all")
+	if !ok {
+		return
+	}
 
 	// Build WHERE clause for filters
 	whereClause := ""
@@ -224,9 +234,8 @@ func (h *ResourceHandler) GetResources(c *gin.Context) {
 
 // GetResource returns a specific resource
 func (h *ResourceHandler) GetResource(c *gin.Context) {
-	id := c.Param("id")
-	if id == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Resource ID is required")
+	id, ok := validParam(c, "id", "The resource id")
+	if !ok {
 		return
 	}
 
@@ -352,9 +361,8 @@ func (h *ResourceHandler) GetResource(c *gin.Context) {
 
 // DeleteResource deletes a resource from the database
 func (h *ResourceHandler) DeleteResource(c *gin.Context) {
-	id := c.Param("id")
-	if id == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Resource ID is required")
+	id, ok := validParam(c, "id", "The resource id")
+	if !ok {
 		return
 	}
 
@@ -564,9 +572,8 @@ func (h *ResourceHandler) DeleteDisabledResources(c *gin.Context) {
 
 // AssignMiddleware assigns a middleware to a resource
 func (h *ResourceHandler) AssignMiddleware(c *gin.Context) {
-	resourceID := c.Param("id")
-	if resourceID == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Resource ID is required")
+	resourceID, ok := validParam(c, "id", "The resource id")
+	if !ok {
 		return
 	}
 
@@ -681,9 +688,8 @@ func (h *ResourceHandler) AssignMiddleware(c *gin.Context) {
 
 // AssignMultipleMiddlewares assigns multiple middlewares to a resource in one operation
 func (h *ResourceHandler) AssignMultipleMiddlewares(c *gin.Context) {
-	resourceID := c.Param("id")
-	if resourceID == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Resource ID is required")
+	resourceID, ok := validParam(c, "id", "The resource id")
+	if !ok {
 		return
 	}
 
@@ -813,11 +819,12 @@ func (h *ResourceHandler) AssignMultipleMiddlewares(c *gin.Context) {
 
 // RemoveMiddleware removes a middleware from a resource
 func (h *ResourceHandler) RemoveMiddleware(c *gin.Context) {
-	resourceID := c.Param("id")
-	middlewareID := c.Param("middlewareId")
-
-	if resourceID == "" || middlewareID == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Resource ID and Middleware ID are required")
+	resourceID, ok := validParam(c, "id", "The resource id")
+	if !ok {
+		return
+	}
+	middlewareID, ok := validParam(c, "middlewareId", "The middleware id")
+	if !ok {
 		return
 	}
 
@@ -879,9 +886,8 @@ func (h *ResourceHandler) RemoveMiddleware(c *gin.Context) {
 
 // AssignExternalMiddleware assigns a Traefik-native middleware to a resource by name
 func (h *ResourceHandler) AssignExternalMiddleware(c *gin.Context) {
-	resourceID := c.Param("id")
-	if resourceID == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Resource ID is required")
+	resourceID, ok := validParam(c, "id", "The resource id")
+	if !ok {
 		return
 	}
 
@@ -982,11 +988,12 @@ func (h *ResourceHandler) AssignExternalMiddleware(c *gin.Context) {
 
 // RemoveExternalMiddleware removes a Traefik-native middleware from a resource
 func (h *ResourceHandler) RemoveExternalMiddleware(c *gin.Context) {
-	resourceID := c.Param("id")
-	middlewareName := c.Param("name")
-
-	if resourceID == "" || middlewareName == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Resource ID and Middleware name are required")
+	resourceID, ok := validParam(c, "id", "The resource id")
+	if !ok {
+		return
+	}
+	middlewareName, ok := validParam(c, "name", "The middleware name")
+	if !ok {
 		return
 	}
 
@@ -1041,9 +1048,8 @@ func (h *ResourceHandler) RemoveExternalMiddleware(c *gin.Context) {
 
 // GetExternalMiddlewares returns all external middlewares assigned to a resource
 func (h *ResourceHandler) GetExternalMiddlewares(c *gin.Context) {
-	resourceID := c.Param("id")
-	if resourceID == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Resource ID is required")
+	resourceID, ok := validParam(c, "id", "The resource id")
+	if !ok {
 		return
 	}
 

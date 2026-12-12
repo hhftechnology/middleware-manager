@@ -31,6 +31,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `ENABLE_FILE_CONFIG` is read once at startup and passed to the file generator, so one place decides whether `resource-overrides.yml` has a live writer.
 - Every error response has one shape: a stable string `code` such as `not_found` or `upstream_unavailable`, the HTTP `status`, a message written for a person, and the `request_id` of the request that failed. The `details` field is gone and `code` is no longer a repeat of the status number.
 - A request body that exceeds the server's cap is answered 413 with `payload_too_large`, whichever endpoint it was sent to, rather than 400 with a decoding error.
+- Every path parameter is checked before it reaches a query, the filesystem or an upstream request: an identifier may hold letters, digits, `.`, `_`, `-` and the `@` of a provider suffix, and nothing else, up to 128 characters. A value outside that is refused with a message naming the parameter and never quoting the value.
+- `page` and `page_size` are refused when they cannot be read instead of being ignored, so `?page=abc` no longer answers as `?page=1` and `?page_size=5000` no longer answers quietly with 100 rows. The maximum page size is still 100.
+- The `status` and `source_type` filters on the resource and service lists accept only their own values, so a typo says so rather than filtering every row out and answering with an empty list.
+- A data source other than `pangolin` or `traefik` is refused before it is looked up. The set is closed, so an empty or unknown name now answers 404 on both the update and the connection-test endpoints.
 
 ### Removed
 

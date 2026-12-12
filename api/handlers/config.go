@@ -23,9 +23,8 @@ func NewConfigHandler(db *sql.DB) *ConfigHandler {
 
 // UpdateRouterPriority updates the router priority for a resource
 func (h *ConfigHandler) UpdateRouterPriority(c *gin.Context) {
-	id := c.Param("id")
-	if id == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Resource ID is required")
+	id, ok := validParam(c, "id", "The resource id")
+	if !ok {
 		return
 	}
 
@@ -109,9 +108,8 @@ func (h *ConfigHandler) UpdateRouterPriority(c *gin.Context) {
 
 // UpdateHTTPConfig updates the HTTP router entrypoints configuration
 func (h *ConfigHandler) UpdateHTTPConfig(c *gin.Context) {
-	id := c.Param("id")
-	if id == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Resource ID is required")
+	id, ok := validParam(c, "id", "The resource id")
+	if !ok {
 		return
 	}
 
@@ -201,9 +199,8 @@ func (h *ConfigHandler) UpdateHTTPConfig(c *gin.Context) {
 
 // UpdateTLSConfig updates the TLS certificate domains configuration
 func (h *ConfigHandler) UpdateTLSConfig(c *gin.Context) {
-	id := c.Param("id")
-	if id == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Resource ID is required")
+	id, ok := validParam(c, "id", "The resource id")
+	if !ok {
 		return
 	}
 
@@ -288,9 +285,8 @@ func (h *ConfigHandler) UpdateTLSConfig(c *gin.Context) {
 
 // UpdateTCPConfig updates the TCP SNI router configuration
 func (h *ConfigHandler) UpdateTCPConfig(c *gin.Context) {
-	id := c.Param("id")
-	if id == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Resource ID is required")
+	id, ok := validParam(c, "id", "The resource id")
+	if !ok {
 		return
 	}
 
@@ -391,9 +387,8 @@ func (h *ConfigHandler) UpdateTCPConfig(c *gin.Context) {
 
 // UpdateMTLSConfig updates the mTLS configuration for a resource
 func (h *ConfigHandler) UpdateMTLSConfig(c *gin.Context) {
-	id := c.Param("id")
-	if id == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Resource ID is required")
+	id, ok := validParam(c, "id", "The resource id")
+	if !ok {
 		return
 	}
 
@@ -514,9 +509,8 @@ func (h *ConfigHandler) UpdateMTLSConfig(c *gin.Context) {
 
 // UpdateMTLSWhitelistConfig updates per-resource mtlswhitelist plugin configuration
 func (h *ConfigHandler) UpdateMTLSWhitelistConfig(c *gin.Context) {
-	id := c.Param("id")
-	if id == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Resource ID is required")
+	id, ok := validParam(c, "id", "The resource id")
+	if !ok {
 		return
 	}
 
@@ -648,9 +642,8 @@ func (h *ConfigHandler) UpdateMTLSWhitelistConfig(c *gin.Context) {
 
 // UpdateHeadersConfig updates the custom headers configuration
 func (h *ConfigHandler) UpdateHeadersConfig(c *gin.Context) {
-	id := c.Param("id")
-	if id == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Resource ID is required")
+	id, ok := validParam(c, "id", "The resource id")
+	if !ok {
 		return
 	}
 

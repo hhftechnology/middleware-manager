@@ -4,6 +4,7 @@ import (
 	"strconv"
 
 	"github.com/gin-gonic/gin"
+	apierrors "github.com/hhftechnology/middleware-manager/api/errors"
 )
 
 // PaginationParams holds pagination parameters
@@ -28,37 +29,44 @@ const DefaultPageSize = 50
 // MaxPageSize is the maximum number of items per page
 const MaxPageSize = 100
 
-// GetPaginationParams extracts pagination parameters from the request
-func GetPaginationParams(c *gin.Context) PaginationParams {
-	// Get page number (default: 1)
+// GetPaginationParams returns the page the request asks for. A parameter this
+// service cannot read is refused rather than ignored: silently serving page 1
+// for ?page=abc, or 100 rows for ?page_size=5000, hides a client's bug and
+// makes two different requests look like the same one in the log. When it
+// returns false it has already answered the request.
+func GetPaginationParams(c *gin.Context) (PaginationParams, bool) {
 	page := 1
-	if pageStr := c.Query("page"); pageStr != "" {
-		if p, err := strconv.Atoi(pageStr); err == nil && p > 0 {
-			page = p
+	if raw := c.Query("page"); raw != "" {
+		value, err := strconv.Atoi(raw)
+		if err != nil || value < 1 {
+			apierrors.RespondMessage(c, apierrors.CodeInvalidRequest,
+				"The page parameter must be a whole number of 1 or more.", err)
+			return PaginationParams{}, false
 		}
+		page = value
 	}
 
-	// Get page size (default: DefaultPageSize)
 	pageSize := DefaultPageSize
-	if pageSizeStr := c.Query("page_size"); pageSizeStr != "" {
-		if ps, err := strconv.Atoi(pageSizeStr); err == nil && ps > 0 {
-			pageSize = ps
+	if raw := c.Query("page_size"); raw != "" {
+		value, err := strconv.Atoi(raw)
+		if err != nil || value < 1 {
+			apierrors.RespondMessage(c, apierrors.CodeInvalidRequest,
+				"The page_size parameter must be a whole number of 1 or more.", err)
+			return PaginationParams{}, false
 		}
+		if value > MaxPageSize {
+			apierrors.RespondMessage(c, apierrors.CodeInvalidRequest,
+				"The page_size parameter must not exceed "+strconv.Itoa(MaxPageSize)+".", nil)
+			return PaginationParams{}, false
+		}
+		pageSize = value
 	}
-
-	// Enforce max page size
-	if pageSize > MaxPageSize {
-		pageSize = MaxPageSize
-	}
-
-	// Calculate offset
-	offset := (page - 1) * pageSize
 
 	return PaginationParams{
 		Page:     page,
 		PageSize: pageSize,
-		Offset:   offset,
-	}
+		Offset:   (page - 1) * pageSize,
+	}, true
 }
 
 // NewPaginatedResponse creates a new paginated response

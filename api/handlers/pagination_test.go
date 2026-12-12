@@ -7,11 +7,16 @@ import (
 	"github.com/hhftechnology/middleware-manager/internal/testutil"
 )
 
-// TestGetPaginationParams tests pagination parameter extraction
+// TestGetPaginationParams covers both halves: a page this service can serve,
+// and a parameter it refuses. Refusing matters because the old behaviour was
+// to ignore anything it could not read, so ?page=abc and ?page=1 answered
+// identically and a client asking for 5000 rows quietly got 100.
 func TestGetPaginationParams(t *testing.T) {
 	tests := []struct {
 		name         string
 		queryString  string
+		wantOK       bool
+		wantStatus   int
 		wantPage     int
 		wantPageSize int
 		wantOffset   int
@@ -19,6 +24,7 @@ func TestGetPaginationParams(t *testing.T) {
 		{
 			name:         "default values",
 			queryString:  "",
+			wantOK:       true,
 			wantPage:     1,
 			wantPageSize: DefaultPageSize,
 			wantOffset:   0,
@@ -26,6 +32,7 @@ func TestGetPaginationParams(t *testing.T) {
 		{
 			name:         "page only",
 			queryString:  "?page=3",
+			wantOK:       true,
 			wantPage:     3,
 			wantPageSize: DefaultPageSize,
 			wantOffset:   (3 - 1) * DefaultPageSize,
@@ -33,6 +40,7 @@ func TestGetPaginationParams(t *testing.T) {
 		{
 			name:         "page_size only",
 			queryString:  "?page_size=25",
+			wantOK:       true,
 			wantPage:     1,
 			wantPageSize: 25,
 			wantOffset:   0,
@@ -40,41 +48,15 @@ func TestGetPaginationParams(t *testing.T) {
 		{
 			name:         "both parameters",
 			queryString:  "?page=2&page_size=10",
+			wantOK:       true,
 			wantPage:     2,
 			wantPageSize: 10,
-			wantOffset:   10, // (2-1) * 10
-		},
-		{
-			name:         "invalid page (negative)",
-			queryString:  "?page=-1",
-			wantPage:     1, // should default
-			wantPageSize: DefaultPageSize,
-			wantOffset:   0,
-		},
-		{
-			name:         "invalid page (zero)",
-			queryString:  "?page=0",
-			wantPage:     1, // should default
-			wantPageSize: DefaultPageSize,
-			wantOffset:   0,
-		},
-		{
-			name:         "invalid page (string)",
-			queryString:  "?page=abc",
-			wantPage:     1, // should default
-			wantPageSize: DefaultPageSize,
-			wantOffset:   0,
-		},
-		{
-			name:         "page_size exceeds max",
-			queryString:  "?page_size=500",
-			wantPage:     1,
-			wantPageSize: MaxPageSize,
-			wantOffset:   0,
+			wantOffset:   10,
 		},
 		{
 			name:         "page_size at max",
 			queryString:  "?page_size=100",
+			wantOK:       true,
 			wantPage:     1,
 			wantPageSize: MaxPageSize,
 			wantOffset:   0,
@@ -82,17 +64,62 @@ func TestGetPaginationParams(t *testing.T) {
 		{
 			name:         "large page number",
 			queryString:  "?page=100&page_size=10",
+			wantOK:       true,
 			wantPage:     100,
 			wantPageSize: 10,
-			wantOffset:   990, // (100-1) * 10
+			wantOffset:   990,
+		},
+		{
+			name:        "negative page",
+			queryString: "?page=-1",
+			wantStatus:  http.StatusBadRequest,
+		},
+		{
+			name:        "zero page",
+			queryString: "?page=0",
+			wantStatus:  http.StatusBadRequest,
+		},
+		{
+			name:        "page that is not a number",
+			queryString: "?page=abc",
+			wantStatus:  http.StatusBadRequest,
+		},
+		{
+			name:        "page out of range",
+			queryString: "?page=99999999999999999999",
+			wantStatus:  http.StatusBadRequest,
+		},
+		{
+			name:        "zero page size",
+			queryString: "?page_size=0",
+			wantStatus:  http.StatusBadRequest,
+		},
+		{
+			name:        "page size that is not a number",
+			queryString: "?page_size=many",
+			wantStatus:  http.StatusBadRequest,
+		},
+		{
+			name:        "page size over the maximum",
+			queryString: "?page_size=500",
+			wantStatus:  http.StatusBadRequest,
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c, _ := testutil.NewContext(t, http.MethodGet, "/test"+tt.queryString, nil)
-			params := GetPaginationParams(c)
+			c, rec := testutil.NewContext(t, http.MethodGet, "/test"+tt.queryString, nil)
+			params, ok := GetPaginationParams(c)
 
+			if ok != tt.wantOK {
+				t.Fatalf("accepted = %v, want %v (body: %s)", ok, tt.wantOK, rec.Body.String())
+			}
+			if !tt.wantOK {
+				if rec.Code != tt.wantStatus {
+					t.Errorf("status = %d, want %d", rec.Code, tt.wantStatus)
+				}
+				return
+			}
 			if params.Page != tt.wantPage {
 				t.Errorf("Page = %d, want %d", params.Page, tt.wantPage)
 			}

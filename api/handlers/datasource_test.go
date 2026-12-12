@@ -176,7 +176,9 @@ func TestDataSourceHandler_UpdateDataSource(t *testing.T) {
 	}
 }
 
-// TestDataSourceHandler_UpdateDataSource_EmptyName tests missing name parameter
+// TestDataSourceHandler_UpdateDataSource_EmptyName covers a request that
+// addresses no data source. The set of data sources is closed, so an empty
+// name and an unknown one get the same answer: there is nothing there.
 func TestDataSourceHandler_UpdateDataSource_EmptyName(t *testing.T) {
 	cm := testutil.NewTestConfigManager(t)
 	handler := NewDataSourceHandler(cm, true)
@@ -186,8 +188,8 @@ func TestDataSourceHandler_UpdateDataSource_EmptyName(t *testing.T) {
 	c.Params = gin.Params{{Key: "name", Value: ""}}
 	handler.UpdateDataSource(c)
 
-	if rec.Code != http.StatusBadRequest {
-		t.Errorf("expected 400, got %d", rec.Code)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("expected 404, got %d", rec.Code)
 	}
 }
 
@@ -206,7 +208,8 @@ func TestDataSourceHandler_UpdateDataSource_InvalidJSON(t *testing.T) {
 	}
 }
 
-// TestDataSourceHandler_TestDataSourceConnection_EmptyName tests missing name
+// TestDataSourceHandler_TestDataSourceConnection_EmptyName covers the same
+// closed set on the connection test.
 func TestDataSourceHandler_TestDataSourceConnection_EmptyName(t *testing.T) {
 	cm := testutil.NewTestConfigManager(t)
 	handler := NewDataSourceHandler(cm, true)
@@ -215,8 +218,8 @@ func TestDataSourceHandler_TestDataSourceConnection_EmptyName(t *testing.T) {
 	c.Params = gin.Params{{Key: "name", Value: ""}}
 	handler.TestDataSourceConnection(c)
 
-	if rec.Code != http.StatusBadRequest {
-		t.Errorf("expected 400, got %d", rec.Code)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("expected 404, got %d", rec.Code)
 	}
 }
 

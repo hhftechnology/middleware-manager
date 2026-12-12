@@ -97,9 +97,8 @@ func (h *DataSourceHandler) SetActiveDataSource(c *gin.Context) {
 
 // UpdateDataSource updates a data source configuration
 func (h *DataSourceHandler) UpdateDataSource(c *gin.Context) {
-	name := c.Param("name")
-	if name == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Data source name is required")
+	name, ok := validDataSourceName(c)
+	if !ok {
 		return
 	}
 
@@ -137,9 +136,8 @@ func (h *DataSourceHandler) UpdateDataSource(c *gin.Context) {
 
 // TestDataSourceConnection tests the connection to a data source
 func (h *DataSourceHandler) TestDataSourceConnection(c *gin.Context) {
-	name := c.Param("name")
-	if name == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Data source name is required")
+	name, ok := validDataSourceName(c)
+	if !ok {
 		return
 	}
 

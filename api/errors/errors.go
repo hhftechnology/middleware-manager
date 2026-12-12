@@ -146,7 +146,14 @@ func respondFor(c *gin.Context, code Code, message string, err error) {
 	if err != nil {
 		attrs = append(attrs, slog.String("error", err.Error()))
 	}
-	slog.Error(message, attrs...)
+	// A failure this service caused is an error; one the caller caused is not.
+	// Anything can reach this port, so logging every refused request at error
+	// level would bury a real fault under a scan's worth of 404s.
+	if def.status >= http.StatusInternalServerError {
+		slog.Error(message, attrs...)
+	} else {
+		slog.Warn(message, attrs...)
+	}
 
 	c.AbortWithStatusJSON(def.status, APIError{
 		Code:      code,

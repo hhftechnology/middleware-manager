@@ -482,9 +482,8 @@ func (h *PluginHandler) resolveStaticConfigPath(candidate string) (string, error
 
 // GetPluginUsage returns usage information for a specific plugin
 func (h *PluginHandler) GetPluginUsage(c *gin.Context) {
-	pluginName := c.Param("name")
-	if pluginName == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Plugin name is required")
+	pluginName, ok := validParam(c, "name", "The plugin name")
+	if !ok {
 		return
 	}
 

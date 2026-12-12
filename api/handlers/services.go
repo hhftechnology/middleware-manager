@@ -30,10 +30,16 @@ func NewServiceHandler(db *sql.DB) *ServiceHandler {
 // By default only returns active services; use ?status=all to include disabled
 func (h *ServiceHandler) GetServices(c *gin.Context) {
 	usePagination := IsPaginationRequested(c)
-	params := GetPaginationParams(c)
+	params, ok := GetPaginationParams(c)
+	if !ok {
+		return
+	}
 
 	// Filter by status - default to active only
-	statusFilter := c.DefaultQuery("status", "active")
+	statusFilter, ok := validEnumQuery(c, "status", "active", "active", "disabled", "all")
+	if !ok {
+		return
+	}
 	statusCondition := "WHERE status = 'active'"
 	switch statusFilter {
 	case "all":
@@ -203,9 +209,8 @@ func (h *ServiceHandler) CreateService(c *gin.Context) {
 
 // GetService returns a specific service configuration
 func (h *ServiceHandler) GetService(c *gin.Context) {
-	id := c.Param("id")
-	if id == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Service ID is required")
+	id, ok := validParam(c, "id", "The service id")
+	if !ok {
 		return
 	}
 
@@ -237,9 +242,8 @@ func (h *ServiceHandler) GetService(c *gin.Context) {
 
 // UpdateService updates a service configuration
 func (h *ServiceHandler) UpdateService(c *gin.Context) {
-	id := c.Param("id")
-	if id == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Service ID is required")
+	id, ok := validParam(c, "id", "The service id")
+	if !ok {
 		return
 	}
 
@@ -349,9 +353,8 @@ func (h *ServiceHandler) UpdateService(c *gin.Context) {
 
 // DeleteService deletes a service configuration
 func (h *ServiceHandler) DeleteService(c *gin.Context) {
-	id := c.Param("id")
-	if id == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Service ID is required")
+	id, ok := validParam(c, "id", "The service id")
+	if !ok {
 		return
 	}
 
@@ -439,9 +442,8 @@ func (h *ServiceHandler) DeleteService(c *gin.Context) {
 
 // AssignServiceToResource assigns a service to a resource
 func (h *ServiceHandler) AssignServiceToResource(c *gin.Context) {
-	resourceID := c.Param("id")
-	if resourceID == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Resource ID is required")
+	resourceID, ok := validParam(c, "id", "The resource id")
+	if !ok {
 		return
 	}
 
@@ -549,9 +551,8 @@ func (h *ServiceHandler) AssignServiceToResource(c *gin.Context) {
 
 // RemoveServiceFromResource removes a service from a resource
 func (h *ServiceHandler) RemoveServiceFromResource(c *gin.Context) {
-	resourceID := c.Param("id")
-	if resourceID == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Resource ID is required")
+	resourceID, ok := validParam(c, "id", "The resource id")
+	if !ok {
 		return
 	}
 
@@ -613,9 +614,8 @@ func (h *ServiceHandler) RemoveServiceFromResource(c *gin.Context) {
 
 // GetResourceService returns the service associated with a resource
 func (h *ServiceHandler) GetResourceService(c *gin.Context) {
-	resourceID := c.Param("id")
-	if resourceID == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Resource ID is required")
+	resourceID, ok := validParam(c, "id", "The resource id")
+	if !ok {
 		return
 	}
 
