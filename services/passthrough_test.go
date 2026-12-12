@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -82,7 +83,7 @@ func TestUpstreamConfigPassesThroughUnchanged(t *testing.T) {
 	cp := NewConfigProxy(db, cm, server.URL)
 	cp.httpClient = server.Client()
 
-	config, err := cp.GetMergedConfig()
+	config, err := cp.GetMergedConfig(context.Background())
 	if err != nil {
 		t.Fatalf("GetMergedConfig() error = %v", err)
 	}
@@ -138,7 +139,7 @@ func TestMergedConfigKeepsUnknownFieldsBesideOverrides(t *testing.T) {
 	cp := NewConfigProxy(db, cm, server.URL)
 	cp.httpClient = server.Client()
 
-	config, err := cp.GetMergedConfig()
+	config, err := cp.GetMergedConfig(context.Background())
 	if err != nil {
 		t.Fatalf("GetMergedConfig() error = %v", err)
 	}
@@ -216,7 +217,7 @@ func FuzzTraefikConfigParse(f *testing.F) {
 		payload = []byte(raw)
 		cp.InvalidateCache()
 
-		config, err := cp.GetMergedConfig()
+		config, err := cp.GetMergedConfig(context.Background())
 		if err != nil {
 			// A payload the decoder rejects is reported, not served; that is
 			// the documented behaviour for an upstream that answers nonsense.

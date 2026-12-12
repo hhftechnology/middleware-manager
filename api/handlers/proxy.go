@@ -23,7 +23,7 @@ func NewProxyHandler(configProxy *services.ConfigProxy) *ProxyHandler {
 // This endpoint is designed to be used by Traefik's HTTP provider
 // GET /api/traefik-config
 func (h *ProxyHandler) GetTraefikConfig(c *gin.Context) {
-	config, err := h.ConfigProxy.GetMergedConfig()
+	config, err := h.ConfigProxy.GetMergedConfig(c.Request.Context())
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"error":   "Failed to get Traefik configuration",
@@ -50,7 +50,7 @@ func (h *ProxyHandler) InvalidateCache(c *gin.Context) {
 // GET /api/traefik-config/status
 func (h *ProxyHandler) GetProxyStatus(c *gin.Context) {
 	// Try to get config to check if everything is working
-	_, err := h.ConfigProxy.GetMergedConfig()
+	_, err := h.ConfigProxy.GetMergedConfig(c.Request.Context())
 
 	status := "healthy"
 	var errorMsg string

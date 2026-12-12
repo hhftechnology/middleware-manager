@@ -14,7 +14,7 @@ import (
 // TestNewDataSourceHandler tests data source handler creation
 func TestNewDataSourceHandler(t *testing.T) {
 	cm := testutil.NewTestConfigManager(t)
-	handler := NewDataSourceHandler(cm)
+	handler := NewDataSourceHandler(cm, true)
 
 	if handler == nil {
 		t.Fatal("NewDataSourceHandler() returned nil")
@@ -27,7 +27,7 @@ func TestNewDataSourceHandler(t *testing.T) {
 // TestDataSourceHandler_GetDataSources tests fetching all data sources
 func TestDataSourceHandler_GetDataSources(t *testing.T) {
 	cm := testutil.NewTestConfigManager(t)
-	handler := NewDataSourceHandler(cm)
+	handler := NewDataSourceHandler(cm, true)
 
 	c, rec := testutil.NewContext(t, http.MethodGet, "/api/datasource", nil)
 	handler.GetDataSources(c)
@@ -53,7 +53,7 @@ func TestDataSourceHandler_GetDataSources(t *testing.T) {
 // TestDataSourceHandler_GetActiveDataSource tests fetching active data source
 func TestDataSourceHandler_GetActiveDataSource(t *testing.T) {
 	cm := testutil.NewTestConfigManager(t)
-	handler := NewDataSourceHandler(cm)
+	handler := NewDataSourceHandler(cm, true)
 
 	c, rec := testutil.NewContext(t, http.MethodGet, "/api/datasource/active", nil)
 	handler.GetActiveDataSource(c)
@@ -76,7 +76,7 @@ func TestDataSourceHandler_GetActiveDataSource(t *testing.T) {
 // TestDataSourceHandler_SetActiveDataSource tests setting active data source
 func TestDataSourceHandler_SetActiveDataSource(t *testing.T) {
 	cm := testutil.NewTestConfigManager(t)
-	handler := NewDataSourceHandler(cm)
+	handler := NewDataSourceHandler(cm, true)
 
 	tests := []struct {
 		name       string
@@ -125,7 +125,7 @@ func TestDataSourceHandler_SetActiveDataSource(t *testing.T) {
 // TestDataSourceHandler_SetActiveDataSource_Response tests response structure
 func TestDataSourceHandler_SetActiveDataSource_Response(t *testing.T) {
 	cm := testutil.NewTestConfigManager(t)
-	handler := NewDataSourceHandler(cm)
+	handler := NewDataSourceHandler(cm, true)
 
 	body := bytes.NewBufferString(`{"name": "traefik"}`)
 	c, rec := testutil.NewContext(t, http.MethodPut, "/api/datasource/active", body)
@@ -152,7 +152,7 @@ func TestDataSourceHandler_SetActiveDataSource_Response(t *testing.T) {
 // TestDataSourceHandler_UpdateDataSource tests updating a data source
 func TestDataSourceHandler_UpdateDataSource(t *testing.T) {
 	cm := testutil.NewTestConfigManager(t)
-	handler := NewDataSourceHandler(cm)
+	handler := NewDataSourceHandler(cm, true)
 
 	body := bytes.NewBufferString(`{
 		"type": "traefik",
@@ -179,7 +179,7 @@ func TestDataSourceHandler_UpdateDataSource(t *testing.T) {
 // TestDataSourceHandler_UpdateDataSource_EmptyName tests missing name parameter
 func TestDataSourceHandler_UpdateDataSource_EmptyName(t *testing.T) {
 	cm := testutil.NewTestConfigManager(t)
-	handler := NewDataSourceHandler(cm)
+	handler := NewDataSourceHandler(cm, true)
 
 	body := bytes.NewBufferString(`{"type": "traefik", "url": "http://localhost:8080"}`)
 	c, rec := testutil.NewContext(t, http.MethodPut, "/api/datasource/", body)
@@ -194,7 +194,7 @@ func TestDataSourceHandler_UpdateDataSource_EmptyName(t *testing.T) {
 // TestDataSourceHandler_UpdateDataSource_InvalidJSON tests invalid JSON body
 func TestDataSourceHandler_UpdateDataSource_InvalidJSON(t *testing.T) {
 	cm := testutil.NewTestConfigManager(t)
-	handler := NewDataSourceHandler(cm)
+	handler := NewDataSourceHandler(cm, true)
 
 	body := bytes.NewBufferString(`{invalid json}`)
 	c, rec := testutil.NewContext(t, http.MethodPut, "/api/datasource/traefik", body)
@@ -209,7 +209,7 @@ func TestDataSourceHandler_UpdateDataSource_InvalidJSON(t *testing.T) {
 // TestDataSourceHandler_TestDataSourceConnection_EmptyName tests missing name
 func TestDataSourceHandler_TestDataSourceConnection_EmptyName(t *testing.T) {
 	cm := testutil.NewTestConfigManager(t)
-	handler := NewDataSourceHandler(cm)
+	handler := NewDataSourceHandler(cm, true)
 
 	c, rec := testutil.NewContext(t, http.MethodPost, "/api/datasource/test/", nil)
 	c.Params = gin.Params{{Key: "name", Value: ""}}
@@ -223,7 +223,7 @@ func TestDataSourceHandler_TestDataSourceConnection_EmptyName(t *testing.T) {
 // TestDataSourceHandler_TestDataSourceConnection_NotFound tests non-existent source
 func TestDataSourceHandler_TestDataSourceConnection_NotFound(t *testing.T) {
 	cm := testutil.NewTestConfigManager(t)
-	handler := NewDataSourceHandler(cm)
+	handler := NewDataSourceHandler(cm, true)
 
 	c, rec := testutil.NewContext(t, http.MethodPost, "/api/datasource/test/nonexistent", nil)
 	c.Params = gin.Params{{Key: "name", Value: "nonexistent"}}
@@ -297,7 +297,7 @@ func TestDataSourceHandler_TestDataSourceConnection(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			cm := testutil.NewTestConfigManager(t)
-			handler := NewDataSourceHandler(cm)
+			handler := NewDataSourceHandler(cm, true)
 
 			payload, err := json.Marshal(tt.body)
 			if err != nil {
@@ -336,7 +336,7 @@ func TestDataSourceHandler_TestDataSourceConnectionUnknownName(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	cm := testutil.NewTestConfigManager(t)
-	handler := NewDataSourceHandler(cm)
+	handler := NewDataSourceHandler(cm, true)
 
 	c, rec := testutil.NewContext(t, http.MethodPost, "/api/datasource/absent/test", nil)
 	c.Params = gin.Params{{Key: "name", Value: "absent"}}
@@ -345,5 +345,179 @@ func TestDataSourceHandler_TestDataSourceConnectionUnknownName(t *testing.T) {
 
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want %d: %s", rec.Code, http.StatusNotFound, rec.Body.String())
+	}
+}
+
+// TestDataSourceHandler_RefusesLocalTargets covers the guard on an address
+// this service has been asked to call. The API is unauthenticated, so a URL in
+// a request body is attacker-controllable, and a request issued to it comes
+// from inside the network this service runs in.
+func TestDataSourceHandler_RefusesLocalTargets(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	refused := []struct{ name, url string }{
+		{"loopback", "http://127.0.0.1:8080"},
+		{"localhost", "http://localhost:8080"},
+		{"cloud metadata", "http://169.254.169.254/latest/meta-data/iam/security-credentials/"},
+		{"a file url", "file:///etc/passwd"},
+		{"credentials in the url", "http://admin:hunter2@traefik.example.com:8080"},
+	}
+
+	for _, tc := range refused {
+		t.Run(tc.name, func(t *testing.T) {
+			cm := testutil.NewTestConfigManager(t)
+			handler := NewDataSourceHandler(cm, false)
+
+			before, err := cm.GetDataSource("traefik")
+			if err != nil {
+				t.Fatalf("read the stored data source: %v", err)
+			}
+
+			body, _ := json.Marshal(map[string]interface{}{"type": "traefik", "url": tc.url})
+			c, rec := testutil.NewContext(t, http.MethodPut, "/api/datasource/traefik", bytes.NewReader(body))
+			c.Params = gin.Params{{Key: "name", Value: "traefik"}}
+			handler.UpdateDataSource(c)
+
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("UpdateDataSource with %s = %d, want 400: %s", tc.url, rec.Code, rec.Body.String())
+			}
+			if rec.Body.Len() > 0 && bytes.Contains(rec.Body.Bytes(), []byte("169.254")) {
+				t.Errorf("the refusal repeats the address back: %s", rec.Body.String())
+			}
+
+			after, err := cm.GetDataSource("traefik")
+			if err != nil {
+				t.Fatalf("read the stored data source: %v", err)
+			}
+			if after.URL != before.URL {
+				t.Errorf("the refused address was stored anyway: %q", after.URL)
+			}
+
+			// The test endpoint refuses the same address without calling it.
+			cTest, recTest := testutil.NewContext(t, http.MethodPost, "/api/datasource/traefik/test", bytes.NewReader(body))
+			cTest.Params = gin.Params{{Key: "name", Value: "traefik"}}
+			handler.TestDataSourceConnection(cTest)
+			if recTest.Code != http.StatusBadRequest {
+				t.Fatalf("TestDataSourceConnection with %s = %d, want 400: %s", tc.url, recTest.Code, recTest.Body.String())
+			}
+			var testBody map[string]interface{}
+			if err := json.Unmarshal(recTest.Body.Bytes(), &testBody); err != nil {
+				t.Fatalf("parse the test response: %v", err)
+			}
+			if testBody["success"] != false {
+				t.Errorf("success = %v, want false", testBody["success"])
+			}
+		})
+	}
+}
+
+// TestDataSourceHandler_AllowsLocalTargetsWhenConfigured covers the opt-in a
+// deployment on the host network needs.
+func TestDataSourceHandler_AllowsLocalTargetsWhenConfigured(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	cm := testutil.NewTestConfigManager(t)
+	handler := NewDataSourceHandler(cm, true)
+
+	body, _ := json.Marshal(map[string]interface{}{"type": "traefik", "url": "http://127.0.0.1:8080"})
+	c, rec := testutil.NewContext(t, http.MethodPut, "/api/datasource/traefik", bytes.NewReader(body))
+	c.Params = gin.Params{{Key: "name", Value: "traefik"}}
+	handler.UpdateDataSource(c)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("UpdateDataSource = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+	stored, err := cm.GetDataSource("traefik")
+	if err != nil {
+		t.Fatalf("read the stored data source: %v", err)
+	}
+	if stored.URL != "http://127.0.0.1:8080" {
+		t.Errorf("stored url = %q, want the address that was sent", stored.URL)
+	}
+}
+
+// TestDataSourceHandler_SecretsAreWriteOnly holds that a credential sent to
+// this API is never handed back, and that one already stored is not lost by an
+// update that has no copy of it to send.
+func TestDataSourceHandler_SecretsAreWriteOnly(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	cm := testutil.NewTestConfigManager(t)
+	handler := NewDataSourceHandler(cm, true)
+
+	const (
+		password = "zzpasswordzz"
+		token    = "zztokenzz"
+	)
+
+	body, _ := json.Marshal(map[string]interface{}{
+		"type":         "pangolin",
+		"url":          "http://pangolin.example.com:3001/api/v1",
+		"basic_auth":   map[string]string{"username": "admin", "password": password},
+		"bearer_token": token,
+	})
+	c, rec := testutil.NewContext(t, http.MethodPut, "/api/datasource/pangolin", bytes.NewReader(body))
+	c.Params = gin.Params{{Key: "name", Value: "pangolin"}}
+	handler.UpdateDataSource(c)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("UpdateDataSource = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+
+	// Stored, so the upstream can be reached.
+	stored, err := cm.GetDataSource("pangolin")
+	if err != nil {
+		t.Fatalf("read the stored data source: %v", err)
+	}
+	if stored.BasicAuth.Password != password || stored.BearerToken != token {
+		t.Fatalf("the credentials were not stored: %#v", stored)
+	}
+
+	// Not returned, by any of the three endpoints that answer with a config.
+	responses := map[string]*httptest.ResponseRecorder{"update": rec}
+
+	cActive, recActive := testutil.NewContext(t, http.MethodGet, "/api/datasource/active", nil)
+	handler.GetActiveDataSource(cActive)
+	responses["active"] = recActive
+
+	cList, recList := testutil.NewContext(t, http.MethodGet, "/api/datasource", nil)
+	handler.GetDataSources(cList)
+	responses["list"] = recList
+
+	for name, recorded := range responses {
+		for _, secret := range []string{password, token} {
+			if bytes.Contains(recorded.Body.Bytes(), []byte(secret)) {
+				t.Errorf("the %s response carries the secret %q: %s", name, secret, recorded.Body.String())
+			}
+		}
+		if !bytes.Contains(recorded.Body.Bytes(), []byte("password_set")) {
+			t.Errorf("the %s response does not say whether a password is stored: %s", name, recorded.Body.String())
+		}
+	}
+
+	// An update that has no secret to send keeps the stored one.
+	nextBody, _ := json.Marshal(map[string]interface{}{
+		"type":       "pangolin",
+		"url":        "http://pangolin.example.com:3002/api/v1",
+		"basic_auth": map[string]string{"username": "admin", "password": ""},
+	})
+	cNext, recNext := testutil.NewContext(t, http.MethodPut, "/api/datasource/pangolin", bytes.NewReader(nextBody))
+	cNext.Params = gin.Params{{Key: "name", Value: "pangolin"}}
+	handler.UpdateDataSource(cNext)
+	if recNext.Code != http.StatusOK {
+		t.Fatalf("second UpdateDataSource = %d, want 200: %s", recNext.Code, recNext.Body.String())
+	}
+
+	after, err := cm.GetDataSource("pangolin")
+	if err != nil {
+		t.Fatalf("read the stored data source: %v", err)
+	}
+	if after.URL != "http://pangolin.example.com:3002/api/v1" {
+		t.Errorf("stored url = %q, want the new one", after.URL)
+	}
+	if after.BasicAuth.Password != password {
+		t.Errorf("stored password = %q, want the one already stored to be kept", after.BasicAuth.Password)
+	}
+	if after.BearerToken != token {
+		t.Errorf("stored bearer token = %q, want the one already stored to be kept", after.BearerToken)
 	}
 }

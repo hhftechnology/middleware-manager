@@ -464,10 +464,7 @@ func (f *TraefikFetcher) fetch(ctx context.Context, url string) ([]byte, error) 
 
 	req.Header.Set("Content-Type", "application/json")
 
-	// Add basic auth if configured
-	if f.config.BasicAuth.Username != "" {
-		req.SetBasicAuth(f.config.BasicAuth.Username, f.config.BasicAuth.Password)
-	}
+	applyDataSourceCredentials(req, f.config)
 
 	resp, err := f.httpClient.Do(req)
 	if err != nil {

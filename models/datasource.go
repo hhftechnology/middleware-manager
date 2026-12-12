@@ -1,6 +1,7 @@
 package models
 
 import (
+	"net/url"
 	"strings"
 )
 
@@ -12,7 +13,10 @@ const (
 	TraefikAPI  DataSourceType = "traefik"
 )
 
-// DataSourceConfig represents configuration for a data source
+// DataSourceConfig represents configuration for a data source.
+//
+// This is the stored shape, secrets included, because it is what gets written
+// to config.json. It is never what the API returns: see Public.
 type DataSourceConfig struct {
 	Type          DataSourceType `json:"type"`
 	URL           string         `json:"url"`
@@ -21,6 +25,81 @@ type DataSourceConfig struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
 	} `json:"basic_auth,omitempty"`
+	// BearerToken authenticates against an upstream that asks for one.
+	// Pangolin requires it on /api/v1/traefik-config whenever its own
+	// traefik.config_token is set, and answers 401 without it.
+	BearerToken string `json:"bearer_token,omitempty"`
+}
+
+// RedactedPassword is the value the API used to return in place of a stored
+// password. A client that reads a configuration and sends it back unchanged
+// returns this string, so an update carrying it is treated as "no new
+// password" rather than as a password made of bullets.
+const RedactedPassword = "••••••••"
+
+// PublicDataSourceConfig is the shape the API returns: the configuration
+// without its secrets, and one flag per secret saying whether one is stored.
+//
+// The secrets are write-only on purpose. There is no authentication in front
+// of this API (see SECURITY.md), so anything it answers with is readable by
+// whoever reaches the port, and an upstream credential handed back is a
+// credential to that upstream for the taking.
+type PublicDataSourceConfig struct {
+	Type          DataSourceType `json:"type"`
+	URL           string         `json:"url"`
+	SkipTLSVerify bool           `json:"skip_tls_verify,omitempty"`
+	BasicAuth     struct {
+		Username    string `json:"username"`
+		PasswordSet bool   `json:"password_set"`
+	} `json:"basic_auth"`
+	BearerTokenSet bool `json:"bearer_token_set"`
+}
+
+// Public returns the configuration with its secrets removed.
+//
+// Credentials written into the URL itself go too: a URL such as
+// https://user:pass@pangolin.example.com carries a password in a field the
+// API would otherwise echo back in full.
+func (dc DataSourceConfig) Public() PublicDataSourceConfig {
+	public := PublicDataSourceConfig{
+		Type:           dc.Type,
+		URL:            RedactURLCredentials(dc.URL),
+		SkipTLSVerify:  dc.SkipTLSVerify,
+		BearerTokenSet: dc.BearerToken != "",
+	}
+	public.BasicAuth.Username = dc.BasicAuth.Username
+	public.BasicAuth.PasswordSet = dc.BasicAuth.Password != ""
+	return public
+}
+
+// PublicDataSources returns the public shape of every source in a set.
+func PublicDataSources(sources map[string]DataSourceConfig) map[string]PublicDataSourceConfig {
+	public := make(map[string]PublicDataSourceConfig, len(sources))
+	for name, source := range sources {
+		public[name] = source.Public()
+	}
+	return public
+}
+
+// RedactURLCredentials replaces the user information in a URL with a marker,
+// so the URL can be shown or logged without handing over the password in it.
+//
+// A string that does not parse as a URL is returned as a marker rather than as
+// itself: it reached here as a credential-bearing field, and guessing which
+// part of it is the secret is not something to do in a log line.
+func RedactURLCredentials(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return "[unparsable url]"
+	}
+	if parsed.User == nil {
+		return raw
+	}
+	parsed.User = url.User("[redacted]")
+	return parsed.String()
 }
 
 // SystemConfig represents the overall system configuration
@@ -66,14 +145,6 @@ type TraefikMiddleware struct {
 // ResourceCollection represents a collection of resources
 type ResourceCollection struct {
 	Resources []Resource `json:"resources"`
-}
-
-// FormatBasicAuth formats the basic auth field to mask the password
-func (dc *DataSourceConfig) FormatBasicAuth() {
-	// If the password is not empty, mask it for display
-	if dc.BasicAuth.Password != "" {
-		dc.BasicAuth.Password = "••••••••" // Mask the password
-	}
 }
 
 // JoinTLSDomains extracts TLS domains into a comma-separated string

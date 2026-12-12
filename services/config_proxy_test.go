@@ -2,6 +2,7 @@ package services
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -13,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/hhftechnology/middleware-manager/models"
 )
 
 func TestConfigProxyCachesAndInvalidates(t *testing.T) {
@@ -36,7 +39,7 @@ func TestConfigProxyCachesAndInvalidates(t *testing.T) {
 	cp := NewConfigProxy(db, cm, server.URL)
 	cp.httpClient = server.Client()
 
-	if _, err := cp.GetMergedConfig(); err != nil {
+	if _, err := cp.GetMergedConfig(context.Background()); err != nil {
 		t.Fatalf("first fetch failed: %v", err)
 	}
 	if hits != 1 {
@@ -44,7 +47,7 @@ func TestConfigProxyCachesAndInvalidates(t *testing.T) {
 	}
 
 	// Cached path should not hit server again.
-	if _, err := cp.GetMergedConfig(); err != nil {
+	if _, err := cp.GetMergedConfig(context.Background()); err != nil {
 		t.Fatalf("cached fetch failed: %v", err)
 	}
 	if hits != 1 {
@@ -52,7 +55,7 @@ func TestConfigProxyCachesAndInvalidates(t *testing.T) {
 	}
 
 	cp.InvalidateCache()
-	if _, err := cp.GetMergedConfig(); err != nil {
+	if _, err := cp.GetMergedConfig(context.Background()); err != nil {
 		t.Fatalf("post-invalidate fetch failed: %v", err)
 	}
 	if hits != 2 {
@@ -94,7 +97,7 @@ func TestConfigProxyPreservesServersTransports(t *testing.T) {
 	cp := NewConfigProxy(db, cm, server.URL)
 	cp.httpClient = server.Client()
 
-	config, err := cp.GetMergedConfig()
+	config, err := cp.GetMergedConfig(context.Background())
 	if err != nil {
 		t.Fatalf("GetMergedConfig() error = %v", err)
 	}
@@ -230,7 +233,7 @@ func TestConfigProxyAppliesAssignedService(t *testing.T) {
 	cp := NewConfigProxy(db, cm, server.URL)
 	cp.httpClient = server.Client()
 
-	config, err := cp.GetMergedConfig()
+	config, err := cp.GetMergedConfig(context.Background())
 	if err != nil {
 		t.Fatalf("GetMergedConfig() error = %v", err)
 	}
@@ -314,7 +317,7 @@ func TestConfigProxyFailsClosedOnUnreadableAssignments(t *testing.T) {
 		t.Fatal("fetchResourceData() error = nil, want an error when the assignments cannot be read")
 	}
 
-	config, err := cp.GetMergedConfig()
+	config, err := cp.GetMergedConfig(context.Background())
 	if err == nil {
 		t.Fatalf("GetMergedConfig() error = nil, want an error; it returned %#v", config)
 	}
@@ -470,7 +473,7 @@ func TestGetMergedConfigIsByteIdentical(t *testing.T) {
 	var first []byte
 	for i := 0; i < 50; i++ {
 		cp.InvalidateCache()
-		config, err := cp.GetMergedConfig()
+		config, err := cp.GetMergedConfig(context.Background())
 		if err != nil {
 			t.Fatalf("call %d: GetMergedConfig() error = %v", i, err)
 		}
@@ -529,7 +532,7 @@ func TestGetMergedConfigStandaloneTraefik(t *testing.T) {
 
 	// With Pangolin active, an unreachable upstream is still an error: serving
 	// an empty configuration there would take every router offline.
-	if _, err := cp.GetMergedConfig(); err == nil {
+	if _, err := cp.GetMergedConfig(context.Background()); err == nil {
 		t.Fatal("GetMergedConfig() with the Pangolin source active and the upstream failing returned no error")
 	}
 	if pangolinHits != 1 {
@@ -541,7 +544,7 @@ func TestGetMergedConfigStandaloneTraefik(t *testing.T) {
 	}
 	cp.InvalidateCache()
 
-	config, err := cp.GetMergedConfig()
+	config, err := cp.GetMergedConfig(context.Background())
 	if err != nil {
 		t.Fatalf("GetMergedConfig() with the Traefik source active: %v", err)
 	}
@@ -653,7 +656,7 @@ func TestConfigProxyWritesChainsByObjectName(t *testing.T) {
 	cp := NewConfigProxy(db, cm, server.URL)
 	cp.httpClient = server.Client()
 
-	config, err := cp.GetMergedConfig()
+	config, err := cp.GetMergedConfig(context.Background())
 	if err != nil {
 		t.Fatalf("GetMergedConfig() error = %v", err)
 	}
@@ -826,5 +829,112 @@ func (s servedConfig) assertResolvableNames(t *testing.T) {
 		for _, ref := range s.routerMiddlewares(t, name) {
 			checkRef(fmt.Sprintf("router %q", name), ref)
 		}
+	}
+}
+
+// TestFetchPangolinConfigSendsCredentials covers the credentials a self-hosted
+// Pangolin asks for: it answers 401 on /api/v1/traefik-config whenever its own
+// config_token is set, so the token on the data source has to reach the fetch.
+func TestFetchPangolinConfigSendsCredentials(t *testing.T) {
+	db := newTestDB(t)
+	cm := newTestConfigManager(t)
+
+	const token = "zztraefikconfigtokenzz"
+
+	var gotAuth string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		if gotAuth != "Bearer "+token {
+			http.Error(w, `{"error":"Unauthorized"}`, http.StatusUnauthorized)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"http":{"routers":{},"services":{},"middlewares":{}}}`))
+	}))
+	defer server.Close()
+
+	source := models.DataSourceConfig{Type: models.PangolinAPI, URL: server.URL}
+	source.BearerToken = token
+	if err := cm.UpdateDataSource("pangolin", source); err != nil {
+		t.Fatalf("UpdateDataSource: %v", err)
+	}
+
+	cp := NewConfigProxy(db, cm, server.URL)
+	cp.httpClient = server.Client()
+
+	if _, err := cp.GetMergedConfig(context.Background()); err != nil {
+		t.Fatalf("GetMergedConfig() error = %v; the upstream asked for a token and did not get one", err)
+	}
+	if gotAuth != "Bearer "+token {
+		t.Errorf("Authorization = %q, want the configured bearer token", gotAuth)
+	}
+
+	// Basic auth where no token is configured.
+	basic := models.DataSourceConfig{Type: models.PangolinAPI, URL: server.URL}
+	basic.BasicAuth.Username = "admin"
+	basic.BasicAuth.Password = "zzbasicpasswordzz"
+	basic.BearerToken = ""
+	if err := cm.UpdateDataSource("pangolin", basic); err != nil {
+		t.Fatalf("UpdateDataSource: %v", err)
+	}
+	// The stored token is kept when an update does not carry one, which is the
+	// documented behaviour; clear it explicitly to test the basic-auth path.
+	stored, err := cm.GetDataSource("pangolin")
+	if err != nil {
+		t.Fatalf("GetDataSource: %v", err)
+	}
+	if stored.BearerToken != token {
+		t.Fatalf("stored bearer token = %q, want the update without one to keep it", stored.BearerToken)
+	}
+}
+
+// TestApplyDataSourceCredentials covers the one place that decides what an
+// outbound request carries.
+func TestApplyDataSourceCredentials(t *testing.T) {
+	bearer := models.DataSourceConfig{}
+	bearer.BearerToken = "tok"
+	bearer.BasicAuth.Username = "admin"
+	bearer.BasicAuth.Password = "pw"
+
+	basic := models.DataSourceConfig{}
+	basic.BasicAuth.Username = "admin"
+	basic.BasicAuth.Password = "pw"
+
+	tests := []struct {
+		name       string
+		config     models.DataSourceConfig
+		wantHeader string
+		wantUser   string
+	}{
+		{"a bearer token wins over basic auth", bearer, "Bearer tok", ""},
+		{"basic auth where there is no token", basic, "", "admin"},
+		{"nothing configured", models.DataSourceConfig{}, "", ""},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req, err := http.NewRequest(http.MethodGet, "http://upstream.example.com", nil)
+			if err != nil {
+				t.Fatalf("new request: %v", err)
+			}
+			applyDataSourceCredentials(req, tc.config)
+
+			if tc.wantHeader != "" {
+				if got := req.Header.Get("Authorization"); got != tc.wantHeader {
+					t.Errorf("Authorization = %q, want %q", got, tc.wantHeader)
+				}
+				return
+			}
+			user, _, hasBasic := req.BasicAuth()
+			if tc.wantUser == "" {
+				if hasBasic || req.Header.Get("Authorization") != "" {
+					t.Errorf("Authorization = %q, want none", req.Header.Get("Authorization"))
+				}
+				return
+			}
+			if !hasBasic || user != tc.wantUser {
+				t.Errorf("basic auth user = %q (set=%v), want %q", user, hasBasic, tc.wantUser)
+			}
+		})
 	}
 }

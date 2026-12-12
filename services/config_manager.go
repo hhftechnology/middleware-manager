@@ -264,7 +264,24 @@ func (cm *ConfigManager) GetDataSources() map[string]models.DataSourceConfig {
 	return sources
 }
 
-// UpdateDataSource updates a data source configuration
+// GetDataSource returns one stored data source by name.
+func (cm *ConfigManager) GetDataSource(name string) (models.DataSourceConfig, error) {
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
+
+	source, ok := cm.config.DataSources[name]
+	if !ok {
+		return models.DataSourceConfig{}, fmt.Errorf("data source %q is not configured", name)
+	}
+	return source, nil
+}
+
+// UpdateDataSource updates a data source configuration.
+//
+// A secret the caller did not send is kept, rather than cleared: the API
+// never hands a secret back, so a client that reads a configuration, edits the
+// URL and sends it again has no password to return, and clearing it would
+// silently drop the credential the upstream needs.
 func (cm *ConfigManager) UpdateDataSource(name string, config models.DataSourceConfig) error {
 	cm.mu.Lock()
 	defer cm.mu.Unlock()
@@ -277,13 +294,8 @@ func (cm *ConfigManager) UpdateDataSource(name string, config models.DataSourceC
 		newConfig.URL = strings.TrimSuffix(newConfig.URL, "/")
 	}
 
-	// Test the connection before saving
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	if err := cm.testDataSourceConnection(ctx, newConfig); err != nil {
-		log.Printf("Warning: Data source connection test failed: %v", err)
-		// Continue anyway but log the warning
+	if existing, ok := cm.config.DataSources[name]; ok {
+		newConfig = carryForwardSecrets(newConfig, existing)
 	}
 
 	// Update the config
@@ -295,6 +307,22 @@ func (cm *ConfigManager) UpdateDataSource(name string, config models.DataSourceC
 	}
 
 	return cm.saveConfig()
+}
+
+// carryForwardSecrets fills in each secret the incoming configuration left
+// empty from the one already stored.
+//
+// The marker the API used to return in place of a password counts as empty: a
+// client that read a configuration from an older release and sent it back
+// would otherwise save a password made of bullet characters.
+func carryForwardSecrets(incoming, existing models.DataSourceConfig) models.DataSourceConfig {
+	if incoming.BasicAuth.Password == "" || incoming.BasicAuth.Password == models.RedactedPassword {
+		incoming.BasicAuth.Password = existing.BasicAuth.Password
+	}
+	if incoming.BearerToken == "" {
+		incoming.BearerToken = existing.BearerToken
+	}
+	return incoming
 }
 
 // testDataSourceConnection tests the connection to a data source
@@ -317,10 +345,7 @@ func (cm *ConfigManager) testDataSourceConnection(ctx context.Context, config mo
 		return fmt.Errorf("failed to create request: %w", err)
 	}
 
-	// Add basic auth if configured
-	if config.BasicAuth.Username != "" {
-		req.SetBasicAuth(config.BasicAuth.Username, config.BasicAuth.Password)
-	}
+	applyDataSourceCredentials(req, config)
 
 	resp, err := client.Do(req)
 	if err != nil {

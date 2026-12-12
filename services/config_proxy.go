@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -210,8 +211,12 @@ func NewConfigProxy(db *database.DB, configManager *ConfigManager, pangolinURL s
 	}
 }
 
-// GetMergedConfig returns the merged Pangolin + MW-manager configuration
-func (cp *ConfigProxy) GetMergedConfig() (*ProxiedTraefikConfig, error) {
+// GetMergedConfig returns the merged upstream + MW-manager configuration.
+//
+// The context belongs to the request being served: Traefik's HTTP provider
+// polls this on a timer, and a poll that has gone away should not leave a
+// fetch of its own running.
+func (cp *ConfigProxy) GetMergedConfig(ctx context.Context) (*ProxiedTraefikConfig, error) {
 	// Try to use cached config
 	cp.cacheMutex.RLock()
 	if cp.cache != nil && time.Now().Before(cp.cacheExpiry) {
@@ -222,7 +227,7 @@ func (cp *ConfigProxy) GetMergedConfig() (*ProxiedTraefikConfig, error) {
 	cp.cacheMutex.RUnlock()
 
 	// Build the base config OUTSIDE the lock to avoid blocking readers
-	config, err := cp.baseConfig()
+	config, err := cp.baseConfig(ctx)
 	if err != nil {
 		// Return stale cache on error if available
 		if staleCache != nil {
@@ -272,13 +277,13 @@ func (cp *ConfigProxy) InvalidateCache() {
 // providers, so the base is empty and the response carries only what this
 // service defines. Asking Pangolin either way is what made every poll of a
 // standalone install answer 500 once Pangolin was absent.
-func (cp *ConfigProxy) baseConfig() (*ProxiedTraefikConfig, error) {
+func (cp *ConfigProxy) baseConfig(ctx context.Context) (*ProxiedTraefikConfig, error) {
 	if cp.activeSourceIsTraefik() {
 		config := &ProxiedTraefikConfig{}
 		cp.initializeConfigMaps(config)
 		return config, nil
 	}
-	return cp.fetchPangolinConfig()
+	return cp.fetchPangolinConfig(ctx)
 }
 
 // activeSourceIsTraefik reports whether the operator has put this instance in
@@ -287,10 +292,7 @@ func (cp *ConfigProxy) baseConfig() (*ProxiedTraefikConfig, error) {
 // error the caller can act on, where silently serving an empty configuration
 // would take every router offline.
 func (cp *ConfigProxy) activeSourceIsTraefik() bool {
-	if cp.configManager == nil {
-		return false
-	}
-	dsConfig, err := cp.configManager.GetActiveDataSourceConfig()
+	dsConfig, err := cp.activeDataSourceConfig()
 	if err != nil {
 		log.Printf("Warning: could not read the active data source, treating it as Pangolin: %v", err)
 		return false
@@ -298,8 +300,17 @@ func (cp *ConfigProxy) activeSourceIsTraefik() bool {
 	return dsConfig.Type == models.TraefikAPI
 }
 
+// activeDataSourceConfig reads the active data source, if there is a config
+// manager to read it from.
+func (cp *ConfigProxy) activeDataSourceConfig() (models.DataSourceConfig, error) {
+	if cp.configManager == nil {
+		return models.DataSourceConfig{}, errors.New("no config manager is attached to the proxy")
+	}
+	return cp.configManager.GetActiveDataSourceConfig()
+}
+
 // fetchPangolinConfig fetches the Traefik configuration from Pangolin API
-func (cp *ConfigProxy) fetchPangolinConfig() (*ProxiedTraefikConfig, error) {
+func (cp *ConfigProxy) fetchPangolinConfig(ctx context.Context) (*ProxiedTraefikConfig, error) {
 	// Use configured Pangolin URL or get from config manager
 	pangolinURL := cp.pangolinURL
 	if pangolinURL == "" {
@@ -325,7 +336,20 @@ func (cp *ConfigProxy) fetchPangolinConfig() (*ProxiedTraefikConfig, error) {
 		log.Printf("Fetching Pangolin config from: %s", url)
 	}
 
-	resp, err := cp.httpClient.Get(url)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, fmt.Errorf("failed to build the upstream request: %w", err)
+	}
+
+	// Pangolin asks for a bearer token on this endpoint whenever its own
+	// config_token is set, and answers 401 without one. The credentials live
+	// on the data source, so the proxy reads them from there rather than
+	// holding a second copy.
+	if dsConfig, dsErr := cp.activeDataSourceConfig(); dsErr == nil {
+		applyDataSourceCredentials(req, dsConfig)
+	}
+
+	resp, err := cp.httpClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("HTTP request failed: %w", err)
 	}

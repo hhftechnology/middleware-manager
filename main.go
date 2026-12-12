@@ -34,6 +34,7 @@ type Configuration struct {
 	EnableFileConfig        bool
 	AllowCORS               bool
 	CORSOrigin              string
+	AllowLocalDataSources   bool
 	ActiveDataSource        string
 	TraefikStaticConfigPath string
 }
@@ -160,6 +161,8 @@ func main() {
 		AllowCORS:   cfg.AllowCORS,
 		CORSOrigin:  cfg.CORSOrigin,
 		PangolinURL: cfg.PangolinAPIURL,
+
+		AllowLocalDataSources: cfg.AllowLocalDataSources,
 	}
 
 	server := api.NewServer(db, serverConfig, configManager, cfg.TraefikStaticConfigPath)
@@ -221,6 +224,11 @@ func loadConfiguration(debug bool) Configuration {
 	}
 
 	allowCORS := strings.EqualFold(getEnv("ALLOW_CORS", "false"), "true")
+	// Off by default: a data source address arrives in an unauthenticated
+	// request body, and pointing it at a loopback or metadata address is how
+	// an unauthenticated API becomes a way to reach the host's own services.
+	// A deployment on the host network needs it on.
+	allowLocalDataSources := strings.EqualFold(getEnv("ALLOW_LOCAL_DATA_SOURCES", "false"), "true")
 	enableFileConfig := strings.EqualFold(getEnv("ENABLE_FILE_CONFIG", "false"), "true")
 
 	if debugStr := getEnv("DEBUG", ""); debugStr != "" {
@@ -246,6 +254,7 @@ func loadConfiguration(debug bool) Configuration {
 		EnableFileConfig:        enableFileConfig,
 		AllowCORS:               allowCORS,
 		CORSOrigin:              getEnv("CORS_ORIGIN", ""),
+		AllowLocalDataSources:   allowLocalDataSources,
 		TraefikStaticConfigPath: getEnv("TRAEFIK_STATIC_CONFIG_PATH", "/etc/traefik/traefik.yml"),
 	}
 }

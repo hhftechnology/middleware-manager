@@ -55,7 +55,7 @@ func TestDataSourceHandlerGetAndSetActive(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	cm := testutil.NewTestConfigManager(t)
-	handler := NewDataSourceHandler(cm)
+	handler := NewDataSourceHandler(cm, true)
 
 	// Initial active should be pangolin
 	cActive, recActive := testutil.NewContext(t, http.MethodGet, "/api/datasource/active", nil)

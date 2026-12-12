@@ -46,6 +46,9 @@ type ServerConfig struct {
 	AllowCORS   bool
 	CORSOrigin  string
 	PangolinURL string // URL for Pangolin API (for config proxy)
+	// AllowLocalDataSources lets a data source point at a loopback,
+	// link-local or metadata address. Off unless the operator asks for it.
+	AllowLocalDataSources bool
 }
 
 // NewServer creates a new API server
@@ -87,7 +90,7 @@ func NewServer(dbWrapper *database.DB, config ServerConfig, configManager *servi
 	middlewareHandler := handlers.NewMiddlewareHandler(db)
 	resourceHandler := handlers.NewResourceHandler(db)
 	configHandler := handlers.NewConfigHandler(db)
-	dataSourceHandler := handlers.NewDataSourceHandler(configManager)
+	dataSourceHandler := handlers.NewDataSourceHandler(configManager, config.AllowLocalDataSources)
 	serviceHandler := handlers.NewServiceHandler(db)
 	// Initialize PluginHandler with ConfigManager for Traefik API access
 	pluginHandler := handlers.NewPluginHandler(db, traefikStaticConfigPath, configManager)
