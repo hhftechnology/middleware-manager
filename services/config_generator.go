@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/hhftechnology/middleware-manager/database"
+	"github.com/hhftechnology/middleware-manager/models"
 	"gopkg.in/yaml.v3"
 )
 
@@ -260,7 +261,7 @@ func (cg *ConfigGenerator) processMTLSOptions(config *TraefikConfig) error {
 
 	// 1. Add TLS options with VerifyClientCertIfGiven
 	// This allows clients WITHOUT certs to still connect (plugin handles validation)
-	config.TLS.Options[mtlsVerifyOption] = map[string]interface{}{
+	options := map[string]interface{}{
 		"clientAuth": map[string]interface{}{
 			"caFiles":        []string{caCertPath},
 			"clientAuthType": "VerifyClientCertIfGiven",
@@ -268,6 +269,10 @@ func (cg *ConfigGenerator) processMTLSOptions(config *TraefikConfig) error {
 		"minVersion": "VersionTLS12",
 		"sniStrict":  true,
 	}
+	if postQuantumOnly(cg.db) {
+		models.RequirePostQuantum(options)
+	}
+	config.TLS.Options[mtlsVerifyOption] = options
 
 	// 2. Add the mtls-auth middleware using mtlswhitelist plugin
 	pluginConfig := map[string]interface{}{

@@ -28,21 +28,21 @@ func NewSecurityHandler(db *sql.DB, configManager *services.ConfigManager) *Secu
 // GetConfig returns the current security configuration
 func (h *SecurityHandler) GetConfig(w http.ResponseWriter, r *http.Request) {
 	var config models.SecurityConfig
-	var tlsHardeningEnabled, secureHeadersEnabled int
+	var tlsHardeningEnabled, secureHeadersEnabled, postQuantumOnly int
 
 	err := h.DB.QueryRowContext(r.Context(), `
 		SELECT id, tls_hardening_enabled, secure_headers_enabled,
 		       secure_headers_x_content_type_options, secure_headers_x_frame_options,
 		       secure_headers_x_xss_protection, secure_headers_hsts,
 		       secure_headers_referrer_policy, secure_headers_csp,
-		       secure_headers_permissions_policy, created_at, updated_at
+		       secure_headers_permissions_policy, COALESCE(post_quantum_only, 0), created_at, updated_at
 		FROM security_config WHERE id = 1
 	`).Scan(
 		&config.ID, &tlsHardeningEnabled, &secureHeadersEnabled,
 		&config.SecureHeaders.XContentTypeOptions, &config.SecureHeaders.XFrameOptions,
 		&config.SecureHeaders.XXSSProtection, &config.SecureHeaders.HSTS,
 		&config.SecureHeaders.ReferrerPolicy, &config.SecureHeaders.CSP,
-		&config.SecureHeaders.PermissionsPolicy, &config.CreatedAt, &config.UpdatedAt,
+		&config.SecureHeaders.PermissionsPolicy, &postQuantumOnly, &config.CreatedAt, &config.UpdatedAt,
 	)
 
 	if err != nil {
@@ -61,13 +61,14 @@ func (h *SecurityHandler) GetConfig(w http.ResponseWriter, r *http.Request) {
 	} else {
 		config.TLSHardeningEnabled = tlsHardeningEnabled == 1
 		config.SecureHeadersEnabled = secureHeadersEnabled == 1
+		config.PostQuantumOnly = postQuantumOnly == 1
 	}
 
 	httpjson.Write(w, http.StatusOK, config)
 }
 
 // setGlobalFlag turns one of the singleton security switches on or off. The
-// column is always one of the two constants below, never input.
+// column is always one of the constants below, never input.
 func (h *SecurityHandler) setGlobalFlag(w http.ResponseWriter, r *http.Request, column string, enabled bool, done, failure string) {
 	_, err := h.DB.ExecContext(r.Context(),
 		"UPDATE security_config SET "+column+" = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1", boolToInt(enabled))
@@ -86,6 +87,20 @@ func (h *SecurityHandler) EnableTLSHardening(w http.ResponseWriter, r *http.Requ
 // DisableTLSHardening disables TLS hardening globally
 func (h *SecurityHandler) DisableTLSHardening(w http.ResponseWriter, r *http.Request) {
 	h.setGlobalFlag(w, r, "tls_hardening_enabled", false, "TLS hardening disabled", "Failed to disable TLS hardening")
+}
+
+// EnablePostQuantumOnly makes the TLS options this service creates accept
+// only post-quantum key exchange. Clients that cannot do it, older browsers
+// and most scripts and monitors today, are refused on routers using them.
+// Pangolin's own options are not affected.
+func (h *SecurityHandler) EnablePostQuantumOnly(w http.ResponseWriter, r *http.Request) {
+	h.setGlobalFlag(w, r, "post_quantum_only", true, "Post-quantum only enabled", "Failed to enable post-quantum only")
+}
+
+// DisablePostQuantumOnly lets the TLS options this service creates offer
+// post-quantum key exchange first and still serve classical clients.
+func (h *SecurityHandler) DisablePostQuantumOnly(w http.ResponseWriter, r *http.Request) {
+	h.setGlobalFlag(w, r, "post_quantum_only", false, "Post-quantum only disabled", "Failed to disable post-quantum only")
 }
 
 // EnableSecureHeaders enables secure headers globally

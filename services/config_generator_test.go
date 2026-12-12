@@ -1,6 +1,7 @@
 package services
 
 import (
+	"encoding/json"
 	"maps"
 	"os"
 	"path/filepath"
@@ -406,6 +407,66 @@ func TestConfigGeneratorStartRewritesOnEachTick(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			synctest.Test(t, tt.run)
+		})
+	}
+}
+
+// TestConfigGeneratorMTLSOptionKeyExchange checks the key exchange of the
+// mTLS option in the written file follows the post-quantum-only switch, as
+// the proxy's does: Go's defaults with it off, post-quantum alone with it on.
+func TestConfigGeneratorMTLSOptionKeyExchange(t *testing.T) {
+	tests := []struct {
+		name       string
+		statements []string
+		want       string
+	}{
+		{
+			name: "switch off",
+			want: `{"clientAuth":{"caFiles":["/certs/ca.pem"],"clientAuthType":"VerifyClientCertIfGiven"},"minVersion":"VersionTLS12","sniStrict":true}`,
+		},
+		{
+			name:       "switch on",
+			statements: []string{`UPDATE security_config SET post_quantum_only = 1 WHERE id = 1`},
+			want:       `{"clientAuth":{"caFiles":["/certs/ca.pem"],"clientAuthType":"VerifyClientCertIfGiven"},"curvePreferences":["X25519MLKEM768"],"minVersion":"VersionTLS13","sniStrict":true}`,
+		},
+		{
+			name:       "settings unreadable keeps Go's defaults",
+			statements: []string{`ALTER TABLE security_config RENAME TO security_config_moved`},
+			want:       `{"clientAuth":{"caFiles":["/certs/ca.pem"],"clientAuthType":"VerifyClientCertIfGiven"},"minVersion":"VersionTLS12","sniStrict":true}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db := newTestDB(t)
+			statements := append([]string{`UPDATE mtls_config SET enabled = 1, ca_cert_path = '/certs/ca.pem'`}, tt.statements...)
+			for _, s := range statements {
+				if _, err := db.Exec(s); err != nil {
+					t.Fatalf("%s: %v", s, err)
+				}
+			}
+			confDir := t.TempDir()
+			if err := NewConfigGenerator(db, confDir, newTestConfigManager(t), true).generateConfig(); err != nil {
+				t.Fatalf("generateConfig() error = %v", err)
+			}
+			written, err := os.ReadFile(filepath.Join(confDir, "resource-overrides.yml"))
+			if err != nil {
+				t.Fatalf("read generated config: %v", err)
+			}
+			var got struct {
+				TLS struct {
+					Options map[string]interface{} `yaml:"options"`
+				} `yaml:"tls"`
+			}
+			if err := yaml.Unmarshal(written, &got); err != nil {
+				t.Fatalf("unmarshal: %v\n%s", err, written)
+			}
+			raw, err := json.Marshal(got.TLS.Options[mtlsVerifyOption])
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(raw) != tt.want {
+				t.Errorf("%s =\n%s\nwant\n%s", mtlsVerifyOption, raw, tt.want)
+			}
 		})
 	}
 }

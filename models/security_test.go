@@ -1,6 +1,7 @@
 package models
 
 import (
+	"encoding/json"
 	"testing"
 )
 
@@ -60,11 +61,44 @@ func TestTLSHardeningOptions(t *testing.T) {
 		t.Errorf("len(cipherSuites) = %d, want 6", len(ciphers))
 	}
 
-	curves, ok := opts["curvePreferences"].([]string)
-	if !ok {
-		t.Fatal("curvePreferences should be []string")
+	// A curve list replaces Go's defaults, and a list of classical curves
+	// alone turns post-quantum key exchange off.
+	if curves, ok := opts["curvePreferences"]; ok {
+		t.Errorf("curvePreferences = %v, want none so Go's post-quantum defaults apply", curves)
 	}
-	if len(curves) != 3 {
-		t.Errorf("len(curvePreferences) = %d, want 3", len(curves))
+}
+
+func TestRequirePostQuantum(t *testing.T) {
+	tests := []struct {
+		name string
+		opts map[string]interface{}
+		want string
+	}{
+		{
+			name: "hardened options",
+			opts: TLSHardeningOptions(),
+			want: `{"curvePreferences":["X25519MLKEM768"],"maxVersion":"VersionTLS13","minVersion":"VersionTLS13","sniStrict":true}`,
+		},
+		{
+			name: "client certificate options keep their client authentication",
+			opts: map[string]interface{}{
+				"clientAuth": map[string]interface{}{"caFiles": []string{"/certs/ca.pem"}, "clientAuthType": "VerifyClientCertIfGiven"},
+				"minVersion": "VersionTLS12",
+				"sniStrict":  true,
+			},
+			want: `{"clientAuth":{"caFiles":["/certs/ca.pem"],"clientAuthType":"VerifyClientCertIfGiven"},"curvePreferences":["X25519MLKEM768"],"minVersion":"VersionTLS13","sniStrict":true}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			RequirePostQuantum(tt.opts)
+			raw, err := json.Marshal(tt.opts)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(raw) != tt.want {
+				t.Errorf("options =\n%s\nwant\n%s", raw, tt.want)
+			}
+		})
 	}
 }

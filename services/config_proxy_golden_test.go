@@ -102,6 +102,11 @@ func TestConfigProxyServesPangolinUnchangedWithoutOverrides(t *testing.T) {
 				`UPDATE security_config SET tls_hardening_enabled = 1, secure_headers_enabled = 1 WHERE id = 1`},
 		},
 		{
+			name: "post-quantum only with no resource opted in",
+			statements: []string{
+				`UPDATE security_config SET post_quantum_only = 1 WHERE id = 1`},
+		},
+		{
 			name:       "per-resource secure headers while the global switch is off",
 			statements: []string{`UPDATE resources SET secure_headers_enabled = 1`},
 		},

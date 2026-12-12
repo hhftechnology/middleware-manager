@@ -51,7 +51,7 @@ func (cp *ConfigProxy) applyResourceOverrides(config *ProxiedTraefikConfig, stat
 		}
 
 		// Build middleware list (mTLS first, then secure headers, then custom headers, then assigned)
-		newMiddlewares := cp.applyRouterTLS(config, state, resource, routerKey, router, mtlsCfg)
+		newMiddlewares := cp.applyRouterTLS(config, state, resource, routerKey, router, mtlsCfg, securityCfg != nil && securityCfg.PostQuantumOnly)
 
 		// Add secure headers middleware if enabled for this resource
 		if resource.SecureHeadersEnabled && securityCfg != nil && securityCfg.SecureHeadersEnabled {

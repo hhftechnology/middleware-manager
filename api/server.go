@@ -264,6 +264,8 @@ func (s *Server) setupRoutes(uiPath string) {
 	s.handle(http.MethodGet, "/api/security/config", s.securityHandler.GetConfig)
 	s.handle(http.MethodPut, "/api/security/tls-hardening/enable", s.securityHandler.EnableTLSHardening)
 	s.handle(http.MethodPut, "/api/security/tls-hardening/disable", s.securityHandler.DisableTLSHardening)
+	s.handle(http.MethodPut, "/api/security/post-quantum-only/enable", s.securityHandler.EnablePostQuantumOnly)
+	s.handle(http.MethodPut, "/api/security/post-quantum-only/disable", s.securityHandler.DisablePostQuantumOnly)
 	s.handle(http.MethodPut, "/api/security/secure-headers/enable", s.securityHandler.EnableSecureHeaders)
 	s.handle(http.MethodPut, "/api/security/secure-headers/disable", s.securityHandler.DisableSecureHeaders)
 	s.handle(http.MethodPut, "/api/security/secure-headers/config", s.securityHandler.UpdateSecureHeadersConfig)

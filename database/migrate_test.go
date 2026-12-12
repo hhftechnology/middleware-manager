@@ -43,7 +43,22 @@ CREATE TABLE mtls_config (
 );
 INSERT INTO resources (id, host, service_id, org_id, site_id) VALUES ('r1', 'app.example.com', 's1', 'org', 'site');
 INSERT INTO services (id, name, type, config) VALUES ('s1', 's1', 'loadBalancer', '{}');
+CREATE TABLE security_config (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    tls_hardening_enabled INTEGER DEFAULT 0,
+    secure_headers_enabled INTEGER DEFAULT 0,
+    secure_headers_x_content_type_options TEXT DEFAULT 'nosniff',
+    secure_headers_x_frame_options TEXT DEFAULT 'SAMEORIGIN',
+    secure_headers_x_xss_protection TEXT DEFAULT '1; mode=block',
+    secure_headers_hsts TEXT DEFAULT 'max-age=31536000; includeSubDomains',
+    secure_headers_referrer_policy TEXT DEFAULT 'strict-origin-when-cross-origin',
+    secure_headers_csp TEXT DEFAULT '',
+    secure_headers_permissions_policy TEXT DEFAULT '',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
 INSERT INTO mtls_config (id) VALUES (1);
+INSERT INTO security_config (id, tls_hardening_enabled) VALUES (1, 1);
 `
 
 // writeOlderDatabase creates a database at path as an earlier release left
@@ -93,8 +108,9 @@ func TestInitDB_UpgradesAnOlderSchema(t *testing.T) {
 			"mtls_reject_code", "mtls_refresh_interval", "mtls_external_data",
 			"tls_hardening_enabled", "secure_headers_enabled", "pangolin_router_id",
 		},
-		"services":    {"status", "source_type"},
-		"mtls_config": {"middleware_rules", "middleware_request_headers", "middleware_reject_message", "middleware_refresh_interval"},
+		"services":        {"status", "source_type"},
+		"mtls_config":     {"middleware_rules", "middleware_request_headers", "middleware_reject_message", "middleware_refresh_interval"},
+		"security_config": {"post_quantum_only"},
 	}
 
 	// The second start finds everything in place and must change nothing.
@@ -131,6 +147,15 @@ func TestInitDB_UpgradesAnOlderSchema(t *testing.T) {
 			}
 			if status != "active" {
 				t.Errorf("s1 status = %q, want active", status)
+			}
+			// The switch starts off, and the settings already there are kept.
+			var hardening, pqOnly int
+			if err := db.QueryRow(`SELECT tls_hardening_enabled, post_quantum_only FROM security_config WHERE id = 1`).
+				Scan(&hardening, &pqOnly); err != nil {
+				t.Fatalf("read security_config: %v", err)
+			}
+			if hardening != 1 || pqOnly != 0 {
+				t.Errorf("security_config = (%d, %d), want (1, 0)", hardening, pqOnly)
 			}
 
 			for _, index := range []string{"idx_resources_pangolin_router_id", "idx_resources_host", "idx_services_status"} {
@@ -236,3 +261,32 @@ func TestInitDB_MigrationsFile(t *testing.T) {
 }
 
 func ptr(s string) *string { return &s }
+
+// TestAddSecurityPostQuantumColumnFailures covers the two ways adding the
+// switch can fail: the check cannot run, or the table is not there to alter.
+func TestAddSecurityPostQuantumColumnFailures(t *testing.T) {
+	tests := []struct {
+		name  string
+		close bool
+		want  string
+	}{
+		{name: "database closed", close: true, want: "failed to check if security_config.post_quantum_only exists"},
+		{name: "no security_config table", want: "failed to add security_config.post_quantum_only"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			raw, err := sql.Open("sqlite3", sqliteDSN(filepath.Join(t.TempDir(), "empty.db")))
+			if err != nil {
+				t.Fatalf("open: %v", err)
+			}
+			defer raw.Close()
+			if tt.close {
+				_ = raw.Close()
+			}
+			err = addSecurityPostQuantumColumn(raw)
+			if err == nil || !strings.HasPrefix(err.Error(), tt.want) {
+				t.Errorf("err = %v, want %q", err, tt.want)
+			}
+		})
+	}
+}

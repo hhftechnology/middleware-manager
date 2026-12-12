@@ -6,12 +6,16 @@ import (
 
 // SecurityConfig represents the global security configuration (singleton)
 type SecurityConfig struct {
-	ID                   int                 `json:"id"`
-	TLSHardeningEnabled  bool                `json:"tls_hardening_enabled"`
-	SecureHeadersEnabled bool                `json:"secure_headers_enabled"`
-	SecureHeaders        SecureHeadersConfig `json:"secure_headers"`
-	CreatedAt            time.Time           `json:"created_at"`
-	UpdatedAt            time.Time           `json:"updated_at"`
+	ID                   int  `json:"id"`
+	TLSHardeningEnabled  bool `json:"tls_hardening_enabled"`
+	SecureHeadersEnabled bool `json:"secure_headers_enabled"`
+	// PostQuantumOnly makes the TLS options this service creates refuse any
+	// client that cannot do post-quantum key exchange. Pangolin's options
+	// are never changed by it.
+	PostQuantumOnly bool                `json:"post_quantum_only"`
+	SecureHeaders   SecureHeadersConfig `json:"secure_headers"`
+	CreatedAt       time.Time           `json:"created_at"`
+	UpdatedAt       time.Time           `json:"updated_at"`
 }
 
 // SecureHeadersConfig represents configurable security headers
@@ -71,7 +75,10 @@ type UpdateResourceSecurityRequest struct {
 	Enabled bool `json:"enabled"`
 }
 
-// TLSHardeningOptions returns the TLS options for hardened security
+// TLSHardeningOptions returns the TLS options for hardened security. It sets
+// no curvePreferences: any list replaces Go's defaults, which offer
+// post-quantum key exchange (X25519MLKEM768) first, and a list of classical
+// curves turns it off.
 func TLSHardeningOptions() map[string]interface{} {
 	return map[string]interface{}{
 		"minVersion": "VersionTLS12",
@@ -85,10 +92,23 @@ func TLSHardeningOptions() map[string]interface{} {
 			"TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256",
 			"TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256",
 		},
-		"curvePreferences": []string{
-			"X25519",
-			"CurveP384",
-			"CurveP521",
-		},
 	}
+}
+
+// PostQuantumKeyExchange is the one key exchange a post-quantum-only TLS
+// option allows: X25519 combined with ML-KEM-768. Go offers it first by
+// default, and Traefik 3.6 and 3.8 both accept it by this name. The other
+// hybrid names are refused by Traefik 3.6, which then drops every router
+// that names the option.
+const PostQuantumKeyExchange = "X25519MLKEM768"
+
+// RequirePostQuantum turns a TLS option this service creates into one that
+// accepts only post-quantum key exchange. That needs TLS 1.3, and TLS 1.3
+// does not read cipherSuites, so the list is removed rather than left to
+// suggest it still applies. A client that cannot do X25519MLKEM768 is
+// refused at the handshake.
+func RequirePostQuantum(opts map[string]interface{}) {
+	opts["minVersion"] = "VersionTLS13"
+	opts["curvePreferences"] = []string{PostQuantumKeyExchange}
+	delete(opts, "cipherSuites")
 }

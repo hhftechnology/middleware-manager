@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/api/version` reports the running release, commit, build time and Go version.
 - `/api/traefik-config/status` carries `warnings`: each override the configuration endpoint did not apply, with the resource, the router, a code (`pangolin_mtls`, `upstream_tls_options`, `router_without_tls` or `name_in_use`) and the reason.
 - `/api/traefik-config/status` warns with `file_provider_reference`, naming the chain in `middleware`, about a chain member that names one of this service's middlewares with `@file` while `ENABLE_FILE_CONFIG` is off. Traefik finds no such middleware and drops every router that uses the chain. The reference is still served as written, since a file provider of your own may declare it (#93).
+- `PUT /api/security/post-quantum-only/enable` and `/disable` switch the TLS options this service creates to post-quantum key exchange only: TLS 1.3 with `X25519MLKEM768`, so a client that cannot do it is refused at the handshake. It is off by default, is reported as `post_quantum_only` by `/api/security/config`, and covers the file provider's mTLS option too. Pangolin's own TLS options are never changed. Checked against Traefik 3.6.25 and 3.8.2; a Traefik built with Go older than 1.24 does not know the name.
 - A data source can carry a bearer token. Pangolin requires one on `/api/v1/traefik-config` whenever its own `traefik.config_token` is set and answers 401 without it, so a self-hosted deployment behind that setting can now be read. The token, and basic-auth credentials, are applied by one code path shared by the configuration endpoint, the resource and service watchers and the connection test.
 - `/api/version` reports the commit and build time the binary was stamped with, which the Makefile, the container build and CI now set.
 - `ALLOW_LOCAL_DATA_SOURCES` allows a data source to point at a loopback, link-local or metadata address. It is off by default and is needed only by a deployment where Traefik or Pangolin is reached over the host network.
@@ -23,6 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The hardened TLS and mTLS options this service creates (`mm-tls-hardened`, `mm-mtls-verify`) no longer list `X25519`, `CurveP384` and `CurveP521` as their only curves. That list replaced Traefik's defaults and turned post-quantum key exchange off; without it a client that offers `X25519MLKEM768` gets it, and classical clients are still served.
 - Builds target Go 1.27 with `GOTOOLCHAIN=local`, replacing Go 1.24 and the pinned toolchain directive.
 - Continuous integration runs tests, lint and build on Go 1.27.5 instead of Go 1.22.
 - The unreachable-code check no longer counts tests as callers, so a function only a test reaches now fails the build.

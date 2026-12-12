@@ -225,6 +225,8 @@ func walk() []call {
 		{route: "GET /api/security/config", path: "/api/security/config", want: ok},
 		{route: "PUT /api/security/tls-hardening/enable", path: "/api/security/tls-hardening/enable", want: ok},
 		{route: "PUT /api/security/tls-hardening/disable", path: "/api/security/tls-hardening/disable", want: ok},
+		{route: "PUT /api/security/post-quantum-only/enable", path: "/api/security/post-quantum-only/enable", want: ok},
+		{route: "PUT /api/security/post-quantum-only/disable", path: "/api/security/post-quantum-only/disable", want: ok},
 		{route: "PUT /api/security/secure-headers/enable", path: "/api/security/secure-headers/enable", want: ok},
 		{route: "PUT /api/security/secure-headers/config", path: "/api/security/secure-headers/config", body: `{"x_frame_options":"DENY"}`, want: ok},
 		{route: "PUT /api/security/secure-headers/disable", path: "/api/security/secure-headers/disable", want: ok},

@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"log/slog"
 
+	"github.com/hhftechnology/middleware-manager/database"
 	"github.com/hhftechnology/middleware-manager/models"
 )
 
@@ -69,7 +71,10 @@ func (cp *ConfigProxy) loadGlobalMTLSConfig() (*mtlsConfigData, error) {
 // resource's router, and returns the middleware mutual TLS adds to it. It
 // does nothing to a router whose TLS the upstream already chose, and warns
 // instead: Pangolin's own mutual TLS is left exactly as Pangolin set it.
-func (cp *ConfigProxy) applyRouterTLS(config *ProxiedTraefikConfig, state *mergeState, resource *resourceData, routerKey string, router map[string]interface{}, mtlsCfg *mtlsConfigData) []string {
+//
+// postQuantumOnly makes the option it sets accept only post-quantum key
+// exchange. It changes this service's options only, never the upstream's.
+func (cp *ConfigProxy) applyRouterTLS(config *ProxiedTraefikConfig, state *mergeState, resource *resourceData, routerKey string, router map[string]interface{}, mtlsCfg *mtlsConfigData, postQuantumOnly bool) []string {
 	wantMTLS := resource.MTLSEnabled && mtlsCfg != nil
 	// Hardened TLS applies when mTLS does not, because the mTLS option is
 	// already hardened.
@@ -84,7 +89,11 @@ func (cp *ConfigProxy) applyRouterTLS(config *ProxiedTraefikConfig, state *merge
 	tlsConfig := router["tls"].(map[string]interface{})
 
 	if wantHardening {
-		if state.add(config.TLS.Options, objectKindTLSOption, tlsHardenedOption, resource.ID, models.TLSHardeningOptions()) {
+		options := models.TLSHardeningOptions()
+		if postQuantumOnly {
+			models.RequirePostQuantum(options)
+		}
+		if state.add(config.TLS.Options, objectKindTLSOption, tlsHardenedOption, resource.ID, options) {
 			tlsConfig["options"] = tlsHardenedOption
 		}
 		return nil
@@ -96,7 +105,11 @@ func (cp *ConfigProxy) applyRouterTLS(config *ProxiedTraefikConfig, state *merge
 	if !optionFree || !middlewareFree {
 		return nil
 	}
-	state.add(config.TLS.Options, objectKindTLSOption, mtlsVerifyOption, resource.ID, mtlsVerifyOptions(mtlsCfg))
+	options := mtlsVerifyOptions(mtlsCfg)
+	if postQuantumOnly {
+		models.RequirePostQuantum(options)
+	}
+	state.add(config.TLS.Options, objectKindTLSOption, mtlsVerifyOption, resource.ID, options)
 	state.add(config.HTTP.Middlewares, objectKindMiddleware, name, resource.ID, entry)
 	tlsConfig["options"] = mtlsVerifyOption
 	return []string{name}
@@ -104,7 +117,8 @@ func (cp *ConfigProxy) applyRouterTLS(config *ProxiedTraefikConfig, state *merge
 
 // mtlsVerifyOptions asks a client for a certificate signed by the configured
 // CA and leaves the decision to the resource's mtlswhitelist middleware, with
-// hardened protocol versions, ciphers and curves.
+// hardened protocol versions and ciphers. It sets no curve list, for the
+// reason TLSHardeningOptions gives.
 func mtlsVerifyOptions(mtlsCfg *mtlsConfigData) map[string]interface{} {
 	return map[string]interface{}{
 		"clientAuth": map[string]interface{}{
@@ -121,11 +135,6 @@ func mtlsVerifyOptions(mtlsCfg *mtlsConfigData) map[string]interface{} {
 			"TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384",
 			"TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256",
 			"TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256",
-		},
-		"curvePreferences": []string{
-			"X25519",
-			"CurveP384",
-			"CurveP521",
 		},
 	}
 }
@@ -176,4 +185,17 @@ func (cp *ConfigProxy) sanitizeMTLSWhitelist(config *ProxiedTraefikConfig, ours 
 			}
 		}
 	}
+}
+
+// postQuantumOnly reads the post-quantum-only switch for the file writer. A
+// setting that cannot be read counts as off, which leaves Go's defaults:
+// post-quantum key exchange first, classical clients still served.
+func postQuantumOnly(db *database.DB) bool {
+	var on int
+	err := db.QueryRow(`SELECT COALESCE(post_quantum_only, 0) FROM security_config WHERE id = 1`).Scan(&on)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		slog.Warn("the post-quantum-only setting could not be read, so the mTLS option allows classical key exchange too",
+			slog.String("error", err.Error()))
+	}
+	return on == 1
 }

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"fmt"
 	"log"
+	"log/slog"
 )
 
 // addMTLSMiddlewareColumns adds the mtlswhitelist middleware settings to mtls_config.
@@ -86,5 +87,27 @@ func addServiceSyncColumns(db *sql.DB) error {
 	if _, err := db.Exec("CREATE INDEX IF NOT EXISTS idx_services_status ON services(status)"); err != nil {
 		return fmt.Errorf("failed to create index: %w", err)
 	}
+	return nil
+}
+
+// addSecurityPostQuantumColumn adds the post-quantum-only switch to
+// security_config, off, so an upgrade leaves the TLS options this service
+// creates as they were apart from the curve list removed in 5.0.0.
+func addSecurityPostQuantumColumn(db *sql.DB) error {
+	var has bool
+	if err := db.QueryRow(`
+		SELECT COUNT(*) > 0
+		FROM pragma_table_info('security_config')
+		WHERE name = 'post_quantum_only'
+	`).Scan(&has); err != nil {
+		return fmt.Errorf("failed to check if security_config.post_quantum_only exists: %w", err)
+	}
+	if has {
+		return nil
+	}
+	if _, err := db.Exec("ALTER TABLE security_config ADD COLUMN post_quantum_only INTEGER DEFAULT 0"); err != nil {
+		return fmt.Errorf("failed to add security_config.post_quantum_only: %w", err)
+	}
+	slog.Info("database upgraded: added the post-quantum-only setting, off")
 	return nil
 }

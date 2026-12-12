@@ -62,6 +62,7 @@ type resourceData struct {
 type securityConfigData struct {
 	TLSHardeningEnabled  bool
 	SecureHeadersEnabled bool
+	PostQuantumOnly      bool
 	SecureHeaders        models.SecureHeadersConfig
 }
 
@@ -204,7 +205,7 @@ func (cp *ConfigProxy) fetchResourceData() ([]*resourceData, error) {
 
 // loadSecurityConfig loads global security configuration from the database
 func (cp *ConfigProxy) loadSecurityConfig() (*securityConfigData, error) {
-	var tlsHardeningEnabled, secureHeadersEnabled int
+	var tlsHardeningEnabled, secureHeadersEnabled, postQuantumOnly int
 	var xContentTypeOptions, xFrameOptions, xXSSProtection, hsts, referrerPolicy, csp, permissionsPolicy string
 
 	err := cp.db.QueryRow(`
@@ -212,14 +213,14 @@ func (cp *ConfigProxy) loadSecurityConfig() (*securityConfigData, error) {
 		       secure_headers_x_content_type_options, secure_headers_x_frame_options,
 		       secure_headers_x_xss_protection, secure_headers_hsts,
 		       secure_headers_referrer_policy, secure_headers_csp,
-		       secure_headers_permissions_policy
+		       secure_headers_permissions_policy, COALESCE(post_quantum_only, 0)
 		FROM security_config WHERE id = 1
 	`).Scan(
 		&tlsHardeningEnabled, &secureHeadersEnabled,
 		&xContentTypeOptions, &xFrameOptions,
 		&xXSSProtection, &hsts,
 		&referrerPolicy, &csp,
-		&permissionsPolicy,
+		&permissionsPolicy, &postQuantumOnly,
 	)
 
 	if err != nil {
@@ -237,6 +238,7 @@ func (cp *ConfigProxy) loadSecurityConfig() (*securityConfigData, error) {
 	return &securityConfigData{
 		TLSHardeningEnabled:  tlsHardeningEnabled == 1,
 		SecureHeadersEnabled: secureHeadersEnabled == 1,
+		PostQuantumOnly:      postQuantumOnly == 1,
 		SecureHeaders: models.SecureHeadersConfig{
 			XContentTypeOptions: xContentTypeOptions,
 			XFrameOptions:       xFrameOptions,

@@ -103,6 +103,8 @@ var wantRoutes = []route{
 	{"PUT", "/api/resources/{id}/config/tcp"},
 	{"PUT", "/api/resources/{id}/config/tls"},
 	{"PUT", "/api/resources/{id}/config/tls-hardening"},
+	{"PUT", "/api/security/post-quantum-only/disable"},
+	{"PUT", "/api/security/post-quantum-only/enable"},
 	{"PUT", "/api/security/secure-headers/config"},
 	{"PUT", "/api/security/secure-headers/disable"},
 	{"PUT", "/api/security/secure-headers/enable"},
