@@ -7,24 +7,12 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/hhftechnology/middleware-manager/internal/buildinfo"
 )
 
-// Version is the release this binary belongs to.
-//
-// It is a plain constant rather than something stamped at build time, because
-// the release number is a fact about the source: the changelog, the image tag
-// and this string have to agree, and a value injected by whoever ran the build
-// can disagree with the tree it was built from. Commit and BuildTime are the
-// opposite case and are injected.
-const Version = "5.0.0"
-
-// Commit and BuildTime are set with -ldflags -X at build time and left empty
-// otherwise, which is what a local `go build` or `go test` produces. An empty
-// value is reported as "unknown" rather than guessed at.
-var (
-	Commit    = ""
-	BuildTime = ""
-)
+// Version is the release this binary belongs to, re-exported from
+// internal/buildinfo so a client of this package does not have to import it.
+const Version = buildinfo.Version
 
 // readyCheckTimeout bounds the readiness probe. A probe that hangs is worse
 // than one that fails: an orchestrator waiting on it cannot tell the service is
@@ -92,17 +80,8 @@ func (s *Server) ready(c *gin.Context) {
 func (s *Server) version(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{
 		"version":    Version,
-		"commit":     orUnknown(Commit),
-		"built_at":   orUnknown(BuildTime),
+		"commit":     buildinfo.Revision(),
+		"built_at":   buildinfo.Built(),
 		"go_version": runtime.Version(),
 	})
-}
-
-// orUnknown reports a value that was never stamped as unknown rather than as
-// an empty string, which reads as a missing field.
-func orUnknown(value string) string {
-	if value == "" {
-		return "unknown"
-	}
-	return value
 }

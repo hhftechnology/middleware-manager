@@ -30,12 +30,21 @@ RUN go mod download
 # Copy the Go source code
 COPY . .
 
+# Stamped into the binary for /api/version. The image context excludes .git,
+# so Go cannot read these from the repository and they are passed in instead.
+ARG COMMIT=""
+ARG BUILD_TIME=""
+
 # Build a static binary. CGO_ENABLED=0 is what keeps it static; there is no
 # external linker involved, so no -extldflags is needed. go.mod and go.sum are
 # used as committed rather than rewritten by `go mod tidy`, so the image cannot
 # quietly build against different dependency versions than the tests did.
 RUN CGO_ENABLED=0 GOOS=linux \
-    go build -trimpath -ldflags="-s -w" -o middleware-manager .
+    go build -trimpath \
+    -ldflags="-s -w \
+      -X github.com/hhftechnology/middleware-manager/internal/buildinfo.Commit=${COMMIT} \
+      -X github.com/hhftechnology/middleware-manager/internal/buildinfo.BuildTime=${BUILD_TIME}" \
+    -o middleware-manager .
 
 # Final stage - minimal runtime image
 FROM alpine:3.18

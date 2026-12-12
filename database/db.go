@@ -8,6 +8,8 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/hhftechnology/middleware-manager/internal/buildinfo"
 )
 
 // DB is a wrapper around sql.DB
@@ -94,6 +96,14 @@ func InitDB(dbPath string) (*DB, error) {
 
 	log.Printf("Connected to database at %s", dbPath)
 
+	// Copy the database aside before this release's migrations touch it. A
+	// migration that cannot be undone is not run: the backup is the only way
+	// back to 4.x data if something about the upgrade turns out to be wrong.
+	if _, err := backupBeforeMigrating(db, dbPath, buildinfo.Version); err != nil {
+		db.Close()
+		return nil, err
+	}
+
 	// Run migrations
 	if err := runMigrations(db); err != nil {
 		db.Close() // Close the connection on failure
@@ -112,6 +122,12 @@ func InitDB(dbPath string) (*DB, error) {
 	// Run post-migration updates
 	if err := runPostMigrationUpdates(db); err != nil {
 		log.Printf("Warning: Error running post-migration updates: %v", err)
+	}
+
+	// Note which release this database has been migrated for, so the next
+	// start does not copy it aside again.
+	if err := recordMigratedVersion(db, buildinfo.Version); err != nil {
+		log.Printf("Warning: could not record the migrated version, so the next start will back the database up again: %v", err)
 	}
 
 	return dbWrapper, nil

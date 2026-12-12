@@ -6,6 +6,14 @@ DOCKER_REPO := hhftechnology
 DOCKER_TAG := latest
 GO_FILES := $(shell find . -name "*.go" -not -path "./vendor/*")
 
+# Stamped into the binary so /api/version reports what is running. A build
+# outside a git tree leaves them empty, and the endpoint then reports the
+# commit Go itself recorded, or "unknown".
+BUILDINFO := github.com/hhftechnology/middleware-manager/internal/buildinfo
+COMMIT := $(shell git rev-parse --short HEAD 2>/dev/null)
+BUILD_TIME := $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
+LDFLAGS := -s -w -X $(BUILDINFO).Commit=$(COMMIT) -X $(BUILDINFO).BuildTime=$(BUILD_TIME)
+
 # Default target
 all: build
 
@@ -21,7 +29,7 @@ build-ui:
 # toolchain is involved and the result runs on an image without a libc.
 build-backend:
 	@echo "Building backend..."
-	CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o $(APP_NAME) .
+	CGO_ENABLED=0 go build -trimpath -ldflags="$(LDFLAGS)" -o $(APP_NAME) .
 
 # Run the application
 run: build
