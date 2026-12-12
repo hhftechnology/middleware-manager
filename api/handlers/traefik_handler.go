@@ -3,7 +3,6 @@ package handlers
 import (
 	"context"
 	"database/sql"
-	"log"
 	"net/http"
 	"time"
 
@@ -50,8 +49,7 @@ func (h *TraefikHandler) getFetcher() (*services.TraefikFetcher, error) {
 func (h *TraefikHandler) GetOverview(c *gin.Context) {
 	fetcher, err := h.getFetcher()
 	if err != nil {
-		log.Printf("Error getting fetcher: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to get data source configuration")
+		ResponseWithErrorFor(c, http.StatusInternalServerError, "Failed to get data source configuration", err)
 		return
 	}
 
@@ -60,8 +58,7 @@ func (h *TraefikHandler) GetOverview(c *gin.Context) {
 
 	overview, err := fetcher.GetOverview(ctx)
 	if err != nil {
-		log.Printf("Error fetching Traefik overview: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to fetch Traefik overview")
+		ResponseWithErrorFor(c, http.StatusBadGateway, "Failed to fetch Traefik overview", err)
 		return
 	}
 
@@ -95,8 +92,7 @@ func (h *TraefikHandler) GetOverview(c *gin.Context) {
 func (h *TraefikHandler) GetVersion(c *gin.Context) {
 	fetcher, err := h.getFetcher()
 	if err != nil {
-		log.Printf("Error getting fetcher: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to get data source configuration")
+		ResponseWithErrorFor(c, http.StatusInternalServerError, "Failed to get data source configuration", err)
 		return
 	}
 
@@ -105,8 +101,7 @@ func (h *TraefikHandler) GetVersion(c *gin.Context) {
 
 	version, err := fetcher.GetVersion(ctx)
 	if err != nil {
-		log.Printf("Error fetching Traefik version: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to fetch Traefik version")
+		ResponseWithErrorFor(c, http.StatusBadGateway, "Failed to fetch Traefik version", err)
 		return
 	}
 
@@ -125,8 +120,7 @@ func (h *TraefikHandler) GetVersion(c *gin.Context) {
 func (h *TraefikHandler) GetEntrypoints(c *gin.Context) {
 	fetcher, err := h.getFetcher()
 	if err != nil {
-		log.Printf("Error getting fetcher: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to get data source configuration")
+		ResponseWithErrorFor(c, http.StatusInternalServerError, "Failed to get data source configuration", err)
 		return
 	}
 
@@ -135,8 +129,7 @@ func (h *TraefikHandler) GetEntrypoints(c *gin.Context) {
 
 	entrypoints, err := fetcher.GetEntrypoints(ctx)
 	if err != nil {
-		log.Printf("Error fetching Traefik entrypoints: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to fetch Traefik entrypoints")
+		ResponseWithErrorFor(c, http.StatusBadGateway, "Failed to fetch Traefik entrypoints", err)
 		return
 	}
 
@@ -147,8 +140,7 @@ func (h *TraefikHandler) GetEntrypoints(c *gin.Context) {
 func (h *TraefikHandler) GetRouters(c *gin.Context) {
 	fetcher, err := h.getFetcher()
 	if err != nil {
-		log.Printf("Error getting fetcher: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to get data source configuration")
+		ResponseWithErrorFor(c, http.StatusInternalServerError, "Failed to get data source configuration", err)
 		return
 	}
 
@@ -161,8 +153,7 @@ func (h *TraefikHandler) GetRouters(c *gin.Context) {
 	case "http", "":
 		routers, err := fetcher.GetTraefikRouters(ctx)
 		if err != nil {
-			log.Printf("Error fetching HTTP routers: %v", err)
-			ResponseWithError(c, http.StatusInternalServerError, "Failed to fetch HTTP routers")
+			ResponseWithErrorFor(c, http.StatusBadGateway, "Failed to fetch HTTP routers", err)
 			return
 		}
 		c.JSON(http.StatusOK, routers)
@@ -170,8 +161,7 @@ func (h *TraefikHandler) GetRouters(c *gin.Context) {
 	case "tcp":
 		routers, err := fetcher.GetTCPRouters(ctx)
 		if err != nil {
-			log.Printf("Error fetching TCP routers: %v", err)
-			ResponseWithError(c, http.StatusInternalServerError, "Failed to fetch TCP routers")
+			ResponseWithErrorFor(c, http.StatusBadGateway, "Failed to fetch TCP routers", err)
 			return
 		}
 		c.JSON(http.StatusOK, routers)
@@ -179,8 +169,7 @@ func (h *TraefikHandler) GetRouters(c *gin.Context) {
 	case "udp":
 		routers, err := fetcher.GetUDPRouters(ctx)
 		if err != nil {
-			log.Printf("Error fetching UDP routers: %v", err)
-			ResponseWithError(c, http.StatusInternalServerError, "Failed to fetch UDP routers")
+			ResponseWithErrorFor(c, http.StatusBadGateway, "Failed to fetch UDP routers", err)
 			return
 		}
 		c.JSON(http.StatusOK, routers)
@@ -188,8 +177,7 @@ func (h *TraefikHandler) GetRouters(c *gin.Context) {
 	case "all":
 		data, err := fetcher.FetchFullData(ctx)
 		if err != nil {
-			log.Printf("Error fetching all routers: %v", err)
-			ResponseWithError(c, http.StatusInternalServerError, "Failed to fetch routers")
+			ResponseWithErrorFor(c, http.StatusBadGateway, "Failed to fetch routers", err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{
@@ -212,8 +200,7 @@ func (h *TraefikHandler) GetRouters(c *gin.Context) {
 func (h *TraefikHandler) GetServices(c *gin.Context) {
 	fetcher, err := h.getFetcher()
 	if err != nil {
-		log.Printf("Error getting fetcher: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to get data source configuration")
+		ResponseWithErrorFor(c, http.StatusInternalServerError, "Failed to get data source configuration", err)
 		return
 	}
 
@@ -226,8 +213,7 @@ func (h *TraefikHandler) GetServices(c *gin.Context) {
 	case "http", "":
 		services, err := fetcher.GetTraefikServices(ctx)
 		if err != nil {
-			log.Printf("Error fetching HTTP services: %v", err)
-			ResponseWithError(c, http.StatusInternalServerError, "Failed to fetch HTTP services")
+			ResponseWithErrorFor(c, http.StatusBadGateway, "Failed to fetch HTTP services", err)
 			return
 		}
 		c.JSON(http.StatusOK, services)
@@ -235,8 +221,7 @@ func (h *TraefikHandler) GetServices(c *gin.Context) {
 	case "tcp":
 		services, err := fetcher.GetTCPServices(ctx)
 		if err != nil {
-			log.Printf("Error fetching TCP services: %v", err)
-			ResponseWithError(c, http.StatusInternalServerError, "Failed to fetch TCP services")
+			ResponseWithErrorFor(c, http.StatusBadGateway, "Failed to fetch TCP services", err)
 			return
 		}
 		c.JSON(http.StatusOK, services)
@@ -244,8 +229,7 @@ func (h *TraefikHandler) GetServices(c *gin.Context) {
 	case "udp":
 		services, err := fetcher.GetUDPServices(ctx)
 		if err != nil {
-			log.Printf("Error fetching UDP services: %v", err)
-			ResponseWithError(c, http.StatusInternalServerError, "Failed to fetch UDP services")
+			ResponseWithErrorFor(c, http.StatusBadGateway, "Failed to fetch UDP services", err)
 			return
 		}
 		c.JSON(http.StatusOK, services)
@@ -253,8 +237,7 @@ func (h *TraefikHandler) GetServices(c *gin.Context) {
 	case "all":
 		data, err := fetcher.FetchFullData(ctx)
 		if err != nil {
-			log.Printf("Error fetching all services: %v", err)
-			ResponseWithError(c, http.StatusInternalServerError, "Failed to fetch services")
+			ResponseWithErrorFor(c, http.StatusBadGateway, "Failed to fetch services", err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{
@@ -277,8 +260,7 @@ func (h *TraefikHandler) GetServices(c *gin.Context) {
 func (h *TraefikHandler) GetMiddlewares(c *gin.Context) {
 	fetcher, err := h.getFetcher()
 	if err != nil {
-		log.Printf("Error getting fetcher: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to get data source configuration")
+		ResponseWithErrorFor(c, http.StatusInternalServerError, "Failed to get data source configuration", err)
 		return
 	}
 
@@ -291,8 +273,7 @@ func (h *TraefikHandler) GetMiddlewares(c *gin.Context) {
 	case "http", "":
 		middlewares, err := fetcher.GetTraefikMiddlewares(ctx)
 		if err != nil {
-			log.Printf("Error fetching HTTP middlewares: %v", err)
-			ResponseWithError(c, http.StatusInternalServerError, "Failed to fetch HTTP middlewares")
+			ResponseWithErrorFor(c, http.StatusBadGateway, "Failed to fetch HTTP middlewares", err)
 			return
 		}
 		c.JSON(http.StatusOK, middlewares)
@@ -300,8 +281,7 @@ func (h *TraefikHandler) GetMiddlewares(c *gin.Context) {
 	case "tcp":
 		middlewares, err := fetcher.GetTCPMiddlewares(ctx)
 		if err != nil {
-			log.Printf("Error fetching TCP middlewares: %v", err)
-			ResponseWithError(c, http.StatusInternalServerError, "Failed to fetch TCP middlewares")
+			ResponseWithErrorFor(c, http.StatusBadGateway, "Failed to fetch TCP middlewares", err)
 			return
 		}
 		c.JSON(http.StatusOK, middlewares)
@@ -309,8 +289,7 @@ func (h *TraefikHandler) GetMiddlewares(c *gin.Context) {
 	case "all":
 		data, err := fetcher.FetchFullData(ctx)
 		if err != nil {
-			log.Printf("Error fetching all middlewares: %v", err)
-			ResponseWithError(c, http.StatusInternalServerError, "Failed to fetch middlewares")
+			ResponseWithErrorFor(c, http.StatusBadGateway, "Failed to fetch middlewares", err)
 			return
 		}
 		c.JSON(http.StatusOK, gin.H{
@@ -331,8 +310,7 @@ func (h *TraefikHandler) GetMiddlewares(c *gin.Context) {
 func (h *TraefikHandler) GetFullData(c *gin.Context) {
 	fetcher, err := h.getFetcher()
 	if err != nil {
-		log.Printf("Error getting fetcher: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to get data source configuration")
+		ResponseWithErrorFor(c, http.StatusInternalServerError, "Failed to get data source configuration", err)
 		return
 	}
 
@@ -341,8 +319,7 @@ func (h *TraefikHandler) GetFullData(c *gin.Context) {
 
 	data, err := fetcher.FetchFullData(ctx)
 	if err != nil {
-		log.Printf("Error fetching full Traefik data: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to fetch Traefik data")
+		ResponseWithErrorFor(c, http.StatusBadGateway, "Failed to fetch Traefik data", err)
 		return
 	}
 

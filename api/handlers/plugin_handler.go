@@ -77,14 +77,9 @@ func (h *PluginHandler) RefreshPluginFetcher() error {
 		return fmt.Errorf("failed to get data source config: %w", err)
 	}
 
-	// Only create fetcher for Traefik API type
-	if dsConfig.Type == models.TraefikAPI {
-		h.pluginFetcher = services.NewPluginFetcher(dsConfig)
-	} else {
-		// For Pangolin, we can also fetch plugins from the config
-		h.pluginFetcher = services.NewPluginFetcher(dsConfig)
-	}
-
+	// Either source can report plugins: Traefik from its API, Pangolin from
+	// the configuration it serves.
+	h.pluginFetcher = services.NewPluginFetcher(dsConfig)
 	return nil
 }
 
@@ -360,7 +355,9 @@ func (h *PluginHandler) RemovePlugin(c *gin.Context) {
 	traefikStaticConfig, err := h.readTraefikStaticConfig(cleanPath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			ResponseWithError(c, http.StatusNotFound, fmt.Sprintf("Traefik static configuration file not found at: %s", cleanPath))
+			// The path is the server's own, so it goes to the log, not to
+			// the caller.
+			ResponseWithErrorFor(c, http.StatusNotFound, "The Traefik static configuration file was not found.", err)
 		} else {
 			LogError(fmt.Sprintf("reading traefik static config file %s for removal", cleanPath), err)
 			ResponseWithError(c, http.StatusInternalServerError, "Failed to read Traefik static configuration file.")
