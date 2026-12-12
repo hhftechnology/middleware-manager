@@ -19,15 +19,6 @@ export const securityConfigSchema = z.object({
   post_quantum_only: z.boolean(),
   secure_headers: secureHeadersSchema,
 })
-export type SecurityConfig = z.infer<typeof securityConfigSchema>
-
-const duplicatesSchema = z.object({
-  has_duplicates: z.boolean(),
-  duplicates: z.array(z.object({ name: z.string(), provider: z.string() }).passthrough()).nullish(),
-  api_available: z.boolean(),
-  warning_message: z.string().optional(),
-})
-export type DuplicateCheck = z.infer<typeof duplicatesSchema>
 
 type Switch = 'tls-hardening' | 'post-quantum-only' | 'secure-headers'
 
@@ -37,6 +28,4 @@ export const securityApi = {
     request('PUT', `/api/security/${feature}/${enabled ? 'enable' : 'disable'}`, anyBody),
   setSecureHeaders: (headers: SecureHeaders) =>
     request('PUT', '/api/security/secure-headers/config', anyBody, { body: headers }),
-  checkDuplicates: (name: string, pluginName: string) =>
-    request('POST', '/api/security/check-duplicates', duplicatesSchema, { body: { name, plugin_name: pluginName } }),
 }

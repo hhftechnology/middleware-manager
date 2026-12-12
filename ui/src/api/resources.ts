@@ -68,12 +68,6 @@ export const resourcesApi = {
   removeExternal: (id: string, name: string) =>
     request('DELETE', `${base(id)}/external-middlewares/${encodeURIComponent(name)}`, anyBody),
 
-  setEntrypoints: (id: string, entrypoints: string) =>
-    request('PUT', `${base(id)}/config/http`, anyBody, { body: { entrypoints } }),
-  setTLSDomains: (id: string, tlsDomains: string) =>
-    request('PUT', `${base(id)}/config/tls`, anyBody, { body: { tls_domains: tlsDomains } }),
-  setTCP: (id: string, tcp: { tcp_enabled: boolean; tcp_entrypoints: string; tcp_sni_rule: string }) =>
-    request('PUT', `${base(id)}/config/tcp`, anyBody, { body: tcp }),
   setHeaders: (id: string, headers: Record<string, string>) =>
     request('PUT', `${base(id)}/config/headers`, anyBody, { body: { custom_headers: headers } }),
   setPriority: (id: string, priority: number) =>

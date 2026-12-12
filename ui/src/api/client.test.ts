@@ -1,0 +1,112 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { z } from 'zod'
+
+import { fakeServer } from '@/test/server'
+
+import { ApiError, request } from './client'
+
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
+
+const thing = z.object({ id: z.string() })
+
+async function failure(promise: Promise<unknown>): Promise<ApiError> {
+  const error: unknown = await promise.then(
+    () => {
+      throw new Error('expected the request to fail')
+    },
+    (caught: unknown) => caught,
+  )
+  if (!(error instanceof ApiError)) throw error
+  return error
+}
+
+describe('request', () => {
+  it('sends JSON and reads the answer with the schema', async () => {
+    const server = fakeServer({ 'POST /api/things': { body: { id: 'a' } } })
+    await expect(request('POST', '/api/things', thing, { body: { name: 'x' } })).resolves.toEqual({ id: 'a' })
+    expect(server.calls).toEqual([{ method: 'POST', path: '/api/things', body: { name: 'x' } }])
+    const init = vi.mocked(fetch).mock.calls[0]?.[1]
+    expect(init?.headers).toEqual({ Accept: 'application/json', 'Content-Type': 'application/json' })
+  })
+
+  it('sends no body or content type for a read', async () => {
+    fakeServer({ 'GET /api/things/a': { body: { id: 'a' } } })
+    await request('GET', '/api/things/a', thing)
+    const init = vi.mocked(fetch).mock.calls[0]?.[1]
+    expect(init?.body).toBeUndefined()
+    expect(init?.headers).toEqual({ Accept: 'application/json' })
+  })
+
+  it('reads an empty answer as undefined', async () => {
+    fakeServer({ 'DELETE /api/things/a': { status: 204 } })
+    await expect(request('DELETE', '/api/things/a', z.undefined())).resolves.toBeUndefined()
+  })
+
+  it.each([
+    {
+      name: 'the server error shape',
+      answer: { status: 409, body: { code: 'conflict', message: 'In use', request_id: 'r1' } },
+      want: { message: 'In use', status: 409, code: 'conflict', requestId: 'r1' },
+    },
+    {
+      name: 'an older error field',
+      answer: { status: 400, body: { error: 'Bad name' } },
+      want: { message: 'Bad name', status: 400, code: 'error', requestId: undefined },
+    },
+    {
+      name: 'a proxy page',
+      answer: { status: 502, text: '<html>Bad gateway</html>' },
+      want: { message: 'The server answered with status 502.', status: 502, code: 'error', requestId: undefined },
+    },
+    {
+      name: 'an error body with no message',
+      answer: { status: 500, body: { code: 'x' } },
+      want: { message: 'The server answered with status 500.', status: 500, code: 'error', requestId: undefined },
+    },
+    {
+      name: 'a success the schema cannot read',
+      answer: { status: 200, body: { nope: true } },
+      want: {
+        message: 'The server sent an answer for /api/x that this page cannot read.',
+        status: 200,
+        code: 'unexpected_response',
+        requestId: undefined,
+      },
+    },
+  ])('turns $name into an ApiError', async ({ answer, want }) => {
+    fakeServer({ 'GET /api/x': answer })
+    const error = await failure(request('GET', '/api/x', thing))
+    expect({ message: error.message, status: error.status, code: error.code, requestId: error.requestId }).toEqual(
+      want,
+    )
+    expect(error.name).toBe('ApiError')
+  })
+
+  it('reads a listed failure status as an answer', async () => {
+    fakeServer({ 'POST /api/t': { status: 400, body: { id: 'answered' } } })
+    await expect(request('POST', '/api/t', thing, { answers: [400] })).resolves.toEqual({ id: 'answered' })
+  })
+
+  it('still fails a listed status whose body is not the answer', async () => {
+    fakeServer({ 'POST /api/t': { status: 400, body: { message: 'Bad url' } } })
+    const error = await failure(request('POST', '/api/t', thing, { answers: [400] }))
+    expect(error.message).toBe('Bad url')
+    expect(error.status).toBe(400)
+  })
+
+  it('names a dropped connection', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Failed to fetch')))
+    const error = await failure(request('GET', '/api/x', thing))
+    expect(error.message).toBe('Middleware Manager could not be reached.')
+    expect(error.status).toBe(0)
+    expect(error.code).toBe('network')
+  })
+
+  it('passes an abort through as it is', async () => {
+    const abort = new DOMException('stopped', 'AbortError')
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(abort))
+    await expect(request('GET', '/api/x', thing)).rejects.toBe(abort)
+  })
+})

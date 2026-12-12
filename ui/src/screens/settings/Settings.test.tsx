@@ -1,0 +1,122 @@
+import { screen, within } from '@testing-library/react'
+import { describe, expect, it } from 'vitest'
+
+import { makeDataSource } from '@/test/fixtures'
+import { findTitle, renderApp } from '@/test/render'
+
+const twoSources = {
+  body: {
+    active_source: 'pangolin',
+    sources: {
+      traefik: makeDataSource({ type: 'traefik', url: 'http://traefik:8080', bearer_token_set: true }),
+      pangolin: makeDataSource({ basic_auth: { username: 'admin', password_set: true } }),
+    },
+  },
+}
+
+describe('Settings', () => {
+  it('lists each data source and marks the one in use', async () => {
+    renderApp('/settings', { 'GET /api/datasource': twoSources })
+    await findTitle('Settings')
+    await screen.findByRole('form', { name: 'Pangolin connection' })
+    await screen.findByText('5.0.0')
+    const headings = await screen.findAllByRole('heading', { level: 2 })
+    expect(headings.map((heading) => heading.textContent)).toEqual([
+      'Pangolin',
+      'Traefik',
+      'Traefik static configuration',
+      'About',
+    ])
+    expect(screen.getByText('In use')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Use Traefik' })).toBeInTheDocument()
+    const pangolin = screen.getByRole('form', { name: 'Pangolin connection' })
+    expect(within(pangolin).getByRole('textbox', { name: 'User name' })).toHaveValue('admin')
+    expect(within(pangolin).getByText('Saved. Leave empty to keep it.')).toBeInTheDocument()
+    expect(within(pangolin).getByLabelText('Password')).toHaveValue('')
+  })
+
+  it('saves a source without sending saved secrets back', async () => {
+    const { user, server } = renderApp('/settings', {
+      'GET /api/datasource': twoSources,
+      'PUT /api/datasource/pangolin': { body: {} },
+    })
+    const form = await screen.findByRole('form', { name: 'Pangolin connection' })
+    const address = within(form).getByRole('textbox', { name: 'Address' })
+    await user.clear(address)
+    await user.type(address, ' http://pangolin:3001/api/v1/ ')
+    await user.click(within(form).getByRole('button', { name: 'Save Pangolin settings' }))
+    expect(await screen.findByText('Pangolin settings saved')).toBeInTheDocument()
+    expect(server.writes()).toEqual([
+      {
+        method: 'PUT',
+        path: '/api/datasource/pangolin',
+        body: {
+          type: 'pangolin',
+          url: 'http://pangolin:3001/api/v1/',
+          basic_auth: { username: 'admin', password: '' },
+          bearer_token: '',
+        },
+      },
+    ])
+  })
+
+  it('switches to the other source', async () => {
+    const { user, server } = renderApp('/settings', {
+      'GET /api/datasource': twoSources,
+      'PUT /api/datasource/active': { body: {} },
+    })
+    await user.click(await screen.findByRole('button', { name: 'Use Traefik' }))
+    expect(await screen.findByText('Now reading from Traefik')).toBeInTheDocument()
+    expect(server.writes()).toEqual([{ method: 'PUT', path: '/api/datasource/active', body: { name: 'traefik' } }])
+  })
+
+  it.each([
+    {
+      name: 'a working connection',
+      answer: { body: { success: true, message: 'Pangolin answered with 2 routers' } },
+      title: 'Connected',
+      text: 'Pangolin answered with 2 routers',
+    },
+    {
+      name: 'a refused connection, read from the success flag',
+      answer: { status: 400, body: { success: false, error: 'connection refused' } },
+      title: 'Could not connect',
+      text: 'connection refused',
+    },
+  ])('tests the saved connection: $name', async ({ answer, title, text }) => {
+    const { user, server } = renderApp('/settings', { 'POST /api/datasource/pangolin/test': answer })
+    await user.click(await screen.findByRole('button', { name: 'Test the saved connection' }))
+    expect(await screen.findByText(title)).toBeInTheDocument()
+    expect(screen.getByText(text)).toBeInTheDocument()
+    expect(server.writes()).toEqual([{ method: 'POST', path: '/api/datasource/pangolin/test', body: undefined }])
+  })
+
+  it('shows a test that could not run at all as an error', async () => {
+    const { user } = renderApp('/settings', {
+      'POST /api/datasource/pangolin/test': { status: 500, body: { message: 'Data source not found' } },
+    })
+    await user.click(await screen.findByRole('button', { name: 'Test the saved connection' }))
+    expect(await screen.findByText('Data source not found')).toBeInTheDocument()
+  })
+
+  it('saves the path to Traefik static configuration', async () => {
+    const { user, server } = renderApp('/settings', { 'PUT /api/plugins/configpath': { body: {} } })
+    const form = await screen.findByRole('form', { name: 'Traefik static configuration' })
+    const path = within(form).getByRole('textbox', { name: 'Static configuration file' })
+    expect(path).toHaveValue('/etc/traefik/traefik.yml')
+    await user.clear(path)
+    expect(within(form).getByRole('button', { name: 'Save path' })).toBeDisabled()
+    await user.type(path, '/etc/traefik/static.yml')
+    await user.click(within(form).getByRole('button', { name: 'Save path' }))
+    expect(await screen.findByText('Traefik static configuration path saved')).toBeInTheDocument()
+    expect(server.writes()).toEqual([
+      { method: 'PUT', path: '/api/plugins/configpath', body: { path: '/etc/traefik/static.yml' } },
+    ])
+  })
+
+  it('names the running build', async () => {
+    renderApp('/settings')
+    expect(await screen.findByText('5.0.0')).toBeInTheDocument()
+    expect(screen.getByText('abc1234')).toBeInTheDocument()
+  })
+})

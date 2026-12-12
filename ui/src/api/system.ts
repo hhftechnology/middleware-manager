@@ -3,7 +3,6 @@ import { z } from 'zod'
 import { request } from './client'
 
 const versionSchema = z.object({ version: z.string(), commit: z.string(), built_at: z.string() })
-export type AppVersion = z.infer<typeof versionSchema>
 
 const warningSchema = z.object({
   code: z.string(),
@@ -19,7 +18,6 @@ const statusSchema = z.object({
   message: z.string(),
   warnings: z.array(warningSchema),
 })
-export type ProxyStatus = z.infer<typeof statusSchema>
 
 export const systemApi = {
   version: () => request('GET', '/api/version', versionSchema),

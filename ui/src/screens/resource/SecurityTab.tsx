@@ -18,15 +18,15 @@ import { MTLSRulesForm } from './MTLSRulesForm'
 const PANGOLIN_OWNS =
   "Pangolin's own mutual TLS covers this resource, so its TLS settings stay as Pangolin set them."
 
+function turned(on: boolean, what: string): string {
+  return `${what} turned ${on ? 'on' : 'off'}`
+}
+
 /**
  * A resource's own security settings. Each one changes only what Middleware
  * Manager adds; when Pangolin already handles mutual TLS for the resource,
  * the TLS rows are locked so Pangolin's setup is never changed.
  */
-function turned(on: boolean, what: string): string {
-  return `${what} turned ${on ? 'on' : 'off'}`
-}
-
 export function SecurityTab({ resource }: { resource: Resource }) {
   const pangolinMTLS = usePangolinMTLS(resource.id)
   const mtls = useQuery({ queryKey: keys.mtls.config, queryFn: mtlsApi.config })

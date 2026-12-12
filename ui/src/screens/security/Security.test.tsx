@@ -1,0 +1,241 @@
+import { screen, within } from '@testing-library/react'
+import { describe, expect, it } from 'vitest'
+
+import { secureHeaders } from '@/test/api'
+import { findTitle, renderApp } from '@/test/render'
+
+const withCA = {
+  enabled: true,
+  ca_subject: 'CN=Home Lab CA',
+  certs_base_path: '/certs',
+  has_ca: true,
+  client_count: 2,
+  ca_expiry: '2031-12-12T00:00:00Z',
+}
+const laptop = {
+  id: 'c1',
+  name: 'Laptop',
+  subject: 'CN=Laptop',
+  expiry: '2030-01-01T00:00:00Z',
+  revoked: false,
+  created_at: '2026-12-12T00:00:00Z',
+}
+const oldPhone = { ...laptop, id: 'c2', name: 'Old phone', revoked: true }
+const expired = { ...laptop, id: 'c3', name: 'Tablet', expiry: '2020-01-01T00:00:00Z' }
+
+describe('Security: TLS', () => {
+  it('turns post-quantum only on', async () => {
+    const { user, server } = renderApp('/security/tls', {
+      'PUT /api/security/post-quantum-only/enable': { body: {} },
+    })
+    await findTitle('Security')
+    expect(screen.getByText(/offer X25519MLKEM768 first/)).toBeInTheDocument()
+    await user.click(await screen.findByRole('button', { name: 'Turn on Post-quantum only' }))
+    expect(await screen.findByText('Post-quantum only turned on')).toBeInTheDocument()
+    expect(server.writes()).toEqual([
+      { method: 'PUT', path: '/api/security/post-quantum-only/enable', body: undefined },
+    ])
+  })
+
+  it('turns it back off', async () => {
+    const { user, server } = renderApp('/security/tls', {
+      'GET /api/security/config': {
+        body: {
+          tls_hardening_enabled: false,
+          secure_headers_enabled: true,
+          post_quantum_only: true,
+          secure_headers: secureHeaders,
+        },
+      },
+      'PUT /api/security/post-quantum-only/disable': { body: {} },
+    })
+    await user.click(await screen.findByRole('button', { name: 'Turn off Post-quantum only' }))
+    expect(await screen.findByText('Post-quantum only turned off')).toBeInTheDocument()
+    expect(server.writes()[0]?.path).toBe('/api/security/post-quantum-only/disable')
+  })
+})
+
+describe('Security: secure headers', () => {
+  it('turns the shared headers off and saves their values', async () => {
+    const { user, server } = renderApp('/security/headers', {
+      'PUT /api/security/secure-headers/disable': { body: {} },
+      'PUT /api/security/secure-headers/config': { body: {} },
+    })
+    await user.click(await screen.findByRole('button', { name: 'Turn off Secure headers' }))
+    expect(await screen.findByText('Secure headers turned off')).toBeInTheDocument()
+    const form = screen.getByRole('form', { name: 'Secure header values' })
+    const frame = within(form).getByRole('textbox', { name: 'X-Frame-Options' })
+    expect(frame).toHaveValue('SAMEORIGIN')
+    await user.clear(frame)
+    await user.type(frame, 'DENY')
+    await user.click(within(form).getByRole('button', { name: 'Save headers' }))
+    expect(await screen.findByText('Secure headers saved')).toBeInTheDocument()
+    expect(server.writes()[1]).toEqual({
+      method: 'PUT',
+      path: '/api/security/secure-headers/config',
+      body: { ...secureHeaders, x_frame_options: 'DENY' },
+    })
+  })
+})
+
+describe('Security: mutual TLS', () => {
+  const PATH = '/security/mtls'
+
+  it('starts with a certificate authority and keeps the switch locked until then', async () => {
+    const { user, server } = renderApp(PATH, { 'POST /api/mtls/ca': { body: {} } })
+    expect(await screen.findByText('Create a certificate authority first.')).toBeInTheDocument()
+    const form = screen.getByRole('form', { name: 'New certificate authority' })
+    const create = within(form).getByRole('button', { name: 'Create certificate authority' })
+    expect(create).toBeDisabled()
+    await user.type(within(form).getByRole('textbox', { name: 'Name' }), '  Home Lab CA ')
+    await user.type(within(form).getByRole('textbox', { name: 'Organization' }), 'Home')
+    await user.type(within(form).getByRole('textbox', { name: 'Country code' }), 'INX')
+    server.set('GET /api/mtls/config', { body: { ...withCA, enabled: false, client_count: 0 } })
+    await user.click(create)
+    expect(await screen.findByText('Certificate authority created')).toBeInTheDocument()
+    expect(server.writes()).toEqual([
+      {
+        method: 'POST',
+        path: '/api/mtls/ca',
+        body: { common_name: 'Home Lab CA', organization: 'Home', country: 'IN', validity_days: 1825 },
+      },
+    ])
+    expect(await screen.findByText('CN=Home Lab CA')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Turn on Mutual TLS' })).toBeInTheDocument()
+  })
+
+  it('warns when the plugin mutual TLS needs is missing', async () => {
+    renderApp(PATH, {
+      'GET /api/mtls/plugin/check': { body: { installed: false, plugin_name: 'mtlswhitelist', version: '' } },
+    })
+    expect(await screen.findByText('The mtlswhitelist plugin is not installed')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'plugin catalogue' })).toHaveAttribute('href', '/plugins/catalogue')
+  })
+
+  it('lists client certificates with their state and how to get each one', async () => {
+    renderApp(PATH, {
+      'GET /api/mtls/config': { body: withCA },
+      'GET /api/mtls/clients': { body: [laptop, oldPhone, expired] },
+    })
+    const table = await screen.findByRole('table', { name: 'Client certificates' })
+    const row = (name: RegExp) => within(table).getByRole('row', { name })
+    expect(within(row(/Laptop/)).getByText('Valid')).toBeInTheDocument()
+    expect(within(row(/Laptop/)).getByRole('link', { name: 'Download Laptop' })).toHaveAttribute(
+      'href',
+      '/api/mtls/clients/c1/download',
+    )
+    expect(within(row(/Old phone/)).getByText('Revoked')).toBeInTheDocument()
+    expect(within(row(/Old phone/)).queryByRole('link', { name: 'Download Old phone' })).not.toBeInTheDocument()
+    expect(within(row(/Tablet/)).getByText('Expired')).toBeInTheDocument()
+    expect(screen.getByText(/2 client certificates issued/)).toBeInTheDocument()
+  })
+
+  it('revokes and deletes a client certificate after asking', async () => {
+    const { user, server } = renderApp(PATH, {
+      'GET /api/mtls/config': { body: withCA },
+      'GET /api/mtls/clients': { body: [laptop] },
+      'PUT /api/mtls/clients/c1/revoke': { body: {} },
+      'DELETE /api/mtls/clients/c1': { body: {} },
+    })
+    await user.click(await screen.findByRole('button', { name: 'Revoke Laptop' }))
+    let dialog = await screen.findByRole('alertdialog', { name: 'Revoke Laptop?' })
+    server.set('GET /api/mtls/clients', { body: [{ ...laptop, revoked: true }] })
+    await user.click(within(dialog).getByRole('button', { name: 'Revoke certificate' }))
+    expect(await screen.findByText('Laptop revoked')).toBeInTheDocument()
+    await user.click(await screen.findByRole('button', { name: 'Delete Laptop' }))
+    dialog = await screen.findByRole('alertdialog', { name: 'Delete Laptop?' })
+    server.set('GET /api/mtls/clients', { body: [] })
+    await user.click(within(dialog).getByRole('button', { name: 'Delete certificate' }))
+    expect(await screen.findByText('Laptop deleted')).toBeInTheDocument()
+    expect(
+      await screen.findByText('No client certificates yet. Make one for each person or device.'),
+    ).toBeInTheDocument()
+    expect(server.writes().map((call) => `${call.method} ${call.path}`)).toEqual([
+      'PUT /api/mtls/clients/c1/revoke',
+      'DELETE /api/mtls/clients/c1',
+    ])
+  })
+
+  it('signs a client certificate and clears the password after', async () => {
+    const { user, server } = renderApp(PATH, {
+      'GET /api/mtls/config': { body: withCA },
+      'POST /api/mtls/clients': { body: laptop },
+    })
+    const form = await screen.findByRole('form', { name: 'New client certificate' })
+    const create = within(form).getByRole('button', { name: 'Create certificate' })
+    await user.type(within(form).getByRole('textbox', { name: 'Name' }), 'Laptop')
+    expect(create).toBeDisabled()
+    const password = within(form).getByLabelText('File password')
+    await user.type(password, 'correct horse')
+    await user.click(within(form).getByRole('checkbox', { name: 'Older device format' }))
+    await user.click(create)
+    expect(await screen.findByText('Certificate for Laptop created')).toBeInTheDocument()
+    expect(server.writes()).toEqual([
+      {
+        method: 'POST',
+        path: '/api/mtls/clients',
+        body: { name: 'Laptop', validity_days: 730, p12_password: 'correct horse', legacy_p12: true },
+      },
+    ])
+    expect(password).toHaveValue('')
+  })
+
+  it('turns mutual TLS off, moves the certificate folder and deletes the authority', async () => {
+    const { user, server } = renderApp(PATH, {
+      'GET /api/mtls/config': { body: withCA },
+      'PUT /api/mtls/disable': { body: {} },
+      'PUT /api/mtls/config/path': { body: {} },
+      'DELETE /api/mtls/ca': { body: {} },
+    })
+    await user.click(await screen.findByRole('button', { name: 'Turn off Mutual TLS' }))
+    expect(await screen.findByText('Mutual TLS turned off')).toBeInTheDocument()
+    const folder = screen.getByRole('form', { name: 'Certificate folder' })
+    const path = within(folder).getByRole('textbox', { name: 'Certificate folder' })
+    await user.clear(path)
+    await user.type(path, '/data/certs ')
+    await user.click(within(folder).getByRole('button', { name: 'Save folder' }))
+    expect(await screen.findByText('Certificate folder saved')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Delete certificate authority' }))
+    const dialog = await screen.findByRole('alertdialog', { name: 'Delete the certificate authority?' })
+    await user.click(within(dialog).getByRole('button', { name: 'Delete certificate authority' }))
+    expect(await screen.findByText('Certificate authority deleted')).toBeInTheDocument()
+    expect(server.writes()).toEqual([
+      { method: 'PUT', path: '/api/mtls/disable', body: undefined },
+      { method: 'PUT', path: '/api/mtls/config/path', body: { certs_base_path: '/data/certs' } },
+      { method: 'DELETE', path: '/api/mtls/ca', body: undefined },
+    ])
+  })
+
+  it('saves the default rules and names a bad line first', async () => {
+    const { user, server } = renderApp(PATH, {
+      'GET /api/mtls/config': { body: withCA },
+      'PUT /api/mtls/middleware/config': { body: {} },
+    })
+    const form = await screen.findByRole('form', { name: 'Default certificate rules' })
+    const rules = within(form).getByRole('textbox', { name: 'Rules' })
+    await user.click(rules)
+    await user.paste('{}')
+    await user.type(within(form).getByRole('textbox', { name: 'Headers to pass on' }), 'X-Cert')
+    await user.click(within(form).getByRole('button', { name: 'Save default rules' }))
+    expect(await within(form).findByText('The rules must be a JSON list, written between [ and ].')).toBeInTheDocument()
+    expect(within(form).getByText('Line 1 is not a header. Write it as Name: value.')).toBeInTheDocument()
+    await user.clear(rules)
+    await user.paste('[{"type":"allowAll"}]')
+    await user.click(within(form).getByRole('textbox', { name: 'Headers to pass on' }))
+    await user.paste(': [[.Cert.Subject.CommonName]]')
+    await user.click(within(form).getByRole('button', { name: 'Save default rules' }))
+    expect(await screen.findByText('Default rules saved')).toBeInTheDocument()
+    expect(server.writes()).toEqual([
+      {
+        method: 'PUT',
+        path: '/api/mtls/middleware/config',
+        body: {
+          rules: '[{"type":"allowAll"}]',
+          request_headers: '{"X-Cert":"[[.Cert.Subject.CommonName]]"}',
+          reject_message: 'Access denied',
+          refresh_interval: 300,
+        },
+      },
+    ])
+  })
+})

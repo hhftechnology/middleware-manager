@@ -13,10 +13,11 @@ export const overviewSchema = z.object({
 })
 export type TraefikOverview = z.infer<typeof overviewSchema>
 
+/** Traefik always reports a status today; a list without one still shows, marked as not reported. */
 export const routerSchema = z.object({
   name: z.string(),
   provider: z.string(),
-  status: z.string(),
+  status: z.string().optional(),
   rule: z.string().optional(),
   service: z.string().optional(),
   priority: z.number().optional(),
@@ -34,7 +35,7 @@ export type TraefikService = z.infer<typeof serviceSchema>
 export const middlewareSchema = z.object({
   name: z.string(),
   provider: z.string(),
-  status: z.string(),
+  status: z.string().optional(),
   type: z.string().optional(),
 })
 export type TraefikMiddleware = z.infer<typeof middlewareSchema>

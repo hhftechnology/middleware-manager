@@ -4,6 +4,7 @@ import { KeyRound } from 'lucide-react'
 import { keys } from '@/api/keys'
 import { resourcesApi, type MTLSWhitelistInput, type Resource } from '@/api/resources'
 import { ChangeError } from '@/components/ChangeError'
+import { useProblems, type Problems } from '@/components/useProblems'
 import { Button } from '@/design-system/components/Button'
 import { ContentBlock } from '@/design-system/components/ContentBlock'
 import { Field } from '@/design-system/components/Field'
@@ -25,9 +26,9 @@ interface Draft {
   external: string
 }
 
-type Problems = Partial<Record<'rules' | 'headers' | 'external', string>>
-
-export type DraftResult = { ok: true; input: MTLSWhitelistInput } | { ok: false; problems: Problems }
+export type DraftResult =
+  | { ok: true; input: MTLSWhitelistInput }
+  | { ok: false; problems: Problems<'rules' | 'headers' | 'external'> }
 
 export function draftFrom(resource: Resource): Draft {
   return {
@@ -74,23 +75,24 @@ export function readDraft(draft: Draft): DraftResult {
  */
 export function MTLSRulesForm({ resource, locked }: { resource: Resource; locked: boolean }) {
   const [draft, setDraft] = useState(() => draftFrom(resource))
-  const [problems, setProblems] = useState<Problems>({})
+  const problems = useProblems<keyof Draft>()
   const save = useChange((input: MTLSWhitelistInput) => resourcesApi.setMTLSWhitelist(resource.id, input), {
     invalidate: [keys.resources.all],
     success: 'Certificate rules saved',
   })
   const set =
     <K extends keyof Draft>(key: K) =>
-    (value: Draft[K]) =>
+    (value: Draft[K]) => {
       setDraft((current) => ({ ...current, [key]: value }))
+      problems.clear(key)
+    }
 
   const submit = () => {
     const result = readDraft(draft)
     if (!result.ok) {
-      setProblems(result.problems)
+      problems.report(result.problems)
       return
     }
-    setProblems({})
     save.mutate(result.input)
   }
 
@@ -110,19 +112,29 @@ export function MTLSRulesForm({ resource, locked }: { resource: Resource; locked
             name="mtls-rules"
             label="Rules"
             description="A JSON list of mtlswhitelist rules, such as allowed IP ranges or certificate fields. Leave empty to use the shared defaults."
-            error={problems.rules}
-            invalid={problems.rules !== undefined}
+            {...problems.field('rules')}
           >
-            <TextArea rows={6} className="font-mono" value={draft.rules} onValueChange={set('rules')} disabled={locked} />
+            <TextArea
+              rows={6}
+              className="font-mono"
+              value={draft.rules}
+              onValueChange={set('rules')}
+              disabled={locked}
+            />
           </Field>
           <Field
             name="mtls-headers"
             label="Headers to pass on"
             description="One per line, as Name: value. Values can use certificate fields, such as [[.Cert.Subject.CommonName]]."
-            error={problems.headers}
-            invalid={problems.headers !== undefined}
+            {...problems.field('headers')}
           >
-            <TextArea rows={3} className="font-mono" value={draft.headers} onValueChange={set('headers')} disabled={locked} />
+            <TextArea
+              rows={3}
+              className="font-mono"
+              value={draft.headers}
+              onValueChange={set('headers')}
+              disabled={locked}
+            />
           </Field>
           <Form.Row>
             <Field name="mtls-reject-message" label="Message when refused">
@@ -149,10 +161,15 @@ export function MTLSRulesForm({ resource, locked }: { resource: Resource; locked
             name="mtls-external"
             label="External data"
             description="A JSON object that points the rules at a list kept elsewhere. Leave empty if you do not use one."
-            error={problems.external}
-            invalid={problems.external !== undefined}
+            {...problems.field('external')}
           >
-            <TextArea rows={4} className="font-mono" value={draft.external} onValueChange={set('external')} disabled={locked} />
+            <TextArea
+              rows={4}
+              className="font-mono"
+              value={draft.external}
+              onValueChange={set('external')}
+              disabled={locked}
+            />
           </Field>
           <Form.Actions>
             <Button type="submit" appearance="secondary" disabled={locked || save.isPending}>

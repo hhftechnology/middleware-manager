@@ -13,11 +13,11 @@ import {
   draftOf,
   readTypedDraft,
   typeOptions,
-  type DraftProblems,
   type TypedConfig,
 } from '@/lib/typedConfig'
 
 import { ChangeError } from './ChangeError'
+import { useProblems } from './useProblems'
 
 export interface TypedConfigFormProps {
   /** What is being made, in words, such as "Middleware". Names the form for screen readers. */
@@ -32,20 +32,24 @@ export interface TypedConfigFormProps {
   extraActions?: ReactNode
 }
 
-/** A name, a type and its configuration as JSON: the form behind both middlewares and custom services. */
+/**
+ * A name, a type and its configuration as JSON: the form behind both
+ * middlewares and custom services. The form checks its own fields on send,
+ * so every problem is named at once in plain words rather than by the
+ * browser one field at a time.
+ */
 export function TypedConfigForm(props: TypedConfigFormProps) {
   const { noun, types, initial, submitLabel, pending, error, onSubmit, extraActions } = props
   const [draft, setDraft] = useState(() => draftOf(initial))
-  const [problems, setProblems] = useState<DraftProblems>({})
+  const problems = useProblems<'name' | 'type' | 'config'>()
   const info = draft.type === null ? undefined : types[draft.type]
 
   const submit = () => {
     const result = readTypedDraft(draft)
     if (!result.ok) {
-      setProblems(result.problems)
+      problems.report(result.problems)
       return
     }
-    setProblems({})
     onSubmit(result.value)
   }
 
@@ -59,24 +63,31 @@ export function TypedConfigForm(props: TypedConfigFormProps) {
     >
       <ChangeError error={error} />
       <Form.Row>
-        <Field name="name" label="Name" error={problems.name} invalid={problems.name !== undefined}>
-          <Input value={draft.name} onValueChange={(name) => setDraft((d) => ({ ...d, name }))} required />
+        <Field name="name" label="Name" {...problems.field('name')}>
+          <Input
+            value={draft.name}
+            onValueChange={(name) => {
+              setDraft((d) => ({ ...d, name }))
+              problems.clear('name')
+            }}
+          />
         </Field>
         <Field
           name="type"
           label="Type"
           nativeLabel={false}
           description={info?.description}
-          error={problems.type}
-          invalid={problems.type !== undefined}
+          {...problems.field('type')}
         >
           <Select
             placeholder="Choose a type"
             value={draft.type}
             onValueChange={(value) => {
-              if (typeof value === 'string') setDraft((d) => chooseType(d, value, types))
+              if (typeof value !== 'string') return
+              setDraft((d) => chooseType(d, value, types))
+              problems.clear('type')
+              problems.clear('config')
             }}
-            required
           >
             {typeOptions(types, draft.type).map((option) => (
               <Select.Item key={option.value} value={option.value}>
@@ -90,14 +101,16 @@ export function TypedConfigForm(props: TypedConfigFormProps) {
         name="config"
         label="Configuration"
         description="The Traefik settings for this type, as a JSON object."
-        error={problems.config}
-        invalid={problems.config !== undefined}
+        {...problems.field('config')}
       >
         <TextArea
           rows={12}
           className="font-mono"
           value={draft.configText}
-          onValueChange={(configText) => setDraft((d) => ({ ...d, configText, edited: true }))}
+          onValueChange={(configText) => {
+            setDraft((d) => ({ ...d, configText, edited: true }))
+            problems.clear('config')
+          }}
         />
       </Field>
       <Form.Actions>
@@ -105,7 +118,10 @@ export function TypedConfigForm(props: TypedConfigFormProps) {
           <Button
             type="button"
             appearance="ghost"
-            onClick={() => setDraft((d) => ({ ...d, configText: formatJson(info.example), edited: false }))}
+            onClick={() => {
+              setDraft((d) => ({ ...d, configText: formatJson(info.example), edited: false }))
+              problems.clear('config')
+            }}
           >
             Use the example
           </Button>

@@ -103,6 +103,3 @@ export async function request<T>(
 
 /** A write whose answer the caller does not read. */
 export const anyBody = z.unknown()
-
-/** The message most write endpoints answer with. */
-export const messageBody = z.object({ message: z.string().optional() }).passthrough()

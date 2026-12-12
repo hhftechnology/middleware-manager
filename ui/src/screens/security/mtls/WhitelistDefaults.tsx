@@ -5,6 +5,7 @@ import { ListChecks } from 'lucide-react'
 import { keys } from '@/api/keys'
 import { mtlsApi, type WhitelistDefaults as Defaults } from '@/api/mtls'
 import { ChangeError } from '@/components/ChangeError'
+import { useProblems, type Problems } from '@/components/useProblems'
 import { QueryState } from '@/components/QueryState'
 import { Button } from '@/design-system/components/Button'
 import { ContentBlock } from '@/design-system/components/ContentBlock'
@@ -18,9 +19,9 @@ import { parseList, parseStringMap, prettyStored } from '@/lib/json'
 
 import { useChange } from '../../shared/useChange'
 
-type Problems = Partial<Record<'rules' | 'request_headers', string>>
-
-export type DefaultsResult = { ok: true; value: Defaults } | { ok: false; problems: Problems }
+export type DefaultsResult =
+  | { ok: true; value: Defaults }
+  | { ok: false; problems: Problems<'rules' | 'request_headers'> }
 
 /**
  * Reads the form back into what the server stores: the rules as JSON text,
@@ -51,12 +52,17 @@ function DefaultsForm({ initial }: { initial: Defaults }) {
     rules: prettyStored(initial.rules, ''),
     request_headers: formatHeaderLines(parseStringMap(initial.request_headers)),
   })
-  const [problems, setProblems] = useState<Problems>({})
+  const problems = useProblems<keyof Defaults>()
   const save = useChange((next: Defaults) => mtlsApi.setWhitelistDefaults(next), {
     invalidate: [keys.mtls.whitelist, keys.system.proxyStatus],
     success: 'Default rules saved',
   })
-  const set = <K extends keyof Defaults>(key: K) => (value: Defaults[K]) => setDraft((d) => ({ ...d, [key]: value }))
+  const set =
+    <K extends keyof Defaults>(key: K) =>
+    (value: Defaults[K]) => {
+      setDraft((d) => ({ ...d, [key]: value }))
+      problems.clear(key)
+    }
 
   return (
     <Form
@@ -64,8 +70,11 @@ function DefaultsForm({ initial }: { initial: Defaults }) {
       onSubmit={(event) => {
         event.preventDefault()
         const result = readDefaults(draft)
-        setProblems(result.ok ? {} : result.problems)
-        if (result.ok) save.mutate(result.value)
+        if (!result.ok) {
+          problems.report(result.problems)
+          return
+        }
+        save.mutate(result.value)
       }}
     >
       <ChangeError error={save.error} />
@@ -73,8 +82,7 @@ function DefaultsForm({ initial }: { initial: Defaults }) {
         name="default-rules"
         label="Rules"
         description="A JSON list of mtlswhitelist rules every resource with mutual TLS starts from."
-        error={problems.rules}
-        invalid={problems.rules !== undefined}
+        {...problems.field('rules')}
       >
         <TextArea rows={6} className="font-mono" value={draft.rules} onValueChange={set('rules')} />
       </Field>
@@ -82,10 +90,14 @@ function DefaultsForm({ initial }: { initial: Defaults }) {
         name="default-headers"
         label="Headers to pass on"
         description="One per line, as Name: value. Values can use certificate fields, such as [[.Cert.Subject.CommonName]]."
-        error={problems.request_headers}
-        invalid={problems.request_headers !== undefined}
+        {...problems.field('request_headers')}
       >
-        <TextArea rows={4} className="font-mono" value={draft.request_headers} onValueChange={set('request_headers')} />
+        <TextArea
+          rows={4}
+          className="font-mono"
+          value={draft.request_headers}
+          onValueChange={set('request_headers')}
+        />
       </Field>
       <Form.Row>
         <Field name="default-reject" label="Message when refused">

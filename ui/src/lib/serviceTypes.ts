@@ -1,4 +1,3 @@
-import type { JsonObject } from './json'
 import type { TypeInfo } from './middlewareTypes'
 
 /** Every service type the server accepts, with a working starting configuration. */
@@ -33,8 +32,4 @@ export function isServiceType(value: string): value is ServiceType {
 
 export function serviceTypeLabel(value: string): string {
   return isServiceType(value) ? SERVICE_TYPES[value].label : value
-}
-
-export function serviceExample(value: string): JsonObject {
-  return isServiceType(value) ? SERVICE_TYPES[value].example : {}
 }

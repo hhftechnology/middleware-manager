@@ -6,6 +6,7 @@ import { QueryState } from '@/components/QueryState'
 import { AppLink } from '@/components/RouterLinks'
 import { ContentBlock } from '@/design-system/components/ContentBlock'
 import { Text } from '@/design-system/components/Text'
+import { sourceLabel } from '@/lib/datasource'
 
 /** Where Middleware Manager reads resources from, with a way to change it. */
 export function ConnectionBlock({ sources }: { sources: UseQueryResult<DataSources> }) {
@@ -20,7 +21,7 @@ export function ConnectionBlock({ sources }: { sources: UseQueryResult<DataSourc
             const active = data.sources[data.active_source]
             return (
               <div className="flex flex-col gap-1">
-                <Text weight="semibold">{data.active_source}</Text>
+                <Text weight="semibold">{sourceLabel(data.active_source)}</Text>
                 {active ? (
                   <Text size="sm" color="subtle" mono>
                     {active.type} · {active.url}
