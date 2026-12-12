@@ -1,0 +1,155 @@
+package services
+
+import (
+	"fmt"
+	"sort"
+)
+
+// The TLS options this service declares. They carry this service's prefix so
+// they can never share a name with an object Pangolin sends.
+const (
+	mtlsVerifyOption  = "mm-mtls-verify"
+	tlsHardenedOption = "mm-tls-hardened"
+)
+
+// The reasons an override was left out, as the status endpoint reports them.
+const (
+	warnPangolinMTLS     = "pangolin_mtls"
+	warnUpstreamTLS      = "upstream_tls_options"
+	warnRouterWithoutTLS = "router_without_tls"
+	warnNameInUse        = "name_in_use"
+	objectKindMiddleware = "middleware"
+	objectKindService    = "service"
+	objectKindTLSOption  = "TLS option"
+)
+
+// mergeState is what one merge knows about the upstream configuration it
+// started from. Every object the upstream sent belongs to the upstream: this
+// service may add objects beside them and amend a router's middleware list,
+// priority and service when the operator asks, but it never replaces one, and
+// it never changes a router's TLS settings away from what the upstream chose.
+type mergeState struct {
+	upstream map[string]map[string]struct{}
+	// ours names the middlewares this merge added, the only ones it may
+	// rewrite afterwards.
+	ours map[string]struct{}
+	// refused names the objects this merge did not add because the upstream
+	// owns the name, so no router is pointed at the upstream's object by
+	// mistake.
+	refused  map[string]struct{}
+	warnings []ProxyWarning
+}
+
+// newMergeState records the names the upstream sent, before anything is
+// added to them.
+func newMergeState(config *ProxiedTraefikConfig) *mergeState {
+	s := &mergeState{
+		upstream: map[string]map[string]struct{}{},
+		ours:     map[string]struct{}{},
+		refused:  map[string]struct{}{},
+	}
+	s.upstream[objectKindMiddleware] = namesOf(config.HTTP.Middlewares)
+	services := namesOf(config.HTTP.Services)
+	for name := range namesOf(config.TCP.Services) {
+		services[name] = struct{}{}
+	}
+	for name := range namesOf(config.UDP.Services) {
+		services[name] = struct{}{}
+	}
+	s.upstream[objectKindService] = services
+	s.upstream[objectKindTLSOption] = namesOf(config.TLS.Options)
+	return s
+}
+
+func namesOf(objects map[string]interface{}) map[string]struct{} {
+	names := make(map[string]struct{}, len(objects))
+	for name := range objects {
+		names[name] = struct{}{}
+	}
+	return names
+}
+
+// claim reports whether this service may use name for an object of kind,
+// which it may unless the upstream already sent one. A refused name is
+// warned about once.
+func (s *mergeState) claim(kind, name, resourceID string) bool {
+	if _, taken := s.upstream[kind][name]; !taken {
+		return true
+	}
+	if _, warned := s.refused[name]; !warned {
+		s.warn(ProxyWarning{
+			ResourceID: resourceID,
+			Code:       warnNameInUse,
+			Message:    fmt.Sprintf("Pangolin already has a %s named %q, so Pangolin's is kept and this one is not added.", kind, name),
+		})
+	}
+	s.refused[name] = struct{}{}
+	return false
+}
+
+// add puts entry into section under name, unless the upstream already sent an
+// object of that kind with that name.
+func (s *mergeState) add(section map[string]interface{}, kind, name, resourceID string, entry interface{}) bool {
+	if !s.claim(kind, name, resourceID) {
+		return false
+	}
+	section[name] = entry
+	if kind == objectKindMiddleware {
+		s.ours[name] = struct{}{}
+	}
+	return true
+}
+
+// isRefused reports whether name was left out because the upstream owns it.
+func (s *mergeState) isRefused(name string) bool {
+	_, refused := s.refused[name]
+	return refused
+}
+
+func (s *mergeState) warn(w ProxyWarning) {
+	s.warnings = append(s.warnings, w)
+}
+
+// sortedWarnings returns the warnings in a stable order, so the status
+// endpoint answers the same way for the same configuration.
+func (s *mergeState) sortedWarnings() []ProxyWarning {
+	out := append([]ProxyWarning(nil), s.warnings...)
+	sort.SliceStable(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.ResourceID != b.ResourceID {
+			return a.ResourceID < b.ResourceID
+		}
+		if a.Router != b.Router {
+			return a.Router < b.Router
+		}
+		return a.Code < b.Code
+	})
+	return out
+}
+
+// routerTLSBlock says why this service may not choose a router's TLS options,
+// or returns "" when it may: the router uses TLS and the upstream named no
+// option for it. A router whose options the upstream chose keeps them, and
+// Pangolin's mutual TLS in particular is never replaced or weakened.
+func (s *mergeState) routerTLSBlock(config *ProxiedTraefikConfig, router map[string]interface{}) (code, message string) {
+	raw, present := router["tls"]
+	if !present {
+		return warnRouterWithoutTLS, "The router does not use TLS, so mutual TLS and hardened TLS cannot apply to it."
+	}
+	tlsConfig, ok := raw.(map[string]interface{})
+	if !ok {
+		return warnUpstreamTLS, "Pangolin set this router's TLS in a form this service does not change, so mutual TLS and hardened TLS are not applied."
+	}
+	current, _ := tlsConfig["options"].(string)
+	if current == "" || current == mtlsVerifyOption || current == tlsHardenedOption {
+		return "", ""
+	}
+	if option, ok := config.TLS.Options[current].(map[string]interface{}); ok {
+		if _, upstream := s.upstream[objectKindTLSOption][current]; upstream {
+			if _, clientAuth := option["clientAuth"]; clientAuth {
+				return warnPangolinMTLS, fmt.Sprintf("Pangolin's mutual TLS is on for this resource (TLS option %q), so its TLS settings are left as Pangolin set them and this service's mutual TLS and hardened TLS are not applied.", current)
+			}
+		}
+	}
+	return warnUpstreamTLS, fmt.Sprintf("The router already uses the TLS option %q from Pangolin, so this service's mutual TLS and hardened TLS are not applied.", current)
+}

@@ -6,8 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
+	"reflect"
 	"strings"
 	"sync"
 	"time"
@@ -22,31 +24,37 @@ type ProxiedTraefikConfig struct {
 	TCP  *TCPConfig  `json:"tcp,omitempty"`
 	UDP  *UDPConfig  `json:"udp,omitempty"`
 	TLS  *TLSConfig  `json:"tls,omitempty"`
+	// Extra keeps top-level sections this service does not model.
+	Extra map[string]json.RawMessage `json:"-"`
 }
 
 // HTTPConfig represents HTTP configuration section
 type HTTPConfig struct {
-	Middlewares       map[string]interface{} `json:"middlewares,omitempty"`
-	Routers           map[string]interface{} `json:"routers,omitempty"`
-	Services          map[string]interface{} `json:"services,omitempty"`
-	ServersTransports map[string]interface{} `json:"serversTransports,omitempty"`
+	Middlewares       map[string]interface{}     `json:"middlewares,omitempty"`
+	Routers           map[string]interface{}     `json:"routers,omitempty"`
+	Services          map[string]interface{}     `json:"services,omitempty"`
+	ServersTransports map[string]interface{}     `json:"serversTransports,omitempty"`
+	Extra             map[string]json.RawMessage `json:"-"`
 }
 
 // TCPConfig represents TCP configuration section
 type TCPConfig struct {
-	Routers  map[string]interface{} `json:"routers,omitempty"`
-	Services map[string]interface{} `json:"services,omitempty"`
+	Routers  map[string]interface{}     `json:"routers,omitempty"`
+	Services map[string]interface{}     `json:"services,omitempty"`
+	Extra    map[string]json.RawMessage `json:"-"`
 }
 
 // UDPConfig represents UDP configuration section
 type UDPConfig struct {
-	Routers  map[string]interface{} `json:"routers,omitempty"`
-	Services map[string]interface{} `json:"services,omitempty"`
+	Routers  map[string]interface{}     `json:"routers,omitempty"`
+	Services map[string]interface{}     `json:"services,omitempty"`
+	Extra    map[string]json.RawMessage `json:"-"`
 }
 
 // TLSConfig represents TLS configuration section
 type TLSConfig struct {
-	Options map[string]interface{} `json:"options,omitempty"`
+	Options map[string]interface{}     `json:"options,omitempty"`
+	Extra   map[string]json.RawMessage `json:"-"`
 }
 
 // ConfigProxy fetches config from Pangolin and merges MW-manager additions
@@ -61,6 +69,9 @@ type ConfigProxy struct {
 	cacheExpiry   time.Time
 	cacheDuration time.Duration
 	cacheMutex    sync.RWMutex
+	// warnings are the overrides the last merge left out, kept with the
+	// cache they describe.
+	warnings []ProxyWarning
 }
 
 // NewConfigProxy creates a new config proxy instance
@@ -107,7 +118,8 @@ func (cp *ConfigProxy) GetMergedConfig(ctx context.Context) (*ProxiedTraefikConf
 			return nil, err
 		}
 	}
-	if err := cp.mergeMiddlewareManagerConfig(config, owned); err != nil {
+	warnings, err := cp.mergeMiddlewareManagerConfig(config, owned)
+	if err != nil {
 		return nil, fmt.Errorf("failed to merge MW-manager config: %w", err)
 	}
 	if err := dropUnchangedRouters(config, built); err != nil {
@@ -127,7 +139,16 @@ func (cp *ConfigProxy) GetMergedConfig(ctx context.Context) (*ProxiedTraefikConf
 	cp.cacheMutex.Lock()
 	cp.cache = config
 	cp.cacheExpiry = time.Now().Add(cp.cacheDuration)
+	changed := !reflect.DeepEqual(cp.warnings, warnings)
+	cp.warnings = warnings
 	cp.cacheMutex.Unlock()
+
+	if changed {
+		for _, w := range warnings {
+			slog.Warn("an override was not applied", slog.String("resource", w.ResourceID),
+				slog.String("router", w.Router), slog.String("code", w.Code), slog.String("reason", w.Message))
+		}
+	}
 
 	return config, nil
 }
@@ -289,8 +310,8 @@ func (cp *ConfigProxy) initializeConfigMaps(config *ProxiedTraefikConfig) {
 	}
 }
 
-// pruneEmptySections removes protocol blocks that contain no routers or services,
-// and an http block with nothing in it at all.
+// pruneEmptySections removes the sections this service added that hold
+// nothing: a section with any key the upstream sent, modelled or not, stays.
 // Traefik rejects empty protocol sections from the HTTP provider response.
 func (cp *ConfigProxy) pruneEmptySections(config *ProxiedTraefikConfig) {
 	if config == nil {
@@ -299,26 +320,42 @@ func (cp *ConfigProxy) pruneEmptySections(config *ProxiedTraefikConfig) {
 
 	if config.HTTP != nil {
 		h := config.HTTP
-		if len(h.Routers) == 0 && len(h.Services) == 0 && len(h.Middlewares) == 0 && len(h.ServersTransports) == 0 {
+		if len(h.Routers) == 0 && len(h.Services) == 0 && len(h.Middlewares) == 0 && len(h.ServersTransports) == 0 && len(h.Extra) == 0 {
 			config.HTTP = nil
 		}
 	}
 
 	if config.TCP != nil {
-		if len(config.TCP.Routers) == 0 && len(config.TCP.Services) == 0 {
+		if len(config.TCP.Routers) == 0 && len(config.TCP.Services) == 0 && len(config.TCP.Extra) == 0 {
 			config.TCP = nil
 		}
 	}
 
 	if config.UDP != nil {
-		if len(config.UDP.Routers) == 0 && len(config.UDP.Services) == 0 {
+		if len(config.UDP.Routers) == 0 && len(config.UDP.Services) == 0 && len(config.UDP.Extra) == 0 {
 			config.UDP = nil
 		}
 	}
 
 	if config.TLS != nil {
-		if len(config.TLS.Options) == 0 {
+		if len(config.TLS.Options) == 0 && len(config.TLS.Extra) == 0 {
 			config.TLS = nil
 		}
 	}
+}
+
+// ProxyWarning reports an override this service did not apply, so the
+// operator can see why a setting has no effect.
+type ProxyWarning struct {
+	ResourceID string `json:"resource_id,omitempty"`
+	Router     string `json:"router,omitempty"`
+	Code       string `json:"code"`
+	Message    string `json:"message"`
+}
+
+// Warnings returns the overrides the last merge left out.
+func (cp *ConfigProxy) Warnings() []ProxyWarning {
+	cp.cacheMutex.RLock()
+	defer cp.cacheMutex.RUnlock()
+	return append([]ProxyWarning(nil), cp.warnings...)
 }

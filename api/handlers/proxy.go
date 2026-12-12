@@ -74,8 +74,16 @@ func (h *ProxyHandler) GetProxyStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// warnings lists the overrides the merge left out and why, such as a
+	// resource whose TLS Pangolin already set. It is always a list, so a
+	// client can show it without checking for null.
+	warnings := h.ConfigProxy.Warnings()
+	if warnings == nil {
+		warnings = []services.ProxyWarning{}
+	}
 	httpjson.Write(w, http.StatusOK, map[string]interface{}{
-		"status":  "healthy",
-		"message": "Config proxy is operational",
+		"status":   "healthy",
+		"message":  "Config proxy is operational",
+		"warnings": warnings,
 	})
 }

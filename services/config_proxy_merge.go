@@ -19,11 +19,13 @@ import (
 // copy. Every middleware and every service created here is served then, not
 // only the assigned ones, because a router of Traefik's own may reference any
 // of them by name with the `@http` provider suffix.
-func (cp *ConfigProxy) mergeMiddlewareManagerConfig(config *ProxiedTraefikConfig, owned map[string]string) error {
+func (cp *ConfigProxy) mergeMiddlewareManagerConfig(config *ProxiedTraefikConfig, owned map[string]string) ([]ProxyWarning, error) {
+	state := newMergeState(config)
+
 	// Load resources and their middleware assignments
 	resources, err := cp.fetchResourceData()
 	if err != nil {
-		return fmt.Errorf("failed to fetch resources: %w", err)
+		return nil, fmt.Errorf("failed to fetch resources: %w", err)
 	}
 
 	// Load global security config
@@ -36,14 +38,10 @@ func (cp *ConfigProxy) mergeMiddlewareManagerConfig(config *ProxiedTraefikConfig
 	assignedMiddlewareIDs := make(map[string]struct{})
 	assignedServiceIDs := make(map[string]struct{})
 	hasMTLSResources := false
-	hasTLSHardeningResources := false
 
 	for _, res := range resources {
 		if res.MTLSEnabled {
 			hasMTLSResources = true
-		}
-		if res.TLSHardeningEnabled && !res.MTLSEnabled {
-			hasTLSHardeningResources = true
 		}
 		for _, mw := range res.Middlewares {
 			assignedMiddlewareIDs[mw.ID] = struct{}{}
@@ -57,29 +55,21 @@ func (cp *ConfigProxy) mergeMiddlewareManagerConfig(config *ProxiedTraefikConfig
 	if hasMTLSResources {
 		cfg, err := cp.loadGlobalMTLSConfig()
 		if err != nil {
-			return fmt.Errorf("failed to load global mTLS config: %w", err)
+			return nil, fmt.Errorf("failed to load global mTLS config: %w", err)
 		}
 		mtlsCfg = cfg
-		if mtlsCfg != nil {
-			cp.applyTLSOptions(config, mtlsCfg)
-		}
-	}
-
-	// Apply TLS hardening options if any resource has it enabled (and not mTLS)
-	if hasTLSHardeningResources {
-		cp.applyTLSHardeningOptions(config)
 	}
 
 	if owned != nil {
 		if err := cp.addStandaloneDefinitions(assignedMiddlewareIDs, assignedServiceIDs); err != nil {
-			return err
+			return nil, err
 		}
 	}
 
 	// Only add MW-manager middlewares that are assigned to resources/routers
 	if len(assignedMiddlewareIDs) > 0 {
-		if err := cp.applyMiddlewares(config, assignedMiddlewareIDs); err != nil {
-			return fmt.Errorf("failed to apply middlewares: %w", err)
+		if err := cp.applyMiddlewares(config, state, assignedMiddlewareIDs); err != nil {
+			return nil, fmt.Errorf("failed to apply middlewares: %w", err)
 		}
 	}
 
@@ -88,22 +78,20 @@ func (cp *ConfigProxy) mergeMiddlewareManagerConfig(config *ProxiedTraefikConfig
 	// id whose definition is nowhere in the config, and Traefik drops the
 	// router for referencing a service it does not know.
 	if len(assignedServiceIDs) > 0 {
-		if err := cp.applyServices(config, assignedServiceIDs); err != nil {
-			return fmt.Errorf("failed to apply services: %w", err)
+		if err := cp.applyServices(config, state, assignedServiceIDs); err != nil {
+			return nil, fmt.Errorf("failed to apply services: %w", err)
 		}
 	}
 
 	// Apply resource-specific overrides (middleware attachments, priorities, headers, mtls, security)
 	if len(resources) > 0 {
-		if err := cp.applyResourceOverrides(config, resources, mtlsCfg, securityCfg, owned); err != nil {
-			return fmt.Errorf("failed to apply resource overrides: %w", err)
-		}
+		cp.applyResourceOverrides(config, state, resources, mtlsCfg, securityCfg, owned)
 	}
 
 	// Sanitize mtlswhitelist requestHeaders to ensure map type (Traefik plugin is strict)
-	cp.sanitizeMTLSWhitelist(config)
+	cp.sanitizeMTLSWhitelist(config, state.ours)
 
-	return nil
+	return state.sortedWarnings(), nil
 }
 
 // addStandaloneDefinitions adds to the wanted sets every middleware and every
@@ -138,7 +126,7 @@ func (cp *ConfigProxy) addStandaloneDefinitions(middlewareIDs, serviceIDs map[st
 }
 
 // applyMiddlewares adds custom middlewares from the database
-func (cp *ConfigProxy) applyMiddlewares(config *ProxiedTraefikConfig, allowedIDs map[string]struct{}) error {
+func (cp *ConfigProxy) applyMiddlewares(config *ProxiedTraefikConfig, state *mergeState, allowedIDs map[string]struct{}) error {
 	records, index, err := loadMiddlewareRecords(cp.db)
 	if err != nil {
 		return err
@@ -153,7 +141,9 @@ func (cp *ConfigProxy) applyMiddlewares(config *ProxiedTraefikConfig, allowedIDs
 			continue
 		}
 
-		config.HTTP.Middlewares[rec.ObjectName] = middlewareEntryFor(rec, index)
+		if !state.add(config.HTTP.Middlewares, objectKindMiddleware, rec.ObjectName, "", middlewareEntryFor(rec, index)) {
+			continue
+		}
 
 		if shouldLog() {
 			log.Printf("Added middleware %s [%s] (%s) to config as %q", rec.Name, rec.ID, rec.Type, rec.ObjectName)
@@ -170,7 +160,7 @@ func (cp *ConfigProxy) applyMiddlewares(config *ProxiedTraefikConfig, allowedIDs
 // services table also holds entries discovered from the upstream provider, and
 // writing all of them back would overwrite the upstream definition of any
 // service whose id collides.
-func (cp *ConfigProxy) applyServices(config *ProxiedTraefikConfig, allowedIDs map[string]struct{}) error {
+func (cp *ConfigProxy) applyServices(config *ProxiedTraefikConfig, state *mergeState, allowedIDs map[string]struct{}) error {
 	rows, err := cp.db.Query("SELECT id, name, type, config FROM services")
 	if err != nil {
 		return fmt.Errorf("failed to fetch services: %w", err)
@@ -202,13 +192,15 @@ func (cp *ConfigProxy) applyServices(config *ProxiedTraefikConfig, allowedIDs ma
 
 		serviceEntry := map[string]interface{}{typ: serviceConfig}
 
+		section := config.HTTP.Services
 		switch protocol {
-		case "http":
-			config.HTTP.Services[id] = serviceEntry
 		case "tcp":
-			config.TCP.Services[id] = serviceEntry
+			section = config.TCP.Services
 		case "udp":
-			config.UDP.Services[id] = serviceEntry
+			section = config.UDP.Services
+		}
+		if !state.add(section, objectKindService, id, "", serviceEntry) {
+			continue
 		}
 
 		if shouldLog() {

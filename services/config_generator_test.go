@@ -333,7 +333,7 @@ func TestConfigGeneratorWritesMTLSOptions(t *testing.T) {
 			if err := yaml.Unmarshal(written, &got); err != nil {
 				t.Fatalf("unmarshal: %v\n%s", err, written)
 			}
-			_, hasOptions := got.TLS.Options["mtls-verify"]
+			_, hasOptions := got.TLS.Options[mtlsVerifyOption]
 			mw, hasMiddleware := got.HTTP.Middlewares["mtls-auth"]
 			if hasOptions != tt.wantOn || hasMiddleware != tt.wantOn {
 				t.Fatalf("tls options %v, middleware %v, want both %v:\n%s", hasOptions, hasMiddleware, tt.wantOn, written)

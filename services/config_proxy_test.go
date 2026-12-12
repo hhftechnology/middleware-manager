@@ -462,19 +462,19 @@ func TestApplyResourceOverridesSkipsAnAmbiguousHost(t *testing.T) {
 			"priority":    200,
 		},
 	}
-	config := &ProxiedTraefikConfig{HTTP: &HTTPConfig{Routers: routers, Middlewares: map[string]interface{}{}}}
+	config := &ProxiedTraefikConfig{HTTP: &HTTPConfig{Routers: routers}}
+	cp.initializeConfigMaps(config)
 	resources := []*resourceData{{
-		ID:               "resource-1",
-		PangolinRouterID: "a-router-id-pangolin-no-longer-has",
-		Host:             "multi.example.com",
-		RouterPriority:   999,
-		Middlewares:      []middlewareWithPriority{{ID: "mw-1", Priority: 100}},
+		ID:                   "resource-1",
+		PangolinRouterID:     "a-router-id-pangolin-no-longer-has",
+		Host:                 "multi.example.com",
+		RouterPriority:       999,
+		RouterPriorityManual: true,
+		Middlewares:          []middlewareWithPriority{{ID: "mw-1", Priority: 100}},
 	}}
 
 	for i := 0; i < 50; i++ {
-		if err := cp.applyResourceOverrides(config, resources, nil, nil, nil); err != nil {
-			t.Fatalf("call %d: applyResourceOverrides() error = %v", i, err)
-		}
+		cp.applyResourceOverrides(config, newMergeState(config), resources, nil, nil, nil)
 		for name, want := range map[string]int{"catch-all": 10, "specific": 200} {
 			router := routers[name].(map[string]interface{})
 			if router["priority"] != want {
@@ -495,8 +495,8 @@ func TestGetMergedConfigIsByteIdentical(t *testing.T) {
 	cm := newTestConfigManager(t)
 
 	if _, err := db.Exec(
-		`INSERT INTO resources (id, pangolin_router_id, host, service_id, org_id, site_id, status, entrypoints, router_priority)
-		 VALUES ('res-1', '', 'app.example.com', 'svc', 'org', 'site', 'active', 'websecure', 150)`,
+		`INSERT INTO resources (id, pangolin_router_id, host, service_id, org_id, site_id, status, entrypoints, router_priority, router_priority_manual)
+		 VALUES ('res-1', '', 'app.example.com', 'svc', 'org', 'site', 'active', 'websecure', 150, 1)`,
 	); err != nil {
 		t.Fatalf("insert resource: %v", err)
 	}
@@ -935,40 +935,17 @@ func mergedSecurityConfig(t *testing.T, statements ...string) map[string]interfa
 // mergedConfigFrom is mergedSecurityConfig with the upstream document given.
 func mergedConfigFrom(t *testing.T, upstream string, statements ...string) map[string]interface{} {
 	t.Helper()
-	db := newTestDB(t)
-	cm := newTestConfigManager(t)
-	if _, err := db.Exec(
+	doc, _ := mergedWithWarnings(t, upstream, statements...)
+	return doc
+}
+
+// mergedWithWarnings is mergedConfigFrom with the warnings the merge raised.
+func mergedWithWarnings(t *testing.T, upstream string, statements ...string) (map[string]interface{}, []ProxyWarning) {
+	t.Helper()
+	return mergeUpstream(t, upstream, append([]string{
 		`INSERT INTO resources (id, pangolin_router_id, host, service_id, org_id, site_id, status, entrypoints)
 		 VALUES ('res-1', 'router-1', 'app.example.com', 'pangolin-svc', 'org', 'site', 'active', 'websecure')`,
-	); err != nil {
-		t.Fatalf("insert resource: %v", err)
-	}
-	for _, statement := range statements {
-		if _, err := db.Exec(statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
-	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(upstream))
-	}))
-	defer server.Close()
-
-	cp := NewConfigProxy(db, cm, server.URL)
-	cp.httpClient = server.Client()
-	config, err := cp.GetMergedConfig(context.Background())
-	if err != nil {
-		t.Fatalf("GetMergedConfig() error = %v", err)
-	}
-	raw, err := json.Marshal(config)
-	if err != nil {
-		t.Fatalf("marshal: %v", err)
-	}
-	var decoded map[string]interface{}
-	if err := json.Unmarshal(raw, &decoded); err != nil {
-		t.Fatalf("unmarshal: %v", err)
-	}
-	return decoded
+	}, statements...)...)
 }
 
 // at walks a decoded JSON document along keys and returns what it finds there,
@@ -1020,12 +997,12 @@ func TestConfigProxyAppliesResourceSecurity(t *testing.T) {
 			name: "client certificates with the global settings",
 			statements: []string{globalMTLS,
 				`UPDATE resources SET mtls_enabled = 1, mtls_reject_code = NULL WHERE id = 'res-1'`},
-			wantTLSOption:   "mtls-verify",
+			wantTLSOption:   mtlsVerifyOption,
 			wantMiddlewares: `["res-1-mtlsauth","upstream-mw"]`,
 			wantDeclared: map[string]string{
 				"res-1-mtlsauth": `{"plugin":{"mtlswhitelist":{"caFiles":["/certs/ca.crt"],"refreshInterval":"60s","rejectMessage":{"code":403,"message":"Certificate required"},"requestHeaders":{"X-Client-CN":"[[.Cert.Subject.CommonName]]"},"rules":[{"allowedCN":"ops"}]}}}`,
 			},
-			wantOptions: []string{"mtls-verify"},
+			wantOptions: []string{mtlsVerifyOption},
 		},
 		{
 			name: "client certificates with the resource's own settings",
@@ -1034,12 +1011,12 @@ func TestConfigProxyAppliesResourceSecurity(t *testing.T) {
 					mtls_request_headers = '{"X-Dev":"1"}', mtls_reject_message = 'Go away',
 					mtls_reject_code = 401, mtls_refresh_interval = '30s',
 					mtls_external_data = '{"url":"https://ca.example.com/list"}' WHERE id = 'res-1'`},
-			wantTLSOption:   "mtls-verify",
+			wantTLSOption:   mtlsVerifyOption,
 			wantMiddlewares: `["res-1-mtlsauth","upstream-mw"]`,
 			wantDeclared: map[string]string{
 				"res-1-mtlsauth": `{"plugin":{"mtlswhitelist":{"caFiles":["/certs/ca.crt"],"externalData":{"url":"https://ca.example.com/list"},"refreshInterval":"30s","rejectMessage":{"code":401,"message":"Go away"},"requestHeaders":{"X-Dev":"1"},"rules":[{"allowedCN":"dev"}]}}}`,
 			},
-			wantOptions: []string{"mtls-verify"},
+			wantOptions: []string{mtlsVerifyOption},
 		},
 		{
 			name:            "client certificates while mTLS is off globally change nothing",
@@ -1049,17 +1026,17 @@ func TestConfigProxyAppliesResourceSecurity(t *testing.T) {
 		{
 			name:            "hardened TLS",
 			statements:      []string{`UPDATE resources SET tls_hardening_enabled = 1 WHERE id = 'res-1'`},
-			wantTLSOption:   "tls-hardened",
+			wantTLSOption:   tlsHardenedOption,
 			wantMiddlewares: `["upstream-mw"]`,
-			wantOptions:     []string{"tls-hardened"},
+			wantOptions:     []string{tlsHardenedOption},
 		},
 		{
 			name: "client certificates take the place of hardened TLS",
 			statements: []string{globalMTLS,
 				`UPDATE resources SET mtls_enabled = 1, tls_hardening_enabled = 1 WHERE id = 'res-1'`},
-			wantTLSOption:   "mtls-verify",
+			wantTLSOption:   mtlsVerifyOption,
 			wantMiddlewares: `["res-1-mtlsauth","upstream-mw"]`,
-			wantOptions:     []string{"mtls-verify"},
+			wantOptions:     []string{mtlsVerifyOption},
 		},
 		{
 			name: "secure headers",
@@ -1112,8 +1089,8 @@ func TestConfigProxyAppliesResourceSecurity(t *testing.T) {
 			if jsonOf(t, gotOptions) != jsonOf(t, tt.wantOptions) {
 				t.Errorf("declared TLS options = %v, want %v", gotOptions, tt.wantOptions)
 			}
-			if tt.wantTLSOption == "mtls-verify" {
-				if got := jsonOf(t, at(doc, "tls", "options", "mtls-verify", "clientAuth")); got != `{"caFiles":["/certs/ca.crt"],"clientAuthType":"VerifyClientCertIfGiven"}` {
+			if tt.wantTLSOption == mtlsVerifyOption {
+				if got := jsonOf(t, at(doc, "tls", "options", mtlsVerifyOption, "clientAuth")); got != `{"caFiles":["/certs/ca.crt"],"clientAuthType":"VerifyClientCertIfGiven"}` {
 					t.Errorf("mtls-verify clientAuth = %s", got)
 				}
 			}
@@ -1125,11 +1102,11 @@ func TestConfigProxyAppliesResourceSecurity(t *testing.T) {
 // point at one upstream router, they are applied in resource id order, so the
 // last id decides the router's priority on every merge.
 func TestConfigProxyAppliesResourcesInIDOrder(t *testing.T) {
-	statements := []string{`UPDATE resources SET router_priority = 200 WHERE id = 'res-1'`}
+	statements := []string{`UPDATE resources SET router_priority = 200, router_priority_manual = 1 WHERE id = 'res-1'`}
 	for i, id := range []string{"res-7", "res-3", "res-9", "res-5", "res-2"} {
 		statements = append(statements, fmt.Sprintf(
-			`INSERT INTO resources (id, pangolin_router_id, host, service_id, org_id, site_id, status, entrypoints, router_priority)
-			 VALUES ('%s', 'router-1', 'app.example.com', 'pangolin-svc', 'org', 'site', 'active', 'websecure', %d)`,
+			`INSERT INTO resources (id, pangolin_router_id, host, service_id, org_id, site_id, status, entrypoints, router_priority, router_priority_manual)
+			 VALUES ('%s', 'router-1', 'app.example.com', 'pangolin-svc', 'org', 'site', 'active', 'websecure', %d, 1)`,
 			id, 300+i))
 	}
 
@@ -1216,8 +1193,9 @@ func TestDetermineServiceProtocol(t *testing.T) {
 }
 
 // TestSanitizeMTLSWhitelist checks that the request headers of an
-// mtlswhitelist plugin are served only as a non-empty object, the one shape
-// the plugin reads, and that other middlewares are left alone.
+// mtlswhitelist plugin this service added are served only as a non-empty
+// object, the one shape the plugin reads, and that every other middleware,
+// the upstream's above all, is left alone.
 func TestSanitizeMTLSWhitelist(t *testing.T) {
 	t.Setenv("LOG_LEVEL", "debug")
 	whitelist := func(headers interface{}) interface{} {
@@ -1238,7 +1216,7 @@ func TestSanitizeMTLSWhitelist(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			config := &ProxiedTraefikConfig{HTTP: &HTTPConfig{Middlewares: map[string]interface{}{"mtls": tt.mw}}}
-			(&ConfigProxy{}).sanitizeMTLSWhitelist(config)
+			(&ConfigProxy{}).sanitizeMTLSWhitelist(config, map[string]struct{}{"mtls": {}})
 			plugin := at(config.HTTP.Middlewares["mtls"], "plugin", "mtlswhitelist").(map[string]interface{})
 			got, present := plugin["requestHeaders"]
 			if tt.want == nil {
@@ -1259,14 +1237,16 @@ func TestSanitizeMTLSWhitelist(t *testing.T) {
 			"no-plugin":  map[string]interface{}{"headers": map[string]interface{}{}},
 			"other-plug": map[string]interface{}{"plugin": map[string]interface{}{"badger": map[string]interface{}{"requestHeaders": "kept"}}},
 			"no-headers": map[string]interface{}{"plugin": map[string]interface{}{"mtlswhitelist": map[string]interface{}{"rules": "x"}}},
+			"upstream":   whitelist("X-Cert"),
 		}
+		ours := map[string]struct{}{"text": {}, "no-plugin": {}, "other-plug": {}, "no-headers": {}, "missing": {}}
 		before := jsonOf(t, others)
-		(&ConfigProxy{}).sanitizeMTLSWhitelist(&ProxiedTraefikConfig{HTTP: &HTTPConfig{Middlewares: others}})
+		(&ConfigProxy{}).sanitizeMTLSWhitelist(&ProxiedTraefikConfig{HTTP: &HTTPConfig{Middlewares: others}}, ours)
 		if after := jsonOf(t, others); after != before {
 			t.Errorf("middlewares changed from %s to %s", before, after)
 		}
-		(&ConfigProxy{}).sanitizeMTLSWhitelist(nil)
-		(&ConfigProxy{}).sanitizeMTLSWhitelist(&ProxiedTraefikConfig{})
+		(&ConfigProxy{}).sanitizeMTLSWhitelist(nil, ours)
+		(&ConfigProxy{}).sanitizeMTLSWhitelist(&ProxiedTraefikConfig{}, ours)
 	})
 }
 

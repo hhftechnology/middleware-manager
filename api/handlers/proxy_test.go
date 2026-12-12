@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -208,6 +209,62 @@ func TestProxyHandlerStandaloneTraefik(t *testing.T) {
 				t.Fatalf("decode response: %v", err)
 			}
 			tt.check(t, body)
+		})
+	}
+}
+
+// TestProxyHandlerReportsSkippedOverrides covers the warnings on the status
+// endpoint: an override the merge left out is listed with its reason, and a
+// merge that left nothing out answers an empty list rather than null.
+func TestProxyHandlerReportsSkippedOverrides(t *testing.T) {
+	const upstream = `{"http":{"routers":{"router-1":{"rule":"Host(` + "`app.example.com`" + `)","service":"svc",` +
+		`"tls":{"options":"resource-1-mtls"}}},"services":{"svc":{"loadBalancer":{"servers":[{"url":"http://10.0.0.1:80"}]}}}},` +
+		`"tls":{"options":{"resource-1-mtls":{"clientAuth":{"clientAuthType":"RequireAndVerifyClientCert"}}}}}`
+	pangolin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(upstream))
+	}))
+	defer pangolin.Close()
+
+	tests := []struct {
+		name      string
+		hardening int
+		wantCodes []interface{}
+	}{
+		{name: "no override", wantCodes: []interface{}{}},
+		{name: "hardened TLS on a router with Pangolin's mTLS", hardening: 1, wantCodes: []interface{}{"pangolin_mtls"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db := testutil.NewTempDB(t)
+			if _, err := db.Exec(`INSERT INTO resources (id, pangolin_router_id, host, service_id, org_id, site_id, status, entrypoints, tls_hardening_enabled)
+				VALUES ('res-1', 'router-1', 'app.example.com', 'svc', 'org', 'site', 'active', 'websecure', ?)`, tt.hardening); err != nil {
+				t.Fatalf("insert resource: %v", err)
+			}
+			handler := NewProxyHandler(services.NewConfigProxy(db, testutil.NewTestConfigManager(t), pangolin.URL))
+
+			c, rec := testutil.NewRequest(t, http.MethodGet, "/api/traefik-config/status", nil)
+			handler.GetProxyStatus(rec, c)
+			var body struct {
+				Status   string                   `json:"status"`
+				Warnings []map[string]interface{} `json:"warnings"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode %s: %v", rec.Body.String(), err)
+			}
+			if body.Status != "healthy" || body.Warnings == nil {
+				t.Fatalf("status = %q, warnings = %v, want healthy with a list: %s", body.Status, body.Warnings, rec.Body.String())
+			}
+			codes := []interface{}{}
+			for _, w := range body.Warnings {
+				codes = append(codes, w["code"])
+				if w["resource_id"] != "res-1" || w["router"] != "router-1" || w["message"] == "" {
+					t.Errorf("warning does not name the resource, router and reason: %v", w)
+				}
+			}
+			if !reflect.DeepEqual(codes, tt.wantCodes) {
+				t.Errorf("warning codes = %v, want %v", codes, tt.wantCodes)
+			}
 		})
 	}
 }

@@ -32,14 +32,17 @@ type mtlsConfigData struct {
 }
 
 type resourceData struct {
-	ID                   string // Internal UUID (stable)
-	PangolinRouterID     string // Pangolin's router ID (can change)
-	Host                 string
-	ServiceID            string
-	Entrypoints          string
-	TLSDomains           string
-	CustomHeaders        string
-	RouterPriority       int
+	ID               string // Internal UUID (stable)
+	PangolinRouterID string // Pangolin's router ID (can change)
+	Host             string
+	ServiceID        string
+	Entrypoints      string
+	TLSDomains       string
+	CustomHeaders    string
+	RouterPriority   int
+	// RouterPriorityManual is set when the operator chose the priority. Any
+	// other stored value is a copy of what the upstream sent.
+	RouterPriorityManual bool
 	SourceType           string
 	MTLSEnabled          bool
 	MTLSRules            sql.NullString
@@ -66,7 +69,7 @@ type securityConfigData struct {
 func (cp *ConfigProxy) fetchResourceData() ([]*resourceData, error) {
 	query := `
 		SELECT r.id, COALESCE(r.pangolin_router_id, r.id), r.host, r.service_id, r.entrypoints, r.tls_domains,
-		       r.custom_headers, r.router_priority, r.source_type, r.mtls_enabled,
+		       r.custom_headers, r.router_priority, COALESCE(r.router_priority_manual, 0), r.source_type, r.mtls_enabled,
 		       r.mtls_rules, r.mtls_request_headers, r.mtls_reject_message, r.mtls_reject_code,
 		       r.mtls_refresh_interval, r.mtls_external_data,
 		       COALESCE(r.tls_hardening_enabled, 0), COALESCE(r.secure_headers_enabled, 0),
@@ -90,7 +93,7 @@ func (cp *ConfigProxy) fetchResourceData() ([]*resourceData, error) {
 	for rows.Next() {
 		var rID, pangolinRouterID, host, serviceID, entrypoints, tlsDomains, customHeaders, sourceType string
 		var routerPriority sql.NullInt64
-		var mtlsEnabled, tlsHardeningEnabled, secureHeadersEnabled int
+		var priorityManual, mtlsEnabled, tlsHardeningEnabled, secureHeadersEnabled int
 		var middlewareID sql.NullString
 		var middlewarePriority sql.NullInt64
 		var middlewareName sql.NullString
@@ -100,7 +103,7 @@ func (cp *ConfigProxy) fetchResourceData() ([]*resourceData, error) {
 
 		err := rows.Scan(
 			&rID, &pangolinRouterID, &host, &serviceID, &entrypoints, &tlsDomains,
-			&customHeaders, &routerPriority, &sourceType, &mtlsEnabled,
+			&customHeaders, &routerPriority, &priorityManual, &sourceType, &mtlsEnabled,
 			&mtlsRules, &mtlsRequestHeaders, &mtlsRejectMessage, &mtlsRejectCode,
 			&mtlsRefreshInterval, &mtlsExternalData,
 			&tlsHardeningEnabled, &secureHeadersEnabled,
@@ -126,6 +129,7 @@ func (cp *ConfigProxy) fetchResourceData() ([]*resourceData, error) {
 				TLSDomains:           tlsDomains,
 				CustomHeaders:        customHeaders,
 				RouterPriority:       priority,
+				RouterPriorityManual: priorityManual == 1,
 				SourceType:           sourceType,
 				MTLSEnabled:          mtlsEnabled == 1,
 				TLSHardeningEnabled:  tlsHardeningEnabled == 1,

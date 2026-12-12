@@ -13,7 +13,7 @@ import (
 // applyResourceOverrides applies middleware assignments and other overrides to
 // routers. owned, in standalone mode, names the router this service built for
 // a resource; that router's priority was set when it was built.
-func (cp *ConfigProxy) applyResourceOverrides(config *ProxiedTraefikConfig, resources []*resourceData, mtlsCfg *mtlsConfigData, securityCfg *securityConfigData, owned map[string]string) error {
+func (cp *ConfigProxy) applyResourceOverrides(config *ProxiedTraefikConfig, state *mergeState, resources []*resourceData, mtlsCfg *mtlsConfigData, securityCfg *securityConfigData, owned map[string]string) {
 	for _, resource := range resources {
 		var routerKey string
 		var router map[string]interface{}
@@ -51,29 +51,13 @@ func (cp *ConfigProxy) applyResourceOverrides(config *ProxiedTraefikConfig, reso
 		}
 
 		// Build middleware list (mTLS first, then secure headers, then custom headers, then assigned)
-		var newMiddlewares []string
-
-		if resource.MTLSEnabled && mtlsCfg != nil {
-			mtlsMiddlewareName, err := cp.ensureResourceMTLSMiddleware(config, resource, mtlsCfg)
-			if err != nil {
-				log.Printf("Failed to build mTLS middleware for resource %s: %v", resource.ID, err)
-			} else if mtlsMiddlewareName != "" {
-				newMiddlewares = append(newMiddlewares, mtlsMiddlewareName)
-				pointRouterAtTLSOptions(config, routerKey, router, mtlsVerifyOption)
-			}
-		}
-
-		// Hardened TLS applies when mTLS does not, because mtls-verify is
-		// already hardened.
-		if resource.TLSHardeningEnabled && !resource.MTLSEnabled {
-			pointRouterAtTLSOptions(config, routerKey, router, tlsHardenedOption)
-		}
+		newMiddlewares := cp.applyRouterTLS(config, state, resource, routerKey, router, mtlsCfg)
 
 		// Add secure headers middleware if enabled for this resource
 		if resource.SecureHeadersEnabled && securityCfg != nil && securityCfg.SecureHeadersEnabled {
-			secureHeadersMiddlewareName := cp.ensureSecureHeadersMiddleware(config, resource, securityCfg)
-			if secureHeadersMiddlewareName != "" {
-				newMiddlewares = append(newMiddlewares, secureHeadersMiddlewareName)
+			if name, entry := secureHeadersMiddleware(resource, securityCfg); entry != nil &&
+				state.add(config.HTTP.Middlewares, objectKindMiddleware, name, resource.ID, entry) {
+				newMiddlewares = append(newMiddlewares, name)
 			}
 		}
 
@@ -82,10 +66,12 @@ func (cp *ConfigProxy) applyResourceOverrides(config *ProxiedTraefikConfig, reso
 			var headersMap map[string]string
 			if err := json.Unmarshal([]byte(resource.CustomHeaders), &headersMap); err == nil && len(headersMap) > 0 {
 				middlewareName := util.TraefikObjectName(fmt.Sprintf("%s-customheaders", resource.ID))
-				config.HTTP.Middlewares[middlewareName] = map[string]interface{}{
+				entry := map[string]interface{}{
 					"headers": map[string]interface{}{"customRequestHeaders": headersMap},
 				}
-				newMiddlewares = append(newMiddlewares, middlewareName)
+				if state.add(config.HTTP.Middlewares, objectKindMiddleware, middlewareName, resource.ID, entry) {
+					newMiddlewares = append(newMiddlewares, middlewareName)
+				}
 			}
 		}
 
@@ -102,6 +88,11 @@ func (cp *ConfigProxy) applyResourceOverrides(config *ProxiedTraefikConfig, reso
 			objectName := util.TraefikObjectName(mw.ID)
 			if objectName == "" {
 				log.Printf("Skipping middleware %q (%s) on resource %s: its id has no characters Traefik accepts in a name", mw.Name, mw.ID, resource.ID)
+				continue
+			}
+			if state.isRefused(objectName) {
+				// The upstream owns this name; attaching it would run the
+				// upstream's middleware in place of the one assigned.
 				continue
 			}
 			allAssigned = append(allAssigned, middlewareEntry{Name: objectName, Priority: mw.Priority})
@@ -143,13 +134,14 @@ func (cp *ConfigProxy) applyResourceOverrides(config *ProxiedTraefikConfig, reso
 			router["middlewares"] = finalMiddlewares
 		}
 
-		// Update priority if customized
-		if resource.RouterPriority != 100 && !ownRouter {
+		// A priority the operator chose wins over the upstream's. Any other
+		// stored value is a copy of the upstream's and may be out of date.
+		if resource.RouterPriorityManual && !ownRouter {
 			router["priority"] = resource.RouterPriority
 		}
 
 		// Update custom service if configured
-		if resource.CustomServiceID.Valid && resource.CustomServiceID.String != "" {
+		if resource.CustomServiceID.Valid && resource.CustomServiceID.String != "" && !state.isRefused(resource.CustomServiceID.String) {
 			router["service"] = resource.CustomServiceID.String
 		}
 
@@ -159,15 +151,10 @@ func (cp *ConfigProxy) applyResourceOverrides(config *ProxiedTraefikConfig, reso
 			log.Printf("Applied overrides to router %s (resource: %s)", routerKey, resource.ID)
 		}
 	}
-
-	return nil
 }
 
-// ensureResourceMTLSMiddleware builds and registers a per-resource mtlswhitelist middleware
-func (cp *ConfigProxy) ensureResourceMTLSMiddleware(config *ProxiedTraefikConfig, resource *resourceData, mtlsCfg *mtlsConfigData) (string, error) {
-	if mtlsCfg == nil || mtlsCfg.CACertPath == "" {
-		return "", fmt.Errorf("mTLS enabled for resource %s but no CA certificate configured", resource.ID)
-	}
+// resourceMTLSMiddleware builds a resource's mtlswhitelist middleware.
+func resourceMTLSMiddleware(resource *resourceData, mtlsCfg *mtlsConfigData) (string, map[string]interface{}) {
 
 	pluginConfig := map[string]interface{}{
 		"caFiles": []string{mtlsCfg.CACertPath},
@@ -247,20 +234,16 @@ func (cp *ConfigProxy) ensureResourceMTLSMiddleware(config *ProxiedTraefikConfig
 	}
 
 	middlewareName := util.TraefikObjectName(fmt.Sprintf("%s-mtlsauth", resource.ID))
-	config.HTTP.Middlewares[middlewareName] = map[string]interface{}{
+	return middlewareName, map[string]interface{}{
 		"plugin": map[string]interface{}{
 			"mtlswhitelist": pluginConfig,
 		},
 	}
-
-	return middlewareName, nil
 }
 
-// ensureSecureHeadersMiddleware creates and registers a secure headers middleware for a resource
-func (cp *ConfigProxy) ensureSecureHeadersMiddleware(config *ProxiedTraefikConfig, resource *resourceData, securityCfg *securityConfigData) string {
-	if securityCfg == nil {
-		return ""
-	}
+// secureHeadersMiddleware builds a resource's secure headers middleware, or
+// returns a nil entry when no header is configured.
+func secureHeadersMiddleware(resource *resourceData, securityCfg *securityConfigData) (string, map[string]interface{}) {
 
 	customResponseHeaders := make(map[string]string)
 
@@ -289,15 +272,13 @@ func (cp *ConfigProxy) ensureSecureHeadersMiddleware(config *ProxiedTraefikConfi
 
 	// Skip if no headers configured
 	if len(customResponseHeaders) == 0 {
-		return ""
+		return "", nil
 	}
 
 	middlewareName := util.TraefikObjectName(fmt.Sprintf("%s-secureheaders", resource.ID))
-	config.HTTP.Middlewares[middlewareName] = map[string]interface{}{
+	return middlewareName, map[string]interface{}{
 		"headers": map[string]interface{}{
 			"customResponseHeaders": customResponseHeaders,
 		},
 	}
-
-	return middlewareName
 }

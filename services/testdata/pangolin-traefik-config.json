@@ -1,0 +1,167 @@
+{
+  "http": {
+    "middlewares": {
+      "redirect-to-https": {
+        "redirectScheme": {
+          "scheme": "https"
+        }
+      },
+      "resource-1-mtls-headers": {
+        "passTLSClientCert": {
+          "pem": false,
+          "info": {
+            "notAfter": true,
+            "notBefore": true,
+            "serialNumber": true,
+            "sans": true,
+            "subject": {
+              "commonName": true,
+              "organization": true
+            },
+            "issuer": {
+              "commonName": true,
+              "organization": true
+            }
+          }
+        }
+      },
+      "2-headers-middleware": {
+        "headers": {
+          "customRequestHeaders": {
+            "X-Golden": "two"
+          }
+        }
+      },
+      "bg-ratelimit": {
+        "rateLimit": {
+          "average": 30,
+          "burst": 50
+        }
+      },
+      "ai-gateway-trust-headers-resource": {
+        "headers": {
+          "customRequestHeaders": {
+            "X-Pangolin-Ai-Gateway-Auth": "placeholder-shared-secret",
+            "X-Pangolin-Ai-Gateway-Resource-Type": "resource"
+          }
+        }
+      },
+      "ai-gateway-trust-headers-site-resource": {
+        "headers": {
+          "customRequestHeaders": {
+            "X-Pangolin-Ai-Gateway-Auth": "placeholder-shared-secret",
+            "X-Pangolin-Ai-Gateway-Resource-Type": "site-resource"
+          }
+        }
+      },
+      "badger": {
+        "plugin": {
+          "badger": {
+            "apiBaseUrl": "http://pangolin:3001/api/v1",
+            "disableDefaultCFIPs": false,
+            "customIPHeader": "",
+            "trustip": [],
+            "userSessionCookieName": "p_session_token",
+            "accessTokenQueryParam": "p_token",
+            "accessTokenIdHeader": "P-Access-Token-Id",
+            "accessTokenHeader": "P-Access-Token",
+            "resourceSessionRequestParam": "resource_session_request_param",
+            "remoteUserIdHeader": "Remote-User-Id",
+            "remoteVirtualApiKeyIdHeader": "Remote-Virtual-Api-Key-Id",
+            "remoteUserHeader": "Remote-User",
+            "remoteEmailHeader": "Remote-Email",
+            "remoteNameHeader": "Remote-Name",
+            "remoteRoleHeader": "Remote-Role"
+          }
+        }
+      }
+    },
+    "routers": {
+      "1-app1-router": {
+        "entryPoints": [
+          "websecure"
+        ],
+        "middlewares": [
+          "resource-1-mtls-headers",
+          "badger"
+        ],
+        "service": "1-app1-service",
+        "rule": "Host(`app1.example.test`)",
+        "priority": 100,
+        "tls": {
+          "certResolver": "letsencrypt",
+          "options": "resource-1-mtls"
+        }
+      },
+      "1-app1-router-redirect": {
+        "entryPoints": [
+          "web"
+        ],
+        "middlewares": [
+          "redirect-to-https"
+        ],
+        "service": "1-app1-service",
+        "rule": "Host(`app1.example.test`)",
+        "priority": 100
+      },
+      "2-app2-router": {
+        "entryPoints": [
+          "websecure"
+        ],
+        "middlewares": [
+          "badger",
+          "2-headers-middleware"
+        ],
+        "service": "2-app2-service",
+        "rule": "Host(`app2.example.test`)",
+        "priority": 100,
+        "tls": {
+          "certResolver": "letsencrypt"
+        }
+      },
+      "2-app2-router-redirect": {
+        "entryPoints": [
+          "web"
+        ],
+        "middlewares": [
+          "redirect-to-https"
+        ],
+        "service": "2-app2-service",
+        "rule": "Host(`app2.example.test`)",
+        "priority": 100
+      }
+    },
+    "services": {
+      "1-app1-service": {
+        "loadBalancer": {
+          "servers": [
+            {
+              "url": "http://app1:80"
+            }
+          ]
+        }
+      },
+      "2-app2-service": {
+        "loadBalancer": {
+          "servers": [
+            {
+              "url": "http://app2:80"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "tls": {
+    "options": {
+      "resource-1-mtls": {
+        "clientAuth": {
+          "caFiles": [
+            "-----BEGIN CERTIFICATE-----\nplaceholder\n-----END CERTIFICATE-----\n"
+          ],
+          "clientAuthType": "RequireAndVerifyClientCert"
+        }
+      }
+    }
+  }
+}

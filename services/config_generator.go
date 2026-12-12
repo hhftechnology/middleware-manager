@@ -260,7 +260,7 @@ func (cg *ConfigGenerator) processMTLSOptions(config *TraefikConfig) error {
 
 	// 1. Add TLS options with VerifyClientCertIfGiven
 	// This allows clients WITHOUT certs to still connect (plugin handles validation)
-	config.TLS.Options["mtls-verify"] = map[string]interface{}{
+	config.TLS.Options[mtlsVerifyOption] = map[string]interface{}{
 		"clientAuth": map[string]interface{}{
 			"caFiles":        []string{caCertPath},
 			"clientAuthType": "VerifyClientCertIfGiven",

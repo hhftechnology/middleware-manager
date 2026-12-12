@@ -65,13 +65,48 @@ func (cp *ConfigProxy) loadGlobalMTLSConfig() (*mtlsConfigData, error) {
 	return cfg, nil
 }
 
-// applyTLSOptions adds TLS options for mTLS verification with hardened security settings
-func (cp *ConfigProxy) applyTLSOptions(config *ProxiedTraefikConfig, mtlsCfg *mtlsConfigData) {
-	if mtlsCfg == nil || mtlsCfg.CACertPath == "" {
-		return
+// applyRouterTLS applies this service's mutual TLS or hardened TLS to a
+// resource's router, and returns the middleware mutual TLS adds to it. It
+// does nothing to a router whose TLS the upstream already chose, and warns
+// instead: Pangolin's own mutual TLS is left exactly as Pangolin set it.
+func (cp *ConfigProxy) applyRouterTLS(config *ProxiedTraefikConfig, state *mergeState, resource *resourceData, routerKey string, router map[string]interface{}, mtlsCfg *mtlsConfigData) []string {
+	wantMTLS := resource.MTLSEnabled && mtlsCfg != nil
+	// Hardened TLS applies when mTLS does not, because the mTLS option is
+	// already hardened.
+	wantHardening := resource.TLSHardeningEnabled && !resource.MTLSEnabled
+	if !wantMTLS && !wantHardening {
+		return nil
+	}
+	if code, message := state.routerTLSBlock(config, router); code != "" {
+		state.warn(ProxyWarning{ResourceID: resource.ID, Router: routerKey, Code: code, Message: message})
+		return nil
+	}
+	tlsConfig := router["tls"].(map[string]interface{})
+
+	if wantHardening {
+		if state.add(config.TLS.Options, objectKindTLSOption, tlsHardenedOption, resource.ID, models.TLSHardeningOptions()) {
+			tlsConfig["options"] = tlsHardenedOption
+		}
+		return nil
 	}
 
-	config.TLS.Options[mtlsVerifyOption] = map[string]interface{}{
+	name, entry := resourceMTLSMiddleware(resource, mtlsCfg)
+	optionFree := state.claim(objectKindTLSOption, mtlsVerifyOption, resource.ID)
+	middlewareFree := state.claim(objectKindMiddleware, name, resource.ID)
+	if !optionFree || !middlewareFree {
+		return nil
+	}
+	state.add(config.TLS.Options, objectKindTLSOption, mtlsVerifyOption, resource.ID, mtlsVerifyOptions(mtlsCfg))
+	state.add(config.HTTP.Middlewares, objectKindMiddleware, name, resource.ID, entry)
+	tlsConfig["options"] = mtlsVerifyOption
+	return []string{name}
+}
+
+// mtlsVerifyOptions asks a client for a certificate signed by the configured
+// CA and leaves the decision to the resource's mtlswhitelist middleware, with
+// hardened protocol versions, ciphers and curves.
+func mtlsVerifyOptions(mtlsCfg *mtlsConfigData) map[string]interface{} {
+	return map[string]interface{}{
 		"clientAuth": map[string]interface{}{
 			"caFiles":        []string{mtlsCfg.CACertPath},
 			"clientAuthType": "VerifyClientCertIfGiven",
@@ -95,13 +130,14 @@ func (cp *ConfigProxy) applyTLSOptions(config *ProxiedTraefikConfig, mtlsCfg *mt
 	}
 }
 
-// sanitizeMTLSWhitelist ensures requestHeaders is a map for all mtlswhitelist middlewares
-func (cp *ConfigProxy) sanitizeMTLSWhitelist(config *ProxiedTraefikConfig) {
+// sanitizeMTLSWhitelist ensures requestHeaders is a map in the mtlswhitelist
+// middlewares this service added. The upstream's middlewares are its own.
+func (cp *ConfigProxy) sanitizeMTLSWhitelist(config *ProxiedTraefikConfig, ours map[string]struct{}) {
 	if config == nil || config.HTTP == nil {
 		return
 	}
-	for key, mw := range config.HTTP.Middlewares {
-		mwMap, ok := mw.(map[string]interface{})
+	for key := range ours {
+		mwMap, ok := config.HTTP.Middlewares[key].(map[string]interface{})
 		if !ok {
 			continue
 		}
@@ -140,9 +176,4 @@ func (cp *ConfigProxy) sanitizeMTLSWhitelist(config *ProxiedTraefikConfig) {
 			}
 		}
 	}
-}
-
-// applyTLSHardeningOptions adds TLS options for hardened security (without client auth)
-func (cp *ConfigProxy) applyTLSHardeningOptions(config *ProxiedTraefikConfig) {
-	config.TLS.Options[tlsHardenedOption] = models.TLSHardeningOptions()
 }
