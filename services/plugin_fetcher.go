@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -286,8 +288,8 @@ func (f *PluginFetcher) buildPluginResponses(middlewares []models.TraefikMiddlew
 
 	// Convert map to slice
 	plugins := make([]models.PluginResponse, 0, len(pluginMap))
-	for _, plugin := range pluginMap {
-		plugins = append(plugins, *plugin)
+	for _, name := range slices.Sorted(maps.Keys(pluginMap)) {
+		plugins = append(plugins, *pluginMap[name])
 	}
 
 	return plugins
@@ -326,7 +328,9 @@ func extractPluginName(mw models.TraefikMiddleware) string {
 	if mw.Config != nil {
 		// Check for plugin config structure: {"plugin": {"pluginName": {...}}}
 		if pluginConfig, ok := mw.Config["plugin"].(map[string]interface{}); ok {
-			for name := range pluginConfig {
+			// A middleware names one plugin; should it name more, the first
+			// by name is taken so the answer does not change between reads.
+			for _, name := range slices.Sorted(maps.Keys(pluginConfig)) {
 				return name
 			}
 		}
@@ -349,8 +353,8 @@ func extractPluginName(mw models.TraefikMiddleware) string {
 func extractModuleName(mw models.TraefikMiddleware, fallback string) string {
 	if mw.Config != nil {
 		if pluginConfig, ok := mw.Config["plugin"].(map[string]interface{}); ok {
-			for _, config := range pluginConfig {
-				if configMap, ok := config.(map[string]interface{}); ok {
+			for _, key := range slices.Sorted(maps.Keys(pluginConfig)) {
+				if configMap, ok := pluginConfig[key].(map[string]interface{}); ok {
 					if moduleName, ok := configMap["moduleName"].(string); ok {
 						return moduleName
 					}
@@ -365,8 +369,8 @@ func extractModuleName(mw models.TraefikMiddleware, fallback string) string {
 func extractVersion(mw models.TraefikMiddleware) string {
 	if mw.Config != nil {
 		if pluginConfig, ok := mw.Config["plugin"].(map[string]interface{}); ok {
-			for _, config := range pluginConfig {
-				if configMap, ok := config.(map[string]interface{}); ok {
+			for _, key := range slices.Sorted(maps.Keys(pluginConfig)) {
+				if configMap, ok := pluginConfig[key].(map[string]interface{}); ok {
 					if version, ok := configMap["version"].(string); ok {
 						return version
 					}

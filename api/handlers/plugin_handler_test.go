@@ -3,9 +3,12 @@ package handlers
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"github.com/hhftechnology/middleware-manager/models"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -341,5 +344,66 @@ func TestStaticConfigRootFor(t *testing.T) {
 	handler := NewPluginHandler(nil, "", nil)
 	if _, err := handler.resolveStaticConfigPath("traefik.yml"); err == nil {
 		t.Error("resolveStaticConfigPath() error = nil with no configured directory, want a refusal")
+	}
+}
+
+// TestPluginHandlerListsLocalPluginsInNameOrder checks the plugins read from
+// the static configuration, alone or merged with Traefik's list, come back in
+// name order whatever order the YAML map gives.
+func TestPluginHandlerListsLocalPluginsInNameOrder(t *testing.T) {
+	names := []string{"golf", "alpha", "kilo", "echo", "charlie", "india", "bravo", "juliet", "delta", "hotel"}
+	sorted := slices.Sorted(slices.Values(names))
+
+	yaml := "experimental:\n  plugins:\n"
+	for _, name := range names {
+		yaml += fmt.Sprintf("    %s:\n      moduleName: github.com/x/%s\n      version: v1.0.0\n", name, name)
+	}
+	configPath := filepath.Join(t.TempDir(), "traefik.yml")
+	if err := os.WriteFile(configPath, []byte(yaml), 0o600); err != nil {
+		t.Fatalf("write static config: %v", err)
+	}
+	handler := NewPluginHandler(testutil.NewTempDB(t).DB, configPath, testutil.NewTestConfigManager(t))
+
+	pluginNames := func(plugins []models.PluginResponse) []string {
+		out := make([]string, 0, len(plugins))
+		for _, p := range plugins {
+			out = append(out, p.Name)
+		}
+		return out
+	}
+
+	tests := []struct {
+		name string
+		got  func(t *testing.T) []string
+		want []string
+	}{
+		{
+			name: "local configuration alone",
+			got: func(*testing.T) []string {
+				return pluginNames(handler.getPluginsFromLocalConfig())
+			},
+			want: sorted,
+		},
+		{
+			name: "local plugins Traefik does not list follow its own",
+			got: func(t *testing.T) []string {
+				local, err := handler.getLocalInstalledPlugins()
+				if err != nil {
+					t.Fatalf("getLocalInstalledPlugins() error = %v", err)
+				}
+				api := []models.PluginResponse{{Name: "zulu", Status: "enabled"}}
+				return pluginNames(handler.mergeWithLocalConfig(api, local))
+			},
+			want: append([]string{"zulu"}, sorted...),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for read := range 5 {
+				if got := tt.got(t); !slices.Equal(got, tt.want) {
+					t.Fatalf("read %d: names = %v, want %v", read, got, tt.want)
+				}
+			}
+		})
 	}
 }

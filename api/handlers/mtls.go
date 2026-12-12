@@ -4,10 +4,12 @@ import (
 	"database/sql"
 	"errors"
 	"log/slog"
+	"maps"
 	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -315,7 +317,8 @@ func (h *MTLSHandler) isPluginInstalled(pluginName string) (bool, string) {
 	if experimentalSection, ok := config["experimental"].(map[string]interface{}); ok {
 		if pluginsConfig, ok := experimentalSection["plugins"].(map[string]interface{}); ok {
 			// Check for the plugin by name (lowercase comparison)
-			for key, pluginData := range pluginsConfig {
+			for _, key := range slices.Sorted(maps.Keys(pluginsConfig)) {
+				pluginData := pluginsConfig[key]
 				if strings.EqualFold(key, pluginName) {
 					version := ""
 					if pluginEntry, ok := pluginData.(map[string]interface{}); ok {

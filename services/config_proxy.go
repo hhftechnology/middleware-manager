@@ -7,9 +7,11 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -986,8 +988,8 @@ func (cp *ConfigProxy) fetchResourceData() ([]*resourceData, error) {
 	}
 
 	resources := make([]*resourceData, 0, len(resourceMap))
-	for _, r := range resourceMap {
-		resources = append(resources, r)
+	for _, id := range slices.Sorted(maps.Keys(resourceMap)) {
+		resources = append(resources, resourceMap[id])
 	}
 	return resources, nil
 }

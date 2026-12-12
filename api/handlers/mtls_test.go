@@ -3,7 +3,11 @@ package handlers
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -271,5 +275,39 @@ func TestMTLSHandler_GetConfig_NoCA(t *testing.T) {
 	}
 	if resp.CACert != "" {
 		t.Errorf("expected CACert to be empty in config response")
+	}
+}
+
+// TestMTLSPluginCheckTakesTheFirstMatchByName checks that when the static
+// configuration lists the plugin under more than one spelling, the check reads
+// the same entry every time: the first by name.
+func TestMTLSPluginCheckTakesTheFirstMatchByName(t *testing.T) {
+	spellings := []string{"mtlswhitelist", "MTLSWhitelist", "mTLSWhitelist", "MtlsWhitelist", "mtlsWhiteList", "MTLSWHITELIST"}
+	yaml := "experimental:\n  plugins:\n"
+	for _, s := range spellings {
+		yaml += fmt.Sprintf("    %s:\n      moduleName: github.com/x/mtlswhitelist\n      version: v-%s\n", s, s)
+	}
+	configPath := filepath.Join(t.TempDir(), "traefik.yml")
+	if err := os.WriteFile(configPath, []byte(yaml), 0o600); err != nil {
+		t.Fatalf("write static config: %v", err)
+	}
+	handler := NewMTLSHandler(testutil.NewTempDB(t).DB)
+	handler.TraefikStaticConfigPath = configPath
+
+	tests := []struct {
+		name        string
+		wantVersion string
+	}{
+		{name: "the first spelling by name gives the version", wantVersion: "v-" + slices.Min(spellings)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for read := range 20 {
+				installed, version := handler.isPluginInstalled("mtlswhitelist")
+				if !installed || version != tt.wantVersion {
+					t.Fatalf("read %d: isPluginInstalled() = %v, %q; want true, %q", read, installed, version, tt.wantVersion)
+				}
+			}
+		})
 	}
 }

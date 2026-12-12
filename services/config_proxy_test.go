@@ -1127,3 +1127,33 @@ func TestConfigProxyAppliesResourceSecurity(t *testing.T) {
 		})
 	}
 }
+
+// TestConfigProxyAppliesResourcesInIDOrder checks that when several resources
+// point at one upstream router, they are applied in resource id order, so the
+// last id decides the router's priority on every merge.
+func TestConfigProxyAppliesResourcesInIDOrder(t *testing.T) {
+	statements := []string{`UPDATE resources SET router_priority = 200 WHERE id = 'res-1'`}
+	for i, id := range []string{"res-7", "res-3", "res-9", "res-5", "res-2"} {
+		statements = append(statements, fmt.Sprintf(
+			`INSERT INTO resources (id, pangolin_router_id, host, service_id, org_id, site_id, status, entrypoints, router_priority)
+			 VALUES ('%s', 'router-1', 'app.example.com', 'pangolin-svc', 'org', 'site', 'active', 'websecure', %d)`,
+			id, 300+i))
+	}
+
+	tests := []struct {
+		name string
+		want float64
+	}{
+		{name: "the resource with the last id sets the priority", want: 302},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for merge := range 10 {
+				got := at(mergedSecurityConfig(t, statements...), "http", "routers", "router-1", "priority")
+				if got != tt.want {
+					t.Fatalf("merge %d: priority = %v, want %v", merge, got, tt.want)
+				}
+			}
+		})
+	}
+}

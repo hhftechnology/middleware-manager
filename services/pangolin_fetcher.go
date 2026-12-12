@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -153,7 +155,8 @@ func (f *PangolinFetcher) convertConfigToResources(config *models.PangolinTraefi
 		Resources: make([]models.Resource, 0, len(config.HTTP.Routers)),
 	}
 
-	for id, router := range config.HTTP.Routers {
+	for _, id := range slices.Sorted(maps.Keys(config.HTTP.Routers)) {
+		router := config.HTTP.Routers[id]
 		// Extract host from rule
 		host := extractHostFromRule(router.Rule)
 		if host == "" {
@@ -203,7 +206,8 @@ func (f *PangolinFetcher) GetTraefikMiddlewares(ctx context.Context) ([]models.T
 
 	middlewares := make([]models.TraefikMiddleware, 0, len(config.HTTP.Middlewares))
 
-	for name, middlewareConfig := range config.HTTP.Middlewares {
+	for _, name := range slices.Sorted(maps.Keys(config.HTTP.Middlewares)) {
+		middlewareConfig := config.HTTP.Middlewares[name]
 		// Determine middleware type from the config structure
 		middlewareType := detectMiddlewareType(middlewareConfig)
 
@@ -232,7 +236,8 @@ func (f *PangolinFetcher) GetTraefikServices(ctx context.Context) ([]models.Trae
 
 	services := make([]models.TraefikService, 0, len(config.HTTP.Services))
 
-	for name, service := range config.HTTP.Services {
+	for _, name := range slices.Sorted(maps.Keys(config.HTTP.Services)) {
+		service := config.HTTP.Services[name]
 		traefikService := models.TraefikService{
 			Name:     name,
 			Provider: "pangolin",
@@ -269,7 +274,8 @@ func (f *PangolinFetcher) GetTraefikRouters(ctx context.Context) ([]models.Traef
 
 	routers := make([]models.TraefikRouter, 0, len(config.HTTP.Routers))
 
-	for name, router := range config.HTTP.Routers {
+	for _, name := range slices.Sorted(maps.Keys(config.HTTP.Routers)) {
+		router := config.HTTP.Routers[name]
 		traefikRouter := models.TraefikRouter{
 			Name:        name,
 			Rule:        router.Rule,

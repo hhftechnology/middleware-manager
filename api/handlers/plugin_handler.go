@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -131,7 +133,8 @@ func (h *PluginHandler) getPluginsFromLocalConfig() []models.PluginResponse {
 		return plugins
 	}
 
-	for key, config := range localPlugins {
+	for _, key := range slices.Sorted(maps.Keys(localPlugins)) {
+		config := localPlugins[key]
 		plugin := models.PluginResponse{
 			Name:        key,
 			Type:        "middleware",
@@ -173,7 +176,8 @@ func (h *PluginHandler) mergeWithLocalConfig(apiPlugins []models.PluginResponse,
 	}
 
 	// Update API plugins with local config info
-	for key, localConfig := range localPlugins {
+	for _, key := range slices.Sorted(maps.Keys(localPlugins)) {
+		localConfig := localPlugins[key]
 		if plugin, exists := apiPluginMap[key]; exists {
 			plugin.IsInstalled = true
 			if version, ok := localConfig["version"].(string); ok {
