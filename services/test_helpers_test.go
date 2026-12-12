@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/hhftechnology/middleware-manager/database"
@@ -58,4 +59,17 @@ func newConfigManagerWith(t testing.TB, cfg models.SystemConfig) *ConfigManager 
 		t.Fatalf("load config: %v", err)
 	}
 	return cm
+}
+
+// refuseWrites makes the database turn down every operation of the given
+// kind ("INSERT", "UPDATE" or "DELETE") on table, as a failing disk or a
+// locked file would.
+func refuseWrites(t testing.TB, db *database.DB, operation, table string) {
+	t.Helper()
+	statement := "CREATE TRIGGER refuse_" + strings.ToLower(operation) + "_" + table +
+		" BEFORE " + operation + " ON " + table +
+		" BEGIN SELECT RAISE(ABORT, 'write refused'); END"
+	if _, err := db.Exec(statement); err != nil {
+		t.Fatalf("refusing %s on %s: %v", operation, table, err)
+	}
 }

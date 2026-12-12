@@ -1,9 +1,11 @@
 package services
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -612,5 +614,111 @@ func TestResourceWatcherActiveResourceIDsFailsClosed(t *testing.T) {
 	}
 	if err := watcher.checkResources(); err == nil {
 		t.Error("checkResources() error = nil, want the failure to reach the caller")
+	}
+}
+
+// fixedResources is a resource fetcher that answers with the same list every
+// time.
+type fixedResources []models.Resource
+
+func (f fixedResources) FetchResources(context.Context) (*models.ResourceCollection, error) {
+	return &models.ResourceCollection{Resources: f}, nil
+}
+
+// TestResourceWatcherUpdateRefused checks that an update or insert the
+// database turns down is reported, whichever way the stored resource was
+// matched.
+func TestResourceWatcherUpdateRefused(t *testing.T) {
+	read := models.Resource{ID: "r1", Host: "a.example.com", ServiceID: "svc-new"}
+	tests := []struct {
+		name      string
+		stored    string
+		operation string
+	}{
+		{"matched by router id", `INSERT INTO resources (id, pangolin_router_id, host, service_id, org_id, site_id, status) VALUES ('int-1', 'r1', 'a.example.com', 'svc-old', 'org', 'site', 'active')`, "UPDATE"},
+		{"matched by host", `INSERT INTO resources (id, pangolin_router_id, host, service_id, org_id, site_id, status) VALUES ('int-1', 'r0', 'a.example.com', 'svc-old', 'org', 'site', 'active')`, "UPDATE"},
+		{"matched as a legacy row", `INSERT INTO resources (id, host, service_id, org_id, site_id, status) VALUES ('r1', 'a.example.com', 'svc-old', 'org', 'site', 'disabled')`, "UPDATE"},
+		{"nothing stored", "", "INSERT"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db := newTestDB(t)
+			if tt.stored != "" {
+				if _, err := db.Exec(tt.stored); err != nil {
+					t.Fatalf("seeding: %v", err)
+				}
+			}
+			refuseWrites(t, db, tt.operation, "resources")
+			rw := &ResourceWatcher{db: db}
+			if _, err := rw.updateOrCreateResource(read); err == nil || !strings.Contains(err.Error(), "write refused") {
+				t.Fatalf("updateOrCreateResource() error = %v, want the refusal", err)
+			}
+		})
+	}
+}
+
+// TestResourceWatcherUpdatesALegacyRow checks that a resource stored before
+// internal ids existed is updated in place and keeps its id.
+func TestResourceWatcherUpdatesALegacyRow(t *testing.T) {
+	db := newTestDB(t)
+	if _, err := db.Exec(`INSERT INTO resources (id, host, service_id, org_id, site_id, status) VALUES ('r1', 'a.example.com', 'svc-old', 'org', 'site', 'disabled')`); err != nil {
+		t.Fatalf("seeding: %v", err)
+	}
+	rw := &ResourceWatcher{db: db}
+	id, err := rw.updateOrCreateResource(models.Resource{ID: "r1", Host: "a.example.com", ServiceID: "svc-new"})
+	if err != nil {
+		t.Fatalf("updateOrCreateResource() error = %v", err)
+	}
+	if id != "r1" {
+		t.Errorf("id = %q, want the legacy row's r1", id)
+	}
+	var routerID, service, status string
+	if err := db.QueryRow(`SELECT pangolin_router_id, service_id, status FROM resources WHERE id = 'r1'`).Scan(&routerID, &service, &status); err != nil {
+		t.Fatalf("reading: %v", err)
+	}
+	if routerID != "r1" || service != "svc-new" || status != "active" {
+		t.Errorf("row = %s %s %s, want r1 svc-new active", routerID, service, status)
+	}
+}
+
+// TestResourceWatcherCheckKeepsWhatItStillReads checks one pass over a mixed
+// list: a resource still read stays active, one no longer read is disabled,
+// one without a host or service is skipped, and one that cannot be stored
+// leaves the rest of the pass to run.
+func TestResourceWatcherCheckKeepsWhatItStillReads(t *testing.T) {
+	db := newTestDB(t)
+	if _, err := db.Exec(`INSERT INTO resources (id, pangolin_router_id, host, service_id, org_id, site_id, status) VALUES
+		('int-kept', 'kept', 'kept.example.com', 'svc', 'org', 'site', 'active'),
+		('int-gone', 'gone', 'gone.example.com', 'svc', 'org', 'site', 'active')`); err != nil {
+		t.Fatalf("seeding: %v", err)
+	}
+	refuseWrites(t, db, "INSERT", "resources")
+	rw := &ResourceWatcher{db: db, fetcher: fixedResources{
+		{ID: "kept", Host: "kept.example.com", ServiceID: "svc"},
+		{ID: "no-host", ServiceID: "svc"},
+		{ID: "new", Host: "new.example.com", ServiceID: "svc"},
+	}}
+	if err := rw.checkResources(); err != nil {
+		t.Fatalf("checkResources() error = %v", err)
+	}
+	got := map[string]string{}
+	rows, err := db.Query(`SELECT id, status FROM resources`)
+	if err != nil {
+		t.Fatalf("reading: %v", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, status string
+		if err := rows.Scan(&id, &status); err != nil {
+			t.Fatalf("scanning: %v", err)
+		}
+		got[id] = status
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("reading: %v", err)
+	}
+	want := map[string]string{"int-kept": "active", "int-gone": "disabled"}
+	if len(got) != len(want) || got["int-kept"] != "active" || got["int-gone"] != "disabled" {
+		t.Errorf("resources = %v, want %v", got, want)
 	}
 }

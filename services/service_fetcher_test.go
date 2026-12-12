@@ -1013,3 +1013,155 @@ func TestTraefikServiceFetcher_Layer4Services(t *testing.T) {
 		})
 	}
 }
+
+// TestProcessTraefikServiceKeepsEachSetting checks that every setting a
+// Traefik service carries is kept in the stored configuration, for each
+// service type.
+func TestProcessTraefikServiceKeepsEachSetting(t *testing.T) {
+	tests := []struct {
+		name     string
+		service  string
+		wantType string
+		wantKeys []string
+	}{
+		{
+			name:     "load balancer",
+			service:  `{"name":"lb","loadBalancer":{"servers":[{"url":"http://a"}],"passHostHeader":true,"sticky":{"cookie":{}},"healthCheck":{"path":"/health"}}}`,
+			wantType: "loadBalancer",
+			wantKeys: []string{"healthCheck", "passHostHeader", "servers", "sticky"},
+		},
+		{
+			name:     "weighted",
+			service:  `{"name":"w","weighted":{"services":[{"name":"a","weight":1}],"sticky":{"cookie":{}},"healthCheck":{}}}`,
+			wantType: "weighted",
+			wantKeys: []string{"healthCheck", "services", "sticky"},
+		},
+		{
+			name:     "mirroring",
+			service:  `{"name":"m","mirroring":{"service":"a","mirrors":[{"name":"b","percent":10}],"maxBodySize":1024,"mirrorBody":true,"healthCheck":{}}}`,
+			wantType: "mirroring",
+			wantKeys: []string{"healthCheck", "maxBodySize", "mirrorBody", "mirrors", "service"},
+		},
+		{
+			name:     "failover",
+			service:  `{"name":"f","failover":{"service":"a","fallback":"b","healthCheck":{}}}`,
+			wantType: "failover",
+			wantKeys: []string{"fallback", "healthCheck", "service"},
+		},
+		{
+			name:     "no settings",
+			service:  `{"name":"bare"}`,
+			wantType: "loadBalancer",
+			wantKeys: []string{},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var in models.TraefikService
+			if err := json.Unmarshal([]byte(tt.service), &in); err != nil {
+				t.Fatalf("decoding the service: %v", err)
+			}
+			got := processTraefikService(in)
+			if got == nil {
+				t.Fatal("processTraefikService() = nil")
+			}
+			if got.Type != tt.wantType {
+				t.Errorf("type = %q, want %q", got.Type, tt.wantType)
+			}
+			var config map[string]interface{}
+			if err := json.Unmarshal([]byte(got.Config), &config); err != nil {
+				t.Fatalf("config %q: %v", got.Config, err)
+			}
+			keys := make([]string, 0, len(config))
+			for key := range config {
+				keys = append(keys, key)
+			}
+			slices.Sort(keys)
+			if !slices.Equal(keys, tt.wantKeys) {
+				t.Errorf("config keys = %v, want %v", keys, tt.wantKeys)
+			}
+		})
+	}
+}
+
+// TestPangolinServiceFetcherReadsEachType checks that Pangolin services of
+// each type are stored with that type's settings.
+func TestPangolinServiceFetcherReadsEachType(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"http":{"services":{
+			"f-svc":{"failover":{"service":"a","fallback":"b"}},
+			"m-svc":{"mirroring":{"service":"a","mirrors":[]}},
+			"w-svc":{"weighted":{"services":[{"name":"a","weight":1}]}}
+		}}}`))
+	}))
+	defer server.Close()
+
+	got, err := NewPangolinServiceFetcher(models.DataSourceConfig{URL: server.URL}).FetchServices(context.Background())
+	if err != nil {
+		t.Fatalf("FetchServices() error = %v", err)
+	}
+	want := map[string]struct{ typ, key string }{
+		"f-svc": {"failover", "fallback"},
+		"m-svc": {"mirroring", "mirrors"},
+		"w-svc": {"weighted", "services"},
+	}
+	if len(got.Services) != len(want) {
+		t.Fatalf("services = %+v, want %d", got.Services, len(want))
+	}
+	for _, service := range got.Services {
+		w := want[service.ID]
+		if service.Type != w.typ || !strings.Contains(service.Config, `"`+w.key+`"`) {
+			t.Errorf("service %s = %s %s, want %s with %s", service.ID, service.Type, service.Config, w.typ, w.key)
+		}
+	}
+}
+
+// TestServiceFetcherReadFailures checks how each way of failing to read the
+// services is reported, from Pangolin and from Traefik.
+func TestServiceFetcherReadFailures(t *testing.T) {
+	tests := []struct {
+		name    string
+		status  int
+		body    string
+		url     func(t *testing.T, served string) string
+		wantErr string
+	}{
+		{name: "a body past the limit", status: http.StatusOK, body: strings.Repeat(" ", maxUpstreamResponse+1), wantErr: "failed to read response"},
+		{name: "a body that is not JSON", status: http.StatusOK, body: `not json`, wantErr: "failed to parse"},
+		{name: "an address that is not one", url: func(*testing.T, string) string { return "http://bad host" }, wantErr: "failed to create request"},
+		{name: "a source that cannot be reached", url: func(t *testing.T, _ string) string { return unreachableURL(t) }, wantErr: "HTTP request failed"},
+	}
+	fetchers := []struct {
+		name  string
+		fetch func(url string) error
+	}{
+		{"pangolin", func(url string) error {
+			_, err := NewPangolinServiceFetcher(models.DataSourceConfig{URL: url}).FetchServices(context.Background())
+			return err
+		}},
+		{"traefik", func(url string) error {
+			config := models.DataSourceConfig{URL: url}
+			config.BasicAuth.Username = "admin"
+			_, err := NewTraefikServiceFetcher(config).FetchServices(context.Background())
+			return err
+		}},
+	}
+	for _, fetcher := range fetchers {
+		for _, tt := range tests {
+			t.Run(fetcher.name+"/"+tt.name, func(t *testing.T) {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.WriteHeader(tt.status)
+					_, _ = w.Write([]byte(tt.body))
+				}))
+				defer server.Close()
+				url := server.URL
+				if tt.url != nil {
+					url = tt.url(t, server.URL)
+				}
+				if err := fetcher.fetch(url); err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("FetchServices() error = %v, want one naming %q", err, tt.wantErr)
+				}
+			})
+		}
+	}
+}

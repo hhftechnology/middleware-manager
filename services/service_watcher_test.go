@@ -636,3 +636,190 @@ func TestServiceWatcherUpdatesOnlyTheSameService(t *testing.T) {
 		})
 	}
 }
+
+// TestShouldUpdateServiceWhenItCannotCompare covers the cases where the stored
+// copy cannot be compared with the one read: each is updated, so the stored
+// copy is never left stale.
+func TestShouldUpdateServiceWhenItCannotCompare(t *testing.T) {
+	db := newTestDB(t)
+	if _, err := db.Exec(`INSERT INTO services (id, name, type, config, status) VALUES
+		('broken', 'Broken', 'loadBalancer', 'not json', 'active'),
+		('sound', 'Sound', 'loadBalancer', '{"servers":[]}', 'active')`); err != nil {
+		t.Fatalf("seeding services: %v", err)
+	}
+
+	tests := []struct {
+		name    string
+		storeID string
+		read    models.Service
+	}{
+		{"no stored copy", "missing", models.Service{Type: "loadBalancer", Config: `{}`}},
+		{"stored config is not JSON", "broken", models.Service{Type: "loadBalancer", Config: `{}`}},
+		{"read config is not JSON", "sound", models.Service{Type: "loadBalancer", Config: `not json`}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if !shouldUpdateService(db, tt.read, tt.storeID) {
+				t.Error("shouldUpdateService() = false, want true")
+			}
+		})
+	}
+}
+
+// TestConfigsAreDifferentByField covers each way two configurations can
+// differ, and that values of kinds it does not compare are left alone.
+func TestConfigsAreDifferentByField(t *testing.T) {
+	servers := func(entries ...interface{}) map[string]interface{} {
+		return map[string]interface{}{"servers": entries}
+	}
+	tests := []struct {
+		name string
+		a, b map[string]interface{}
+		want bool
+	}{
+		{"key only in the second", map[string]interface{}{}, map[string]interface{}{"sticky": true}, true},
+		{"servers listed in one only", servers(), map[string]interface{}{"servers": "none"}, true},
+		{"server that is not an object", servers("http://a"), servers("http://a"), true},
+		{"url on one side only", servers(map[string]interface{}{"url": "http://a"}), servers(map[string]interface{}{}), true},
+		{"different address", servers(map[string]interface{}{"address": "10.0.0.1:80"}), servers(map[string]interface{}{"address": "10.0.0.2:80"}), true},
+		{"same address", servers(map[string]interface{}{"address": "10.0.0.1:80"}), servers(map[string]interface{}{"address": "10.0.0.1:80"}), false},
+		{"different number", map[string]interface{}{"weight": 1.0}, map[string]interface{}{"weight": 2.0}, true},
+		{"number against text", map[string]interface{}{"weight": 1.0}, map[string]interface{}{"weight": "1"}, true},
+		{"same number", map[string]interface{}{"weight": 1.0}, map[string]interface{}{"weight": 1.0}, false},
+		{"different flag", map[string]interface{}{"passHostHeader": true}, map[string]interface{}{"passHostHeader": false}, true},
+		{"flag against text", map[string]interface{}{"passHostHeader": true}, map[string]interface{}{"passHostHeader": "true"}, true},
+		{"nested objects are not compared", map[string]interface{}{"healthCheck": map[string]interface{}{"path": "/a"}}, map[string]interface{}{"healthCheck": map[string]interface{}{"path": "/b"}}, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := configsAreDifferent(tt.a, tt.b); got != tt.want {
+				t.Errorf("configsAreDifferent() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestServiceWatcherCreateServiceInfersType checks the type a service read
+// with an unknown type is stored as, and that a config that is not JSON is
+// stored as an empty one.
+func TestServiceWatcherCreateServiceInfersType(t *testing.T) {
+	tests := []struct {
+		name     string
+		readType string
+		config   string
+		wantType string
+	}{
+		{"load in the type", "LoadBalancing", `{}`, "loadBalancer"},
+		{"servers in the config", "custom", `{"servers":[]}`, "loadBalancer"},
+		{"weight in the type", "Weights", `{}`, "weighted"},
+		{"mirror in the type", "Mirror", `{}`, "mirroring"},
+		{"fail in the type", "FailOver", `{}`, "failover"},
+		{"nothing to go on", "custom", `{}`, "loadBalancer"},
+		{"config that is not JSON", "weighted", `not json`, "weighted"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db := newTestDB(t)
+			sw := &ServiceWatcher{db: db}
+			if err := sw.createService(models.Service{ID: "svc-a", Type: tt.readType, Config: tt.config}); err != nil {
+				t.Fatalf("createService() error = %v", err)
+			}
+			var gotType, gotName, gotConfig string
+			if err := db.QueryRow("SELECT type, name, config FROM services WHERE id = 'svc-a'").Scan(&gotType, &gotName, &gotConfig); err != nil {
+				t.Fatalf("reading the service: %v", err)
+			}
+			if gotType != tt.wantType {
+				t.Errorf("type = %q, want %q", gotType, tt.wantType)
+			}
+			if gotName != formatServiceName("svc-a") {
+				t.Errorf("name = %q, want %q", gotName, formatServiceName("svc-a"))
+			}
+			if !json.Valid([]byte(gotConfig)) {
+				t.Errorf("config = %q, want JSON", gotConfig)
+			}
+		})
+	}
+}
+
+// TestServiceWatcherCreateServiceKeepsAStoredCopy checks that a service
+// already stored under the id is left as it is.
+func TestServiceWatcherCreateServiceKeepsAStoredCopy(t *testing.T) {
+	db := newTestDB(t)
+	if _, err := db.Exec(`INSERT INTO services (id, name, type, config, status) VALUES ('svc-a', 'Kept', 'weighted', '{}', 'active')`); err != nil {
+		t.Fatalf("seeding: %v", err)
+	}
+	sw := &ServiceWatcher{db: db}
+	if err := sw.createService(models.Service{ID: "svc-a", Name: "New", Type: "loadBalancer", Config: `{}`}); err != nil {
+		t.Fatalf("createService() error = %v", err)
+	}
+	var name, typ string
+	if err := db.QueryRow("SELECT name, type FROM services WHERE id = 'svc-a'").Scan(&name, &typ); err != nil {
+		t.Fatalf("reading: %v", err)
+	}
+	if name != "Kept" || typ != "weighted" {
+		t.Errorf("stored copy = %q %q, want Kept weighted", name, typ)
+	}
+}
+
+// TestServiceWatcherWritesTheDatabaseRefuses checks that a refused insert or
+// update comes back as an error rather than being reported as stored.
+func TestServiceWatcherWritesTheDatabaseRefuses(t *testing.T) {
+	t.Run("insert", func(t *testing.T) {
+		db := newTestDB(t)
+		refuseWrites(t, db, "INSERT", "services")
+		sw := &ServiceWatcher{db: db}
+		err := sw.createService(models.Service{ID: "svc-a", Type: "loadBalancer", Config: `{}`})
+		if err == nil || !strings.Contains(err.Error(), "write refused") {
+			t.Fatalf("createService() error = %v, want the refusal", err)
+		}
+	})
+	t.Run("update", func(t *testing.T) {
+		db := newTestDB(t)
+		if _, err := db.Exec(`INSERT INTO services (id, name, type, config, status) VALUES ('svc-a', 'Kept', 'loadBalancer', '{}', 'active')`); err != nil {
+			t.Fatalf("seeding: %v", err)
+		}
+		refuseWrites(t, db, "UPDATE", "services")
+		sw := &ServiceWatcher{db: db}
+		err := sw.updateService(models.Service{ID: "svc-a", Type: "loadBalancer", Config: `{}`}, "svc-a")
+		if err == nil || !strings.Contains(err.Error(), "write refused") {
+			t.Fatalf("updateService() error = %v, want the refusal", err)
+		}
+	})
+}
+
+// TestServiceWatcherUpdateServiceNames checks which name an update keeps.
+func TestServiceWatcherUpdateServiceNames(t *testing.T) {
+	tests := []struct {
+		name     string
+		stored   string
+		readName string
+		want     string
+	}{
+		{"read name is the id", "Kept", "svc-a", "Kept"},
+		{"no read name", "Kept", "", "Kept"},
+		{"a meaningful read name", "Kept", "Fresh", "Fresh"},
+		{"nothing stored", "", "svc-a", "svc-a"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db := newTestDB(t)
+			if _, err := db.Exec(`INSERT INTO services (id, name, type, config, status) VALUES ('svc-a', ?, 'loadBalancer', '{}', 'active')`, tt.stored); err != nil {
+				t.Fatalf("seeding: %v", err)
+			}
+			sw := &ServiceWatcher{db: db}
+			if err := sw.updateService(models.Service{ID: "svc-a", Name: tt.readName, Type: "loadBalancer", Config: `not json`}, "svc-a"); err != nil {
+				t.Fatalf("updateService() error = %v", err)
+			}
+			var got, config string
+			if err := db.QueryRow("SELECT name, config FROM services WHERE id = 'svc-a'").Scan(&got, &config); err != nil {
+				t.Fatalf("reading: %v", err)
+			}
+			if got != tt.want {
+				t.Errorf("name = %q, want %q", got, tt.want)
+			}
+			if !json.Valid([]byte(config)) {
+				t.Errorf("config = %q, want JSON", config)
+			}
+		})
+	}
+}

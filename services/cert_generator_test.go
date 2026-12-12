@@ -2,10 +2,19 @@ package services
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
+	"math/big"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/hhftechnology/middleware-manager/models"
 )
@@ -624,4 +633,138 @@ func TestCertGenerator_WriteCACertToFilesystem(t *testing.T) {
 
 	// Verify directories were created
 	// The function should create basePath/ca/ and basePath/clients/
+}
+
+// selfSignedPEM returns a small self-signed certificate, PEM encoded, for a
+// test that needs a certificate that parses but no CA key that signs.
+func selfSignedPEM(t *testing.T) string {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generating a key: %v", err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "test"},
+		NotBefore:    time.Unix(0, 0),
+		NotAfter:     time.Unix(1<<31, 0),
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("creating a certificate: %v", err)
+	}
+	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+}
+
+// TestCertGeneratorRefusesAnUnreadableCA checks that a client certificate is
+// not issued from a stored CA that cannot be read back.
+func TestCertGeneratorRefusesAnUnreadableCA(t *testing.T) {
+	cert := selfSignedPEM(t)
+	junk := func(kind string) string {
+		return string(pem.EncodeToMemory(&pem.Block{Type: kind, Bytes: []byte("junk")}))
+	}
+	tests := []struct {
+		name    string
+		cert    string
+		key     string
+		wantErr string
+	}{
+		{"certificate that is not PEM", "not pem", "not pem", "failed to decode CA certificate PEM"},
+		{"certificate that does not parse", junk("CERTIFICATE"), "not pem", "failed to parse CA certificate"},
+		{"key that is not PEM", cert, "not pem", "failed to decode CA private key PEM"},
+		{"key that does not parse", cert, junk("RSA PRIVATE KEY"), "failed to parse CA private key"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db := newTestSQLDB(t)
+			if _, err := db.Exec(`UPDATE mtls_config SET ca_cert = ?, ca_key = ?, ca_subject = 'CN=test' WHERE id = 1`, tt.cert, tt.key); err != nil {
+				t.Fatalf("storing the CA: %v", err)
+			}
+			_, err := NewCertGenerator(db).GenerateClientCert(models.CreateClientRequest{Name: "client", P12Password: "password123"})
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("GenerateClientCert() error = %v, want one naming %q", err, tt.wantErr)
+			}
+			var clients int
+			if err := db.QueryRow(`SELECT COUNT(*) FROM mtls_clients`).Scan(&clients); err != nil || clients != 0 {
+				t.Errorf("clients stored = %d (%v), want none", clients, err)
+			}
+		})
+	}
+}
+
+// TestCertGeneratorDatabaseUnavailable checks that every operation reports a
+// database it cannot use, rather than answering as if nothing were stored.
+func TestCertGeneratorDatabaseUnavailable(t *testing.T) {
+	tests := []struct {
+		name    string
+		run     func(cg *CertGenerator) error
+		wantErr string
+	}{
+		{"get config", func(cg *CertGenerator) error { _, err := cg.GetConfig(); return err }, "failed to get mTLS config"},
+		{"enable", func(cg *CertGenerator) error { return cg.EnableMTLS() }, "failed to get mTLS config"},
+		{"disable", func(cg *CertGenerator) error { return cg.DisableMTLS() }, "failed to disable mTLS"},
+		{"delete CA", func(cg *CertGenerator) error { return cg.DeleteCA() }, "failed to begin transaction"},
+		{"issue a client", func(cg *CertGenerator) error {
+			_, err := cg.GenerateClientCert(models.CreateClientRequest{Name: "client", P12Password: "password123"})
+			return err
+		}, "failed to get CA from database"},
+		{"list clients", func(cg *CertGenerator) error { _, err := cg.GetClients(); return err }, "failed to query clients"},
+		{"revoke", func(cg *CertGenerator) error { return cg.RevokeClient("client") }, "failed to revoke client"},
+		{"delete client", func(cg *CertGenerator) error { return cg.DeleteClient("client") }, "failed to delete client"},
+		{"count clients", func(cg *CertGenerator) error { _, err := cg.GetClientCount(); return err }, "failed to count clients"},
+		{"move the certificates", func(cg *CertGenerator) error {
+			_, err := cg.UpdateCertsBasePath(context.Background(), "next")
+			return err
+		}, "failed to update certs base path"},
+		{"get middleware config", func(cg *CertGenerator) error { _, err := cg.GetMiddlewareConfig(); return err }, "failed to get middleware config"},
+		{"update middleware config", func(cg *CertGenerator) error {
+			return cg.UpdateMiddlewareConfig(&models.MTLSMiddlewareConfig{})
+		}, "failed to update middleware config"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db := newTestSQLDB(t)
+			cg := NewCertGenerator(db)
+			cg.SetCertsRoot(t.TempDir())
+			if err := db.Close(); err != nil {
+				t.Fatalf("closing the database: %v", err)
+			}
+			if err := tt.run(cg); err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("error = %v, want one naming %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+// TestCertGeneratorMiddlewareConfigDefaults checks the reject message and
+// refresh interval served when none is stored.
+func TestCertGeneratorMiddlewareConfigDefaults(t *testing.T) {
+	db := newTestSQLDB(t)
+	if _, err := db.Exec(`UPDATE mtls_config SET middleware_reject_message = NULL, middleware_refresh_interval = NULL WHERE id = 1`); err != nil {
+		t.Fatalf("clearing the settings: %v", err)
+	}
+	config, err := NewCertGenerator(db).GetMiddlewareConfig()
+	if err != nil {
+		t.Fatalf("GetMiddlewareConfig() error = %v", err)
+	}
+	if config.RejectMessage != "Access denied: Valid client certificate required" || config.RefreshInterval != 300 {
+		t.Errorf("config = %+v, want the default message and 300", config)
+	}
+}
+
+// TestCertGeneratorListsRevokedClients checks that a revoked client is listed
+// with the time it was revoked.
+func TestCertGeneratorListsRevokedClients(t *testing.T) {
+	db := newTestSQLDB(t)
+	revokedAt := time.Date(2026, 3, 1, 12, 0, 0, 0, time.UTC)
+	if _, err := db.Exec(`INSERT INTO mtls_clients (id, name, cert, key, revoked, revoked_at) VALUES ('c1', 'client', 'cert', 'key', 1, ?)`, revokedAt); err != nil {
+		t.Fatalf("seeding: %v", err)
+	}
+	clients, err := NewCertGenerator(db).GetClients()
+	if err != nil {
+		t.Fatalf("GetClients() error = %v", err)
+	}
+	if len(clients) != 1 || !clients[0].Revoked || clients[0].RevokedAt == nil || !clients[0].RevokedAt.Equal(revokedAt) {
+		t.Errorf("clients = %+v, want one revoked at %v", clients, revokedAt)
+	}
 }

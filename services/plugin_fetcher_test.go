@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -506,5 +508,221 @@ func TestPluginFetcher_BuildPluginResponses(t *testing.T) {
 
 	if !found {
 		t.Error("badger plugin not found in responses")
+	}
+}
+
+// unreachableURL is the address of a server that has already stopped, so a
+// request to it fails to connect.
+func unreachableURL(t *testing.T) string {
+	t.Helper()
+	server := httptest.NewServer(http.NotFoundHandler())
+	server.Close()
+	return server.URL
+}
+
+// TestFetchPluginCatalogue checks what is taken from the plugin catalogue and
+// how each way of failing to read it is reported.
+func TestFetchPluginCatalogue(t *testing.T) {
+	tests := []struct {
+		name    string
+		status  int
+		body    string
+		url     func(t *testing.T, served string) string
+		want    []string
+		wantErr string
+	}{
+		{
+			name:   "middleware plugins only",
+			status: http.StatusOK,
+			body:   `[{"name":"badger","type":"middleware"},{"name":"geo","type":"provider"},{"name":"otter","type":"middleware"}]`,
+			want:   []string{"badger", "otter"},
+		},
+		{name: "an empty catalogue", status: http.StatusOK, body: `[]`, want: nil},
+		{name: "a refusal", status: http.StatusBadGateway, body: `{}`, wantErr: "status 502"},
+		{name: "a body that is not a list", status: http.StatusOK, body: `{"plugins":[]}`, wantErr: "failed to parse plugin data"},
+		{name: "a body past the limit", status: http.StatusOK, body: strings.Repeat(" ", maxUpstreamResponse+1), wantErr: "failed to read response"},
+		{
+			name:    "an address that is not one",
+			url:     func(*testing.T, string) string { return "http://bad host/" },
+			wantErr: "failed to create request",
+		},
+		{
+			name:    "a catalogue that cannot be reached",
+			url:     func(t *testing.T, _ string) string { return unreachableURL(t) },
+			wantErr: "failed to fetch plugin catalogue",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var agent atomic.Value
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				agent.Store(r.Header.Get("User-Agent"))
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer server.Close()
+			url := server.URL
+			if tt.url != nil {
+				url = tt.url(t, server.URL)
+			}
+
+			got, err := FetchPluginCatalogue(context.Background(), url)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("FetchPluginCatalogue() error = %v, want one naming %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("FetchPluginCatalogue() error = %v", err)
+			}
+			var names []string
+			for _, p := range got {
+				names = append(names, p.Name)
+			}
+			if !slices.Equal(names, tt.want) {
+				t.Errorf("plugins = %v, want %v", names, tt.want)
+			}
+			if agent.Load() != "MiddlewareManager/1.0" {
+				t.Errorf("User-Agent = %v, want MiddlewareManager/1.0", agent.Load())
+			}
+		})
+	}
+}
+
+// TestPluginFetcherReadFailures checks how a failed read of the middlewares
+// or the overview is reported.
+func TestPluginFetcherReadFailures(t *testing.T) {
+	tests := []struct {
+		name    string
+		status  int
+		body    string
+		url     func(t *testing.T, served string) string
+		wantErr string
+	}{
+		{name: "a refusal", status: http.StatusServiceUnavailable, body: `{}`, wantErr: "unexpected status code: 503"},
+		{name: "a body past the limit", status: http.StatusOK, body: strings.Repeat(" ", maxUpstreamResponse+1), wantErr: "failed to read response"},
+		{
+			name:    "an address that is not one",
+			url:     func(*testing.T, string) string { return "http://bad host" },
+			wantErr: "failed to create request",
+		},
+		{
+			name:    "a Traefik that cannot be reached",
+			url:     func(t *testing.T, _ string) string { return unreachableURL(t) },
+			wantErr: "HTTP request failed",
+		},
+	}
+	reads := []struct {
+		name string
+		read func(f *PluginFetcher) error
+	}{
+		{"middlewares", func(f *PluginFetcher) error { _, err := f.fetchMiddlewares(context.Background()); return err }},
+		{"overview", func(f *PluginFetcher) error { _, err := f.fetchOverview(context.Background()); return err }},
+	}
+	for _, read := range reads {
+		for _, tt := range tests {
+			t.Run(read.name+"/"+tt.name, func(t *testing.T) {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.WriteHeader(tt.status)
+					_, _ = w.Write([]byte(tt.body))
+				}))
+				defer server.Close()
+				url := server.URL
+				if tt.url != nil {
+					url = tt.url(t, server.URL)
+				}
+				err := read.read(NewPluginFetcher(models.DataSourceConfig{URL: url}))
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("error = %v, want one naming %q", err, tt.wantErr)
+				}
+			})
+		}
+	}
+
+	t.Run("overview/a body that is not JSON", func(t *testing.T) {
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			_, _ = w.Write([]byte(`not json`))
+		}))
+		defer server.Close()
+		_, err := NewPluginFetcher(models.DataSourceConfig{URL: server.URL}).fetchOverview(context.Background())
+		if err == nil || !strings.Contains(err.Error(), "failed to parse overview") {
+			t.Fatalf("fetchOverview() error = %v, want a parse failure", err)
+		}
+	})
+}
+
+// TestPluginFetcherReadsMiddlewaresKeyedByName checks that middlewares served
+// as an object keyed by name take their names from the keys, and that the
+// overview's credentials are sent with it.
+func TestPluginFetcherReadsMiddlewaresKeyedByName(t *testing.T) {
+	var overviewAuth atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/http/middlewares":
+			_, _ = w.Write([]byte(`{"badger@file":{"type":"plugin","config":{"plugin":{"badger":{}}}}}`))
+		case "/api/overview":
+			user, pass, ok := r.BasicAuth()
+			overviewAuth.Store(ok && user == "admin" && pass == "secret")
+			_, _ = w.Write([]byte(`{}`))
+		}
+	}))
+	defer server.Close()
+
+	config := models.DataSourceConfig{URL: server.URL}
+	config.BasicAuth.Username = "admin"
+	config.BasicAuth.Password = "secret"
+	plugins, err := NewPluginFetcher(config).FetchPlugins(context.Background())
+	if err != nil {
+		t.Fatalf("FetchPlugins() error = %v", err)
+	}
+	if len(plugins) != 1 || plugins[0].Name != "badger" || !slices.Equal(plugins[0].UsedBy, []string{"badger@file"}) {
+		t.Errorf("plugins = %+v, want badger used by badger@file", plugins)
+	}
+	if !overviewAuth.Load() {
+		t.Error("the overview was read without the credentials")
+	}
+}
+
+// TestPluginFetcherStatusFromOverview checks the status each plugin is given
+// from the overview, whether or not a middleware uses it, and that a plugin
+// found only by a middleware's name is listed.
+func TestPluginFetcherStatusFromOverview(t *testing.T) {
+	middlewares := []models.TraefikMiddleware{
+		{Name: "used-off@file", Type: "plugin", Config: map[string]interface{}{"plugin": map[string]interface{}{"usedoff": map[string]interface{}{}}}},
+		{Name: "used-broken@file", Type: "plugin", Config: map[string]interface{}{"plugin": map[string]interface{}{"usedbroken": map[string]interface{}{}}}},
+		{Name: "plugin-named@file", Type: "headers", Provider: "file"},
+		{Name: "plain@file", Type: "headers"},
+	}
+	overview := &models.TraefikPluginOverview{}
+	overview.Plugins.Disabled = []string{"usedoff", "idleoff"}
+	overview.Plugins.WithErrors = []string{"usedbroken", "idlebroken"}
+
+	got := map[string]models.PluginResponse{}
+	for _, p := range NewPluginFetcher(models.DataSourceConfig{}).buildPluginResponses(middlewares, overview) {
+		got[p.Name] = p
+	}
+	want := map[string]struct {
+		status string
+		usage  int
+	}{
+		"usedoff":    {"disabled", 1},
+		"idleoff":    {"disabled", 0},
+		"usedbroken": {"error", 1},
+		"idlebroken": {"error", 0},
+		"named":      {"enabled", 1},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("plugins = %v, want %d of them", got, len(want))
+	}
+	for name, w := range want {
+		p, ok := got[name]
+		if !ok {
+			t.Errorf("plugin %q missing", name)
+			continue
+		}
+		if p.Status != w.status || p.UsageCount != w.usage || !p.IsInstalled {
+			t.Errorf("plugin %q = status %q usage %d installed %v, want %q %d true", name, p.Status, p.UsageCount, p.IsInstalled, w.status, w.usage)
+		}
 	}
 }

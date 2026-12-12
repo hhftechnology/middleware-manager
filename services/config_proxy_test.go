@@ -10,8 +10,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/hhftechnology/middleware-manager/models"
@@ -1153,6 +1155,299 @@ func TestConfigProxyAppliesResourcesInIDOrder(t *testing.T) {
 				if got != tt.want {
 					t.Fatalf("merge %d: priority = %v, want %v", merge, got, tt.want)
 				}
+			}
+		})
+	}
+}
+
+// TestFindRouterByPangolinID checks which router a resource's Pangolin router
+// id is matched to: the HTTPS router where there is one, and the redirect
+// router only when nothing else is there.
+func TestFindRouterByPangolinID(t *testing.T) {
+	router := func(name string) map[string]interface{} { return map[string]interface{}{"service": name} }
+	tests := []struct {
+		name    string
+		routers map[string]interface{}
+		id      string
+		want    string
+	}{
+		{"no id", map[string]interface{}{"r": router("r")}, "", ""},
+		{"exact", map[string]interface{}{"r": router("r"), "r-redirect": router("r-redirect")}, "r", "r"},
+		{"redirect id with its main router", map[string]interface{}{"r": router("r"), "r-redirect": router("r-redirect")}, "r-redirect", "r"},
+		{"only the redirect router", map[string]interface{}{"r-redirect": router("r-redirect")}, "r", "r-redirect"},
+		{"redirect id with nothing else", map[string]interface{}{"r-redirect": router("r-redirect")}, "r-redirect", "r-redirect"},
+		{"an entry that is not a router", map[string]interface{}{"r": "not a router"}, "r", ""},
+		{"no such router", map[string]interface{}{"other": router("other")}, "r", ""},
+	}
+	cp := &ConfigProxy{}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, found := cp.findRouterByPangolinID(tt.routers, tt.id)
+			if got != tt.want {
+				t.Fatalf("findRouterByPangolinID() = %q, want %q", got, tt.want)
+			}
+			if (found != nil) != (tt.want != "") {
+				t.Errorf("router = %v, want one only when a name is found", found)
+			}
+			if tt.want != "" && found["service"] != tt.want {
+				t.Errorf("router = %v, want the one named %q", found, tt.want)
+			}
+		})
+	}
+}
+
+// TestDetermineServiceProtocol checks the section a service is served in.
+func TestDetermineServiceProtocol(t *testing.T) {
+	servers := func(entries ...interface{}) map[string]interface{} {
+		return map[string]interface{}{"servers": entries}
+	}
+	tests := []struct {
+		name   string
+		typ    string
+		config map[string]interface{}
+		want   string
+	}{
+		{"address servers", "loadBalancer", servers(map[string]interface{}{"address": "10.0.0.1:5432"}), "tcp"},
+		{"url servers", "loadBalancer", servers(map[string]interface{}{"url": "http://10.0.0.1"}), "http"},
+		{"servers that are not objects", "loadBalancer", servers("10.0.0.1"), "http"},
+		{"servers with neither", "loadBalancer", servers(map[string]interface{}{"weight": 1.0}), "http"},
+		{"no servers", "loadBalancer", map[string]interface{}{}, "http"},
+		{"another type", "weighted", servers(map[string]interface{}{"address": "10.0.0.1:5432"}), "http"},
+	}
+	cp := &ConfigProxy{}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := cp.determineServiceProtocol(tt.typ, tt.config); got != tt.want {
+				t.Errorf("determineServiceProtocol() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestSanitizeMTLSWhitelist checks that the request headers of an
+// mtlswhitelist plugin are served only as a non-empty object, the one shape
+// the plugin reads, and that other middlewares are left alone.
+func TestSanitizeMTLSWhitelist(t *testing.T) {
+	t.Setenv("LOG_LEVEL", "debug")
+	whitelist := func(headers interface{}) interface{} {
+		return map[string]interface{}{"plugin": map[string]interface{}{"mtlswhitelist": map[string]interface{}{"requestHeaders": headers}}}
+	}
+	tests := []struct {
+		name string
+		mw   interface{}
+		want interface{}
+	}{
+		{"an object", whitelist(map[string]interface{}{"X-Cert": "{{.CN}}"}), map[string]interface{}{"X-Cert": "{{.CN}}"}},
+		{"an empty object", whitelist(map[string]interface{}{}), nil},
+		{"a string map", whitelist(map[string]string{"X-Cert": "{{.CN}}"}), map[string]string{"X-Cert": "{{.CN}}"}},
+		{"an empty string map", whitelist(map[string]string{}), nil},
+		{"a string", whitelist("X-Cert"), nil},
+		{"a list", whitelist([]interface{}{"X-Cert"}), nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			config := &ProxiedTraefikConfig{HTTP: &HTTPConfig{Middlewares: map[string]interface{}{"mtls": tt.mw}}}
+			(&ConfigProxy{}).sanitizeMTLSWhitelist(config)
+			plugin := at(config.HTTP.Middlewares["mtls"], "plugin", "mtlswhitelist").(map[string]interface{})
+			got, present := plugin["requestHeaders"]
+			if tt.want == nil {
+				if present {
+					t.Errorf("requestHeaders = %v, want it removed", got)
+				}
+				return
+			}
+			if jsonOf(t, got) != jsonOf(t, tt.want) {
+				t.Errorf("requestHeaders = %v, want %v", got, tt.want)
+			}
+		})
+	}
+
+	t.Run("other middlewares", func(t *testing.T) {
+		others := map[string]interface{}{
+			"text":       "not a middleware",
+			"no-plugin":  map[string]interface{}{"headers": map[string]interface{}{}},
+			"other-plug": map[string]interface{}{"plugin": map[string]interface{}{"badger": map[string]interface{}{"requestHeaders": "kept"}}},
+			"no-headers": map[string]interface{}{"plugin": map[string]interface{}{"mtlswhitelist": map[string]interface{}{"rules": "x"}}},
+		}
+		before := jsonOf(t, others)
+		(&ConfigProxy{}).sanitizeMTLSWhitelist(&ProxiedTraefikConfig{HTTP: &HTTPConfig{Middlewares: others}})
+		if after := jsonOf(t, others); after != before {
+			t.Errorf("middlewares changed from %s to %s", before, after)
+		}
+		(&ConfigProxy{}).sanitizeMTLSWhitelist(nil)
+		(&ConfigProxy{}).sanitizeMTLSWhitelist(&ProxiedTraefikConfig{})
+	})
+}
+
+// TestFetchPangolinConfigFailures checks how each way of failing to read
+// Pangolin's configuration is reported.
+func TestFetchPangolinConfigFailures(t *testing.T) {
+	tests := []struct {
+		name    string
+		body    string
+		url     func(t *testing.T, served string) string
+		wantErr string
+	}{
+		{name: "a body that is not JSON", body: `not json`, wantErr: "failed to decode Pangolin response"},
+		{name: "an address that is not one", url: func(*testing.T, string) string { return "http://bad host" }, wantErr: "failed to build the upstream request"},
+		{name: "a Pangolin that cannot be reached", url: func(t *testing.T, _ string) string { return unreachableURL(t) }, wantErr: "HTTP request failed"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer server.Close()
+			url := server.URL
+			if tt.url != nil {
+				url = tt.url(t, server.URL)
+			}
+			_, err := NewConfigProxy(newTestDB(t), nil, url).fetchPangolinConfig(context.Background())
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("fetchPangolinConfig() error = %v, want one naming %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+// TestFetchPangolinConfigAddress checks the address Pangolin's configuration
+// is read from: the configured one, with or without its /api/v1 part, or
+// PANGOLIN_URL when none is configured.
+func TestFetchPangolinConfigAddress(t *testing.T) {
+	var path atomic.Value
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		path.Store(r.URL.Path)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer server.Close()
+
+	tests := []struct {
+		name       string
+		configured string
+		env        string
+	}{
+		{"a base address", server.URL, ""},
+		{"an address with a trailing slash", server.URL + "/", ""},
+		{"an address with /api/v1", server.URL + "/api/v1", ""},
+		{"from PANGOLIN_URL", "", server.URL},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("PANGOLIN_URL", tt.env)
+			t.Setenv("LOG_LEVEL", "info")
+			path.Store("")
+			config, err := NewConfigProxy(newTestDB(t), nil, tt.configured).fetchPangolinConfig(context.Background())
+			if err != nil {
+				t.Fatalf("fetchPangolinConfig() error = %v", err)
+			}
+			if path.Load() != "/api/v1/traefik-config" {
+				t.Errorf("path = %v, want /api/v1/traefik-config", path.Load())
+			}
+			if config.HTTP == nil || config.HTTP.Routers == nil {
+				t.Error("the configuration's maps were not made")
+			}
+		})
+	}
+}
+
+// TestGetMergedConfigServesTheLastConfigWhenPangolinFails checks that a
+// configuration already built is served again when Pangolin stops answering,
+// rather than taking every router offline.
+func TestGetMergedConfigServesTheLastConfigWhenPangolinFails(t *testing.T) {
+	var down atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if down.Load() {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		_, _ = w.Write([]byte(`{"http":{"routers":{"r":{"rule":"Host(` + "`a.example.com`" + `)","service":"s"}}}}`))
+	}))
+	defer server.Close()
+
+	cp := NewConfigProxy(newTestDB(t), nil, server.URL)
+	first, err := cp.GetMergedConfig(context.Background())
+	if err != nil {
+		t.Fatalf("first GetMergedConfig() error = %v", err)
+	}
+	down.Store(true)
+	cp.InvalidateCache()
+	second, err := cp.GetMergedConfig(context.Background())
+	if err != nil {
+		t.Fatalf("GetMergedConfig() with Pangolin down error = %v", err)
+	}
+	if second != first {
+		t.Error("the configuration served with Pangolin down is not the last one built")
+	}
+
+	fresh := NewConfigProxy(newTestDB(t), nil, server.URL)
+	if _, err := fresh.GetMergedConfig(context.Background()); err == nil || !strings.Contains(err.Error(), "status 502") {
+		t.Errorf("GetMergedConfig() with nothing built error = %v, want the upstream status", err)
+	}
+}
+
+// TestMapToOrderedRouterKeepsWhatItCannotRead checks that router fields of a
+// shape the ordered form does not name are served as they arrived.
+func TestMapToOrderedRouterKeepsWhatItCannotRead(t *testing.T) {
+	router := map[string]interface{}{
+		"entryPoints": []interface{}{},
+		"middlewares": "auth",
+		"service":     "",
+		"rule":        42.0,
+		"priority":    "high",
+		"tls": map[string]interface{}{
+			"certResolver": 7.0,
+			"domains":      []string{"a.example.com"},
+			"options":      "",
+		},
+	}
+	ordered := (&ConfigProxy{}).mapToOrderedRouter(router)
+	for _, field := range []string{"entryPoints", "middlewares", "service", "rule", "priority"} {
+		if jsonOf(t, ordered.Raw[field]) != jsonOf(t, router[field]) {
+			t.Errorf("%s = %v, want %v kept", field, ordered.Raw[field], router[field])
+		}
+	}
+	if ordered.TLS == nil {
+		t.Fatal("tls was not read as an object")
+	}
+	if ordered.TLS.Raw["certResolver"] != 7.0 || ordered.TLS.Raw["options"] != "" {
+		t.Errorf("tls raw = %v, want certResolver and options kept", ordered.TLS.Raw)
+	}
+	if jsonOf(t, ordered.TLS.Domains) != `["a.example.com"]` {
+		t.Errorf("tls domains = %v, want the one domain", ordered.TLS.Domains)
+	}
+
+	flag := (&ConfigProxy{}).mapToOrderedRouter(map[string]interface{}{"tls": true})
+	if flag.Raw["tls"] != true || flag.TLS != nil {
+		t.Errorf("tls true = %v / %v, want it kept as it is", flag.Raw, flag.TLS)
+	}
+}
+
+// TestRouterListsOfEachShape checks the entry points and middlewares read
+// from a router whatever list type holds them.
+func TestRouterListsOfEachShape(t *testing.T) {
+	tests := []struct {
+		name  string
+		value interface{}
+		want  []string
+	}{
+		{"absent", nil, nil},
+		{"decoded JSON", []interface{}{"a", 1.0, "b"}, []string{"a", "b"}},
+		{"strings", []string{"a", "b"}, []string{"a", "b"}},
+		{"another type", "a", nil},
+	}
+	cp := &ConfigProxy{}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			router := map[string]interface{}{}
+			if tt.value != nil {
+				router["entryPoints"] = tt.value
+				router["middlewares"] = tt.value
+			}
+			if got := cp.getRouterEntryPoints(router); !slices.Equal(got, tt.want) {
+				t.Errorf("entry points = %v, want %v", got, tt.want)
+			}
+			if got := cp.getRouterMiddlewares(router); !slices.Equal(got, tt.want) {
+				t.Errorf("middlewares = %v, want %v", got, tt.want)
 			}
 		})
 	}

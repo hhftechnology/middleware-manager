@@ -3,7 +3,10 @@ package services
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/hhftechnology/middleware-manager/models"
@@ -134,5 +137,186 @@ func TestConfigManagerTestsADataSourceConnection(t *testing.T) {
 				t.Errorf("request = %q with %q, want %q with %q", gotPath, gotAuth, tt.wantPath, tt.wantAuth)
 			}
 		})
+	}
+}
+
+// writeConfigFile stores a configuration file with the given contents and
+// returns its path.
+func writeConfigFile(t *testing.T, contents string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(contents), 0o600); err != nil {
+		t.Fatalf("writing the config file: %v", err)
+	}
+	return path
+}
+
+// TestConfigManagerRepairsAnOldConfig checks that a configuration written by
+// an older version, with no types and no active source, is completed when the
+// defaults are ensured, and that a Traefik that answers is probed.
+func TestConfigManagerRepairsAnOldConfig(t *testing.T) {
+	var probed atomic.Bool
+	traefik := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/version" {
+			probed.Store(true)
+		}
+	}))
+	defer traefik.Close()
+
+	path := writeConfigFile(t, `{"data_sources":{"pangolin":{"url":""},"traefik":{"url":"http://old.example"}}}`)
+	cm, err := NewConfigManager(path)
+	if err != nil {
+		t.Fatalf("NewConfigManager() error = %v", err)
+	}
+	if err := cm.EnsureDefaultDataSources("http://pangolin.example", traefik.URL); err != nil {
+		t.Fatalf("EnsureDefaultDataSources() error = %v", err)
+	}
+
+	sources := cm.GetDataSources()
+	if got := sources["pangolin"]; got.Type != models.PangolinAPI || got.URL != "http://pangolin.example" {
+		t.Errorf("pangolin = %+v, want its type and the given address", got)
+	}
+	if got := sources["traefik"]; got.Type != models.TraefikAPI || got.URL != traefik.URL {
+		t.Errorf("traefik = %+v, want its type and the given address", got)
+	}
+	if got := cm.GetActiveSourceName(); got != "pangolin" {
+		t.Errorf("active source = %q, want pangolin", got)
+	}
+	if !probed.Load() {
+		t.Error("the Traefik API was not probed")
+	}
+
+	reloaded, err := NewConfigManager(path)
+	if err != nil {
+		t.Fatalf("reloading: %v", err)
+	}
+	if got := reloaded.GetDataSources()["traefik"].Type; got != models.TraefikAPI {
+		t.Errorf("saved traefik type = %q, want it written to the file", got)
+	}
+}
+
+// TestConfigManagerAddsMissingSources checks that a configuration with no
+// data sources gets both defaults.
+func TestConfigManagerAddsMissingSources(t *testing.T) {
+	cm, err := NewConfigManager(writeConfigFile(t, `{"active_data_source":"traefik"}`))
+	if err != nil {
+		t.Fatalf("NewConfigManager() error = %v", err)
+	}
+	if err := cm.EnsureDefaultDataSources("http://pangolin.example", ""); err != nil {
+		t.Fatalf("EnsureDefaultDataSources() error = %v", err)
+	}
+	sources := cm.GetDataSources()
+	if sources["pangolin"].Type != models.PangolinAPI || sources["traefik"].Type != models.TraefikAPI {
+		t.Errorf("sources = %+v, want both defaults", sources)
+	}
+	if got := cm.GetActiveSourceName(); got != "traefik" {
+		t.Errorf("active source = %q, want traefik kept", got)
+	}
+}
+
+// TestConfigManagerActiveSourceWithoutAType checks the type inferred for an
+// active source stored without one.
+func TestConfigManagerActiveSourceWithoutAType(t *testing.T) {
+	tests := []struct {
+		active   string
+		wantType models.DataSourceType
+		wantErr  bool
+	}{
+		{"pangolin", models.PangolinAPI, false},
+		{"traefik", models.TraefikAPI, false},
+		{"custom", "", true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.active, func(t *testing.T) {
+			cm, err := NewConfigManager(writeConfigFile(t,
+				`{"active_data_source":"`+tt.active+`","data_sources":{"`+tt.active+`":{"url":"http://a.example"}}}`))
+			if err != nil {
+				t.Fatalf("NewConfigManager() error = %v", err)
+			}
+			got, err := cm.GetActiveDataSourceConfig()
+			if (err != nil) != tt.wantErr {
+				t.Fatalf("GetActiveDataSourceConfig() error = %v, want error %v", err, tt.wantErr)
+			}
+			if got.Type != tt.wantType {
+				t.Errorf("type = %q, want %q", got.Type, tt.wantType)
+			}
+		})
+	}
+}
+
+// TestConfigManagerUnusableFile checks that a configuration file that cannot
+// be read or parsed is reported.
+func TestConfigManagerUnusableFile(t *testing.T) {
+	tests := []struct {
+		name    string
+		path    string
+		wantErr string
+	}{
+		{"a directory", t.TempDir(), "failed to read config file"},
+		{"not JSON", writeConfigFile(t, `not json`), "failed to parse config"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := NewConfigManager(tt.path); err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("NewConfigManager() error = %v, want one naming %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+// TestConfigManagerSaveFailures checks that a configuration that cannot be
+// written back is reported rather than kept only in memory.
+func TestConfigManagerSaveFailures(t *testing.T) {
+	tests := []struct {
+		name    string
+		replace func(t *testing.T, dir, path string)
+		wantErr string
+	}{
+		{"its folder is now a file", func(t *testing.T, dir, _ string) {
+			if err := os.RemoveAll(dir); err != nil {
+				t.Fatalf("removing the folder: %v", err)
+			}
+			if err := os.WriteFile(dir, nil, 0o600); err != nil {
+				t.Fatalf("writing a file in its place: %v", err)
+			}
+		}, "failed to create config directory"},
+		{"its file is now a folder", func(t *testing.T, _, path string) {
+			if err := os.Remove(path); err != nil {
+				t.Fatalf("removing the file: %v", err)
+			}
+			if err := os.Mkdir(path, 0o700); err != nil {
+				t.Fatalf("making a folder in its place: %v", err)
+			}
+		}, "failed to write config file"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "conf")
+			path := filepath.Join(dir, "config.json")
+			cm, err := NewConfigManager(path)
+			if err != nil {
+				t.Fatalf("NewConfigManager() error = %v", err)
+			}
+			tt.replace(t, dir, path)
+			if err := cm.EnsureDefaultDataSources("", ""); err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("EnsureDefaultDataSources() error = %v, want one naming %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+// TestConfigManagerDataSourceLookup checks reading one data source back, its
+// address stored without a trailing slash.
+func TestConfigManagerDataSourceLookup(t *testing.T) {
+	cm := newTestConfigManager(t)
+	if err := cm.UpdateDataSource("traefik", models.DataSourceConfig{Type: models.TraefikAPI, URL: "http://traefik.example/"}); err != nil {
+		t.Fatalf("UpdateDataSource() error = %v", err)
+	}
+	got, err := cm.GetDataSource("traefik")
+	if err != nil || got.URL != "http://traefik.example" {
+		t.Errorf("GetDataSource(traefik) = %+v, %v, want the address without its slash", got, err)
+	}
+	if _, err := cm.GetDataSource("missing"); err == nil || !strings.Contains(err.Error(), "is not configured") {
+		t.Errorf("GetDataSource(missing) error = %v, want not configured", err)
 	}
 }
