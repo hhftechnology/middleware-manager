@@ -184,12 +184,14 @@ func TestProxyHandlerStandaloneTraefik(t *testing.T) {
 			},
 		},
 		{
-			name:  "config carries an http section",
+			name:  "config with nothing to serve has no empty http section",
 			path:  "/api/traefik-config",
 			serve: func(h *ProxyHandler) http.HandlerFunc { return h.GetTraefikConfig },
 			check: func(t *testing.T, body map[string]interface{}) {
-				if body["http"] == nil {
-					t.Error("the config has no http section")
+				// Traefik refuses an http section that is present but
+				// empty ("http cannot be a standalone element").
+				if section, present := body["http"]; present {
+					t.Errorf("the config carries an http section with nothing in it: %#v", section)
 				}
 			},
 		},

@@ -289,11 +289,19 @@ func (cp *ConfigProxy) initializeConfigMaps(config *ProxiedTraefikConfig) {
 	}
 }
 
-// pruneEmptySections removes protocol blocks that contain no routers or services.
+// pruneEmptySections removes protocol blocks that contain no routers or services,
+// and an http block with nothing in it at all.
 // Traefik rejects empty protocol sections from the HTTP provider response.
 func (cp *ConfigProxy) pruneEmptySections(config *ProxiedTraefikConfig) {
 	if config == nil {
 		return
+	}
+
+	if config.HTTP != nil {
+		h := config.HTTP
+		if len(h.Routers) == 0 && len(h.Services) == 0 && len(h.Middlewares) == 0 && len(h.ServersTransports) == 0 {
+			config.HTTP = nil
+		}
 	}
 
 	if config.TCP != nil {

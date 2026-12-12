@@ -194,3 +194,28 @@ func TestPointRouterAtTLSOptions(t *testing.T) {
 		})
 	}
 }
+
+// TestConfigProxyOmitsAnEmptyHTTPSection covers a Pangolin with no resources
+// yet. Traefik refuses a document whose http section is present but empty,
+// and keeps retrying the provider, so the section must be left out.
+func TestConfigProxyOmitsAnEmptyHTTPSection(t *testing.T) {
+	tests := []struct {
+		name     string
+		upstream string
+		wantHTTP bool
+	}{
+		{name: "no sections at all", upstream: `{}`},
+		{name: "an http section with nothing in it", upstream: `{"http":{"routers":{},"middlewares":{},"services":{}}}`},
+		{name: "a middleware alone keeps the section", upstream: `{"http":{"middlewares":{"redirect-to-https":{"redirectScheme":{"scheme":"https"}}}}}`, wantHTTP: true},
+		{name: "a service alone keeps the section", upstream: `{"http":{"services":{"spare":{"loadBalancer":{"servers":[{"url":"http://10.0.0.9:80"}]}}}}}`, wantHTTP: true},
+		{name: "a servers transport alone keeps the section", upstream: `{"http":{"serversTransports":{"insecure":{"insecureSkipVerify":true}}}}`, wantHTTP: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			doc := mergedConfigFrom(t, tt.upstream)
+			if _, got := doc["http"]; got != tt.wantHTTP {
+				t.Errorf("http section present = %v, want %v: %s", got, tt.wantHTTP, jsonOf(t, doc))
+			}
+		})
+	}
+}
