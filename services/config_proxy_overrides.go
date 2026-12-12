@@ -59,30 +59,14 @@ func (cp *ConfigProxy) applyResourceOverrides(config *ProxiedTraefikConfig, reso
 				log.Printf("Failed to build mTLS middleware for resource %s: %v", resource.ID, err)
 			} else if mtlsMiddlewareName != "" {
 				newMiddlewares = append(newMiddlewares, mtlsMiddlewareName)
-
-				// Add mTLS TLS options on the router
-				if tlsConfig, ok := router["tls"].(map[string]interface{}); ok {
-					if _, ok := tlsConfig["options"]; !ok {
-						tlsConfig["options"] = "mtls-verify"
-					}
-				} else {
-					router["tls"] = map[string]interface{}{
-						"options": "mtls-verify",
-					}
-				}
+				pointRouterAtTLSOptions(config, routerKey, router, mtlsVerifyOption)
 			}
 		}
 
-		// Apply TLS hardening if enabled for this resource AND mTLS is NOT enabled
-		// (mTLS already includes TLS hardening via mtls-verify options)
+		// Hardened TLS applies when mTLS does not, because mtls-verify is
+		// already hardened.
 		if resource.TLSHardeningEnabled && !resource.MTLSEnabled {
-			if tlsConfig, ok := router["tls"].(map[string]interface{}); ok {
-				tlsConfig["options"] = "tls-hardened"
-			} else {
-				router["tls"] = map[string]interface{}{
-					"options": "tls-hardened",
-				}
-			}
+			pointRouterAtTLSOptions(config, routerKey, router, tlsHardenedOption)
 		}
 
 		// Add secure headers middleware if enabled for this resource

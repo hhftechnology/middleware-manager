@@ -71,7 +71,7 @@ func (cp *ConfigProxy) applyTLSOptions(config *ProxiedTraefikConfig, mtlsCfg *mt
 		return
 	}
 
-	config.TLS.Options["mtls-verify"] = map[string]interface{}{
+	config.TLS.Options[mtlsVerifyOption] = map[string]interface{}{
 		"clientAuth": map[string]interface{}{
 			"caFiles":        []string{mtlsCfg.CACertPath},
 			"clientAuthType": "VerifyClientCertIfGiven",
@@ -144,5 +144,5 @@ func (cp *ConfigProxy) sanitizeMTLSWhitelist(config *ProxiedTraefikConfig) {
 
 // applyTLSHardeningOptions adds TLS options for hardened security (without client auth)
 func (cp *ConfigProxy) applyTLSHardeningOptions(config *ProxiedTraefikConfig) {
-	config.TLS.Options["tls-hardened"] = models.TLSHardeningOptions()
+	config.TLS.Options[tlsHardenedOption] = models.TLSHardeningOptions()
 }

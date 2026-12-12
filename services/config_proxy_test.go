@@ -929,6 +929,12 @@ func TestApplyDataSourceCredentials(t *testing.T) {
 // returns the merged configuration as the JSON Traefik would read.
 func mergedSecurityConfig(t *testing.T, statements ...string) map[string]interface{} {
 	t.Helper()
+	return mergedConfigFrom(t, `{"http":{"routers":{"router-1":{"rule":"Host(`+"`app.example.com`"+`)","service":"pangolin-svc","entryPoints":["websecure"],"middlewares":["upstream-mw"],"tls":{"certResolver":"letsencrypt"}}},"services":{"pangolin-svc":{"loadBalancer":{"servers":[{"url":"http://10.0.0.1:80"}]}}}}}`, statements...)
+}
+
+// mergedConfigFrom is mergedSecurityConfig with the upstream document given.
+func mergedConfigFrom(t *testing.T, upstream string, statements ...string) map[string]interface{} {
+	t.Helper()
 	db := newTestDB(t)
 	cm := newTestConfigManager(t)
 	if _, err := db.Exec(
@@ -944,7 +950,7 @@ func mergedSecurityConfig(t *testing.T, statements ...string) map[string]interfa
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"http":{"routers":{"router-1":{"rule":"Host(` + "`app.example.com`" + `)","service":"pangolin-svc","entryPoints":["websecure"],"middlewares":["upstream-mw"],"tls":{"certResolver":"letsencrypt"}}},"services":{"pangolin-svc":{"loadBalancer":{"servers":[{"url":"http://10.0.0.1:80"}]}}}}}`))
+		_, _ = w.Write([]byte(upstream))
 	}))
 	defer server.Close()
 
