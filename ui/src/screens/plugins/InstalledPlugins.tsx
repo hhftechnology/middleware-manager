@@ -9,7 +9,7 @@ import { Banner } from '@/design-system/components/Banner'
 import { Button } from '@/design-system/components/Button'
 import { Table, type TableColumn } from '@/design-system/components/Table'
 import { Text } from '@/design-system/components/Text'
-import { installedPlugins, pluginState } from '@/lib/plugins'
+import { installedPlugins, pluginState, restartNotice } from '@/lib/plugins'
 
 import { useChange } from '../shared/useChange'
 
@@ -46,7 +46,7 @@ const COLUMNS: TableColumn<Plugin>[] = [
   {
     key: 'name',
     header: 'Plugin',
-    sortable: true,
+   
     renderCell: (plugin) => (
       <div className="flex min-w-0 flex-col">
         <Text weight="semibold">{plugin.name}</Text>
@@ -59,19 +59,22 @@ const COLUMNS: TableColumn<Plugin>[] = [
   {
     key: 'version',
     header: 'Version',
+    sortable: false,
     renderCell: (plugin) => plugin.installedVersion || plugin.version || 'Not set',
   },
   {
     key: 'status',
     header: 'Traefik',
+    sortValue: (plugin) => pluginState(plugin).label,
     renderCell: (plugin) => {
       const state = pluginState(plugin)
       return <Badge color={state.tone}>{state.label}</Badge>
     },
   },
-  { key: 'usageCount', header: 'Used by', numeric: true, sortable: true },
+  { key: 'usageCount', header: 'Used by', numeric: true },
   {
     key: 'actions',
+    sortable: false,
     header: <span className="sr-only">Actions</span>,
     align: 'right',
     renderCell: (plugin) => <RemovePlugin plugin={plugin} />,
@@ -86,17 +89,17 @@ export function InstalledPlugins() {
       <QueryState query={plugins} label="installed plugins">
         {(list) => {
           const installed = installedPlugins(list)
-          const waiting = installed.some((plugin) => plugin.status === 'not_loaded')
+          const notice = restartNotice(installed)
           return (
             <>
-              {waiting ? (
-                <Banner type="info" title="Restart Traefik to load new plugins">
-                  Traefik reads plugins only when it starts. Middlewares that use a waiting plugin work after the
-                  restart.
+              {notice ? (
+                <Banner type="info" title={notice.title}>
+                  {notice.body}
                 </Banner>
               ) : null}
               <Table<Plugin>
                 label="Installed plugins"
+                sortable
                 idKey="moduleName"
                 columns={COLUMNS}
                 data={installed}

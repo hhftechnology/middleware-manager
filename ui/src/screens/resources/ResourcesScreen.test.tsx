@@ -44,6 +44,18 @@ describe('Resources', () => {
     expect(router.state.location.search).toBe('')
   })
 
+  it('sorts by a column header and says which way', async () => {
+    const { user } = renderApp('/resources')
+    const table = await screen.findByRole('table', { name: 'Resources' })
+    const hosts = () => within(table).getAllByRole('link').map((link) => link.textContent)
+    expect(hosts()).toEqual(['app1.example.test', 'app2.example.test'])
+    await user.click(within(table).getByRole('button', { name: 'Sort by Host' }))
+    await user.click(within(table).getByRole('button', { name: 'Sorted by Host, ascending' }))
+    expect(hosts()).toEqual(['app2.example.test', 'app1.example.test'])
+    expect(within(table).getByRole('columnheader', { name: 'Host' })).toHaveAttribute('aria-sort', 'descending')
+    expect(within(table).queryByRole('button', { name: 'Sort by Protection' })).not.toBeInTheDocument()
+  })
+
   it('says when Pangolin has nothing to list', async () => {
     renderApp('/resources', { 'GET /api/resources?status=active': { body: null } })
     expect(await screen.findByText('Pangolin has no resources here yet.')).toBeInTheDocument()

@@ -62,18 +62,20 @@ function ClientActions({ client }: { client: MTLSClient }) {
 }
 
 const COLUMNS: TableColumn<MTLSClient>[] = [
-  { key: 'name', header: 'Name', sortable: true },
+  { key: 'name', header: 'Name' },
   {
     key: 'state',
     header: 'State',
+    sortValue: (client) => clientState(client).label,
     renderCell: (client) => {
       const state = clientState(client)
       return <Badge color={state.tone}>{state.label}</Badge>
     },
   },
-  { key: 'expiry', header: 'Expires', sortable: true, renderCell: (client) => formatDate(client.expiry) },
+  { key: 'expiry', header: 'Expires', renderCell: (client) => formatDate(client.expiry) },
   {
     key: 'actions',
+    sortable: false,
     header: <span className="sr-only">Actions</span>,
     align: 'right',
     renderCell: (client) => <ClientActions client={client} />,
@@ -92,6 +94,7 @@ export function ClientCertificates() {
             {(list) => (
               <Table<MTLSClient>
                 label="Client certificates"
+                sortable
                 idKey="id"
                 columns={COLUMNS}
                 data={list}

@@ -17,15 +17,19 @@ const COLUMNS: TableColumn<Service>[] = [
     key: 'name',
     header: 'Name',
     rowTarget: true,
-    sortable: true,
+   
     renderCell: (service) => (
       <AppLink to={servicePath(service.id)}>
         {service.name}
       </AppLink>
     ),
   },
-  { key: 'type', header: 'Type', sortable: true, renderCell: (service) => serviceTypeLabel(service.type) },
-  { key: 'source_type', header: 'Source', sortable: true, renderCell: serviceSource },
+  {
+    key: 'type',
+    header: 'Type',
+    sortValue: (service) => serviceTypeLabel(service.type),
+    renderCell: (service) => serviceTypeLabel(service.type) },
+  { key: 'source_type', header: 'Source', renderCell: serviceSource },
 ]
 
 /** The services a resource can send its traffic to instead of the one Pangolin gave it. */
@@ -53,6 +57,7 @@ export function ServicesScreen() {
         {(list) => (
           <Table<Service>
             label="Services"
+            sortable
             idKey="id"
             columns={COLUMNS}
             data={list.filter(

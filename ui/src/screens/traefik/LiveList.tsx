@@ -41,6 +41,7 @@ export function LiveList<T extends { name: string }>(props: LiveListProps<T>) {
         {(items) => (
           <Table<T>
             label={label}
+            sortable
             idKey={idKey}
             columns={columns}
             data={items.filter((item) => matchesAny(searchable(item), query))}

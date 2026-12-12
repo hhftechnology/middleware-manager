@@ -10,7 +10,7 @@ const COLUMNS: TableColumn<Resource>[] = [
     key: 'host',
     header: 'Host',
     rowTarget: true,
-    sortable: true,
+   
     renderCell: (resource) => (
       <AppLink to={resourcePath(resource.id)}>
         {resourceName(resource)}
@@ -20,7 +20,7 @@ const COLUMNS: TableColumn<Resource>[] = [
   {
     key: 'status',
     header: 'Status',
-    sortable: true,
+   
     renderCell: (resource) => (
       <Badge color={resource.status === 'active' ? 'green' : 'neutral'}>
         {resource.status === 'active' ? 'Active' : 'Disabled'}
@@ -32,12 +32,13 @@ const COLUMNS: TableColumn<Resource>[] = [
     header: 'Middlewares',
     numeric: true,
     sortValue: middlewareCount,
-    sortable: true,
+   
     renderCell: (resource) => middlewareCount(resource),
   },
   {
     key: 'protections',
     header: 'Protection',
+    sortable: false,
     renderCell: (resource) => protections(resource).join(', ') || 'None',
   },
   { key: 'source_type', header: 'Source' },
@@ -47,6 +48,7 @@ export function ResourcesTable({ resources, filtered }: { resources: Resource[];
   return (
     <Table<Resource>
       label="Resources"
+      sortable
       idKey="id"
       columns={COLUMNS}
       data={resources}

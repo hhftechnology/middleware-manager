@@ -24,15 +24,19 @@ const COLUMNS: TableColumn<Row>[] = [
     key: 'name',
     header: 'Name',
     rowTarget: true,
-    sortable: true,
+   
     renderCell: (row) => (
       <AppLink to={middlewarePath(row.id)}>
         {row.name}
       </AppLink>
     ),
   },
-  { key: 'type', header: 'Type', sortable: true, renderCell: (row) => middlewareTypeLabel(row.type) },
-  { key: 'usedBy', header: 'Used by', numeric: true, sortable: true },
+  {
+    key: 'type',
+    header: 'Type',
+    sortValue: (row) => middlewareTypeLabel(row.type),
+    renderCell: (row) => middlewareTypeLabel(row.type) },
+  { key: 'usedBy', header: 'Used by', numeric: true },
 ]
 
 /** Every middleware Middleware Manager keeps, with how many resources use each one. */
@@ -72,6 +76,7 @@ export function MiddlewaresScreen() {
           return (
             <Table<Row>
               label="Middlewares"
+              sortable
               idKey="id"
               columns={COLUMNS}
               data={rows}

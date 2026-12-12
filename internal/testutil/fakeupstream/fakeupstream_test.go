@@ -21,6 +21,7 @@ func TestHandlerServesEachEndpoint(t *testing.T) {
 		want int
 	}{
 		{PangolinPath + "/traefik-config", http.StatusOK},
+		{WithoutGrafanaPath + "/traefik-config", http.StatusOK},
 		{"/api/version", http.StatusOK},
 		{"/api/overview", http.StatusOK},
 		{"/api/entrypoints", http.StatusOK},
@@ -76,5 +77,50 @@ func TestHandlerPangolinDown(t *testing.T) {
 		if rec.Code != want {
 			t.Errorf("GET %s with Pangolin down = %d, want %d", path, rec.Code, want)
 		}
+	}
+}
+
+// TestHandlerWithoutGrafana checks the trimmed Pangolin answer drops only the
+// Grafana routers, so a manager reading it disables just that resource.
+func TestHandlerWithoutGrafana(t *testing.T) {
+	handler, err := Handler(Options{})
+	if err != nil {
+		t.Fatalf("Handler(): %v", err)
+	}
+	routers := func(path string) map[string]json.RawMessage {
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, path+"/traefik-config", nil))
+		var config struct {
+			HTTP struct {
+				Routers map[string]json.RawMessage `json:"routers"`
+			} `json:"http"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &config); err != nil {
+			t.Fatalf("decode %s: %v", path, err)
+		}
+		return config.HTTP.Routers
+	}
+	full, trimmed := routers(PangolinPath), routers(WithoutGrafanaPath)
+	tests := []struct {
+		router string
+		want   bool
+	}{
+		{"1-app-router", true},
+		{"5-vault-router", true},
+		{"2-grafana-router", false},
+		{"2-grafana-router-redirect", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.router, func(t *testing.T) {
+			if _, ok := full[tt.router]; !ok {
+				t.Fatalf("the full fixture has no %s", tt.router)
+			}
+			if _, ok := trimmed[tt.router]; ok != tt.want {
+				t.Errorf("trimmed has %s = %v, want %v", tt.router, ok, tt.want)
+			}
+		})
+	}
+	if len(trimmed) != len(full)-len(grafanaRouters) {
+		t.Errorf("trimmed has %d routers, want %d", len(trimmed), len(full)-len(grafanaRouters))
 	}
 }

@@ -26,6 +26,14 @@ const PangolinPath = "/api/v1"
 // pointed at base+CataloguePath as PLUGIN_CATALOGUE_URL.
 const CataloguePath = "/plugin-catalogue"
 
+// WithoutGrafanaPath serves the Pangolin fixture with the Grafana routers
+// left out, as Pangolin does once a resource is deleted. A manager pointed at
+// base+WithoutGrafanaPath marks the Grafana resource disabled.
+const WithoutGrafanaPath = "/without-grafana" + PangolinPath
+
+// grafanaRouters are the routers WithoutGrafanaPath leaves out.
+var grafanaRouters = []string{"2-grafana-router", "2-grafana-router-redirect"}
+
 // Options changes what the fake answers.
 type Options struct {
 	// PangolinDown makes the Pangolin endpoint answer 502, as an unreachable
@@ -69,6 +77,11 @@ func Handler(opts Options) (http.Handler, error) {
 		return nil, fmt.Errorf("decode the traefik fixture: %w", err)
 	}
 
+	withoutGrafana, err := withoutRouters(pangolin, grafanaRouters)
+	if err != nil {
+		return nil, err
+	}
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+PangolinPath+"/traefik-config", func(w http.ResponseWriter, r *http.Request) {
 		if opts.PangolinDown {
@@ -76,6 +89,10 @@ func Handler(opts Options) (http.Handler, error) {
 			return
 		}
 		writeJSON(w, pangolin)
+	})
+
+	mux.HandleFunc("GET "+WithoutGrafanaPath+"/traefik-config", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, withoutGrafana)
 	})
 
 	for path, body := range map[string]json.RawMessage{
@@ -97,6 +114,34 @@ func Handler(opts Options) (http.Handler, error) {
 		})
 	}
 	return mux, nil
+}
+
+// withoutRouters is the Pangolin configuration with the named HTTP routers
+// removed and everything else as written.
+func withoutRouters(pangolin []byte, names []string) ([]byte, error) {
+	var config map[string]json.RawMessage
+	if err := json.Unmarshal(pangolin, &config); err != nil {
+		return nil, fmt.Errorf("decode the pangolin fixture: %w", err)
+	}
+	var section map[string]json.RawMessage
+	if err := json.Unmarshal(config["http"], &section); err != nil {
+		return nil, fmt.Errorf("decode the pangolin fixture's http section: %w", err)
+	}
+	var routers map[string]json.RawMessage
+	if err := json.Unmarshal(section["routers"], &routers); err != nil {
+		return nil, fmt.Errorf("decode the pangolin fixture's routers: %w", err)
+	}
+	for _, name := range names {
+		delete(routers, name)
+	}
+	var err error
+	if section["routers"], err = json.Marshal(routers); err != nil {
+		return nil, fmt.Errorf("encode the routers: %w", err)
+	}
+	if config["http"], err = json.Marshal(section); err != nil {
+		return nil, fmt.Errorf("encode the http section: %w", err)
+	}
+	return json.Marshal(config)
 }
 
 func writeJSON(w http.ResponseWriter, body []byte) {

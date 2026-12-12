@@ -13,9 +13,38 @@ export function pluginState(plugin: Plugin): { label: string; tone: BadgeTone } 
       return { label: 'Traefik reports an error', tone: 'red' }
     case 'disabled':
       return { label: 'Turned off in Traefik', tone: 'neutral' }
+    case 'configured':
+      return { label: 'In the static configuration', tone: 'neutral' }
     default:
       return { label: 'Not reported by Traefik', tone: 'neutral' }
   }
+}
+
+export interface RestartNotice {
+  title: string
+  body: string
+}
+
+/**
+ * What to say about restarting Traefik. A Traefik source reports which plugins
+ * it loaded, so only the waiting ones need a restart. A Pangolin source cannot
+ * report that, so every installed plugin is only known to be configured, and
+ * the reminder holds for any change.
+ */
+export function restartNotice(installed: Plugin[]): RestartNotice | null {
+  if (installed.some((plugin) => plugin.status === 'not_loaded')) {
+    return {
+      title: 'Restart Traefik to load new plugins',
+      body: 'Traefik reads plugins only when it starts. Middlewares that use a waiting plugin work after the restart.',
+    }
+  }
+  if (installed.some((plugin) => plugin.status === 'configured')) {
+    return {
+      title: 'Restart Traefik after a plugin change',
+      body: 'Traefik reads plugins only when it starts, and Pangolin does not report which ones Traefik loaded. Restart Traefik after you install or remove a plugin.',
+    }
+  }
+  return null
 }
 
 /** The installed plugins, by name. */

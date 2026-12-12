@@ -1,0 +1,115 @@
+import type { Page } from '@playwright/test'
+
+import { confirmed, expect, expectAccessible, expectRefusal, open, send, test } from './fixtures'
+
+interface Source {
+  type: string
+  url: string
+  basic_auth: { username: string }
+}
+
+interface Sources {
+  active_source: string
+  sources: Record<string, Source>
+}
+
+async function sources(page: Page) {
+  return (await (await page.request.get('/api/datasource')).json()) as Sources
+}
+
+async function staticConfigPath(page: Page) {
+  return ((await (await page.request.get('/api/plugins/configpath')).json()) as { path: string }).path
+}
+
+/** A data source's block: its heading and everything up to the next block. */
+function block(page: Page, label: string) {
+  return page
+    .getByRole('heading', { level: 2, name: label, exact: true })
+    .locator('xpath=ancestor::div[.//button[normalize-space()="Test the saved connection"]][1]')
+}
+
+let saved: Sources
+let savedPath: string
+
+test.beforeEach(async ({ page }) => {
+  saved = await sources(page)
+  savedPath = await staticConfigPath(page)
+})
+
+test.afterEach(async ({ page }) => {
+  for (const [name, source] of Object.entries(saved.sources)) {
+    await send(page, 'PUT', `/api/datasource/${name}`, {
+      type: source.type,
+      url: source.url,
+      basic_auth: { username: source.basic_auth.username, password: '' },
+      bearer_token: '',
+    })
+  }
+  await send(page, 'PUT', '/api/datasource/active', { name: saved.active_source })
+  await send(page, 'PUT', '/api/plugins/configpath', { path: savedPath })
+})
+
+test('a connection test answers with success or the reason it failed (#110)', async ({ page }) => {
+  await open(page, '/settings', 'Settings')
+  const pangolin = block(page, 'Pangolin')
+  await expect(pangolin.getByText('In use')).toBeVisible()
+  await pangolin.getByRole('button', { name: 'Test the saved connection' }).click()
+  await expect(pangolin.getByText('Connected')).toBeVisible()
+  await expect(pangolin.getByText('Connection test successful')).toBeVisible()
+
+  const traefik = block(page, 'Traefik')
+  await traefik.getByRole('button', { name: 'Test the saved connection' }).click()
+  await expect(traefik.getByText('Connected')).toBeVisible()
+
+  // An address nothing listens on: the test fails, and says so as an answer.
+  expectRefusal(page, 400, /\/api\/datasource\/pangolin\/test$/)
+  const form = page.getByRole('form', { name: 'Pangolin connection' })
+  await form.getByRole('textbox', { name: 'Address' }).fill('http://127.0.0.1:9/api/v1')
+  await form.getByRole('button', { name: 'Save Pangolin settings' }).click()
+  await confirmed(page, 'Pangolin settings saved')
+  await pangolin.getByRole('button', { name: 'Test the saved connection' }).click()
+  await expect(pangolin.getByText('Could not connect')).toBeVisible()
+  await expect(pangolin.getByText(/^Connection test failed: /)).toBeVisible()
+  await expect(pangolin.getByText('Connected', { exact: true })).toHaveCount(0)
+  await expectAccessible(page)
+})
+
+test('a saved address and sign-in come back, with the secret kept out of the form', async ({ page }) => {
+  await open(page, '/settings', 'Settings')
+  const form = page.getByRole('form', { name: 'Traefik connection' })
+  await form.getByRole('textbox', { name: 'User name' }).fill('reader')
+  await form.getByLabel('Password').fill('not-a-real-password')
+  await form.getByRole('button', { name: 'Save Traefik settings' }).click()
+  await confirmed(page, 'Traefik settings saved')
+
+  await page.reload()
+  const reloaded = page.getByRole('form', { name: 'Traefik connection' })
+  await expect(reloaded.getByRole('textbox', { name: 'User name' })).toHaveValue('reader')
+  await expect(reloaded.getByLabel('Password')).toHaveValue('')
+  await expect(reloaded.getByText('Saved. Leave empty to keep it.')).toBeVisible()
+  const stored = await sources(page)
+  expect(JSON.stringify(stored)).not.toContain('not-a-real-password')
+
+  // The address is required, so the save button waits for one.
+  await reloaded.getByRole('textbox', { name: 'Address' }).fill('')
+  await expect(reloaded.getByRole('button', { name: 'Save Traefik settings' })).toBeDisabled()
+})
+
+test('the static configuration path is changed, and one outside its folder is refused', async ({ page }) => {
+  await open(page, '/settings', 'Settings')
+  const form = page.getByRole('form', { name: 'Traefik static configuration' })
+  const field = form.getByRole('textbox', { name: 'Static configuration file' })
+  await expect(field).toHaveValue(savedPath)
+
+  expectRefusal(page, 400, /\/api\/plugins\/configpath$/)
+  await field.fill('/etc/passwd')
+  await form.getByRole('button', { name: 'Save path' }).click()
+  await expect(form.getByText('Invalid configuration path provided.')).toBeVisible()
+  expect(await staticConfigPath(page)).toBe(savedPath)
+
+  const sibling = savedPath.replace(/[^/]+$/, 'traefik-plugins.yml')
+  await field.fill(sibling)
+  await form.getByRole('button', { name: 'Save path' }).click()
+  await confirmed(page, 'Traefik static configuration path saved')
+  expect(await staticConfigPath(page)).toBe(sibling)
+})

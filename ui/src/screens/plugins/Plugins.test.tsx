@@ -19,6 +19,16 @@ describe('Installed plugins', () => {
     expect(within(table).getByText('Waiting for a Traefik restart')).toBeInTheDocument()
   })
 
+  it('says a restart is needed when the data source cannot report what Traefik loaded', async () => {
+    renderApp('/plugins/installed', {
+      'GET /api/plugins': { body: [makePlugin({ name: 'geoblock', moduleName: MODULE, status: 'configured' })] },
+    })
+    const table = await screen.findByRole('table', { name: 'Installed plugins' })
+    expect(within(table).getByText('In the static configuration')).toBeInTheDocument()
+    expect(screen.getByText('Restart Traefik after a plugin change')).toBeInTheDocument()
+    expect(screen.queryByText('Restart Traefik to load new plugins')).not.toBeInTheDocument()
+  })
+
   it('removes a plugin nothing uses', async () => {
     const { user, server } = renderApp('/plugins/installed', {
       'GET /api/plugins': { body: [geoblock] },

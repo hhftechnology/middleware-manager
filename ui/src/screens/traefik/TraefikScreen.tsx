@@ -32,29 +32,34 @@ const mono = (value: string | undefined) => (
 )
 
 const ROUTER_COLUMNS: TableColumn<TraefikRouter>[] = [
-  { key: 'name', header: 'Router', sortable: true, renderCell: (r) => mono(r.name) },
-  { key: 'rule', header: 'Rule', renderCell: (r) => mono(r.rule) },
-  { key: 'middlewares', header: 'Middlewares', renderCell: (r) => mono(r.middlewares?.join(', ')) },
+  { key: 'name', header: 'Router', renderCell: (r) => mono(r.name) },
+  { key: 'rule', header: 'Rule', sortable: false, renderCell: (r) => mono(r.rule) },
+  {
+    key: 'middlewares',
+    header: 'Middlewares',
+    sortable: false,
+    renderCell: (r) => mono(r.middlewares?.join(', ')),
+  },
   { key: 'service', header: 'Service', renderCell: (r) => mono(r.service) },
-  { key: 'status', header: 'Status', sortable: true, renderCell: (r) => <StatusBadge status={r.status} /> },
+  { key: 'status', header: 'Status', renderCell: (r) => <StatusBadge status={r.status} /> },
 ]
 
 const SERVICE_COLUMNS: TableColumn<TraefikService>[] = [
-  { key: 'name', header: 'Service', sortable: true, renderCell: (s) => mono(s.name) },
-  { key: 'type', header: 'Type', sortable: true },
-  { key: 'provider', header: 'Provider', sortable: true },
-  { key: 'status', header: 'Status', sortable: true, renderCell: (s) => <StatusBadge status={s.status} /> },
+  { key: 'name', header: 'Service', renderCell: (s) => mono(s.name) },
+  { key: 'type', header: 'Type' },
+  { key: 'provider', header: 'Provider' },
+  { key: 'status', header: 'Status', renderCell: (s) => <StatusBadge status={s.status} /> },
 ]
 
 const MIDDLEWARE_COLUMNS: TableColumn<TraefikMiddleware>[] = [
-  { key: 'name', header: 'Middleware', sortable: true, renderCell: (m) => mono(m.name) },
-  { key: 'type', header: 'Type', sortable: true },
-  { key: 'provider', header: 'Provider', sortable: true },
-  { key: 'status', header: 'Status', sortable: true, renderCell: (m) => <StatusBadge status={m.status} /> },
+  { key: 'name', header: 'Middleware', renderCell: (m) => mono(m.name) },
+  { key: 'type', header: 'Type' },
+  { key: 'provider', header: 'Provider' },
+  { key: 'status', header: 'Status', renderCell: (m) => <StatusBadge status={m.status} /> },
 ]
 
 const ENTRYPOINT_COLUMNS: TableColumn<TraefikEntrypoint>[] = [
-  { key: 'name', header: 'Entry point', sortable: true, renderCell: (e) => mono(e.name) },
+  { key: 'name', header: 'Entry point', renderCell: (e) => mono(e.name) },
   { key: 'address', header: 'Address', renderCell: (e) => mono(e.address) },
 ]
 

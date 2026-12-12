@@ -8,7 +8,14 @@ import { formatDate, isPast } from './dates'
 import { formatHeaderLines, parseHeaderLines } from './headers'
 import { splitList } from './lists'
 import { middlewareTypeLabel } from './middlewareTypes'
-import { CATALOGUE_PAGE, installedPlugins, matchesCatalogue, pluginState, searchCatalogue } from './plugins'
+import {
+  CATALOGUE_PAGE,
+  installedPlugins,
+  matchesCatalogue,
+  pluginState,
+  restartNotice,
+  searchCatalogue,
+} from './plugins'
 import {
   matchesQuery,
   middlewareCount,
@@ -154,9 +161,21 @@ describe('plugins', () => {
     { status: 'not_loaded', want: { label: 'Waiting for a Traefik restart', tone: 'amber' } },
     { status: 'error', want: { label: 'Traefik reports an error', tone: 'red' } },
     { status: 'disabled', want: { label: 'Turned off in Traefik', tone: 'neutral' } },
+    { status: 'configured', want: { label: 'In the static configuration', tone: 'neutral' } },
     { status: 'other', want: { label: 'Not reported by Traefik', tone: 'neutral' } },
   ])('describes $status', ({ status, want }) => {
     expect(pluginState(makePlugin({ status }))).toEqual(want)
+  })
+
+  it.each([
+    { name: 'no plugins', statuses: [], want: null },
+    { name: 'all loaded', statuses: ['enabled'], want: null },
+    { name: 'one waiting', statuses: ['enabled', 'not_loaded'], want: 'Restart Traefik to load new plugins' },
+    { name: 'a source that cannot tell', statuses: ['configured'], want: 'Restart Traefik after a plugin change' },
+    { name: 'waiting wins', statuses: ['configured', 'not_loaded'], want: 'Restart Traefik to load new plugins' },
+  ])('gives the restart notice for $name', ({ statuses, want }) => {
+    const notice = restartNotice(statuses.map((status) => makePlugin({ status })))
+    expect(notice?.title ?? null).toBe(want)
   })
 
   it('lists installed plugins by name', () => {
