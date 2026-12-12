@@ -3,7 +3,6 @@ package handlers
 import (
 	"database/sql"
 	"errors"
-	"log"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -30,7 +29,7 @@ func (h *SecurityHandler) GetConfig(c *gin.Context) {
 	var config models.SecurityConfig
 	var tlsHardeningEnabled, secureHeadersEnabled int
 
-	err := h.DB.QueryRow(`
+	err := h.DB.QueryRowContext(c.Request.Context(), `
 		SELECT id, tls_hardening_enabled, secure_headers_enabled,
 		       secure_headers_x_content_type_options, secure_headers_x_frame_options,
 		       secure_headers_x_xss_protection, secure_headers_hsts,
@@ -55,8 +54,7 @@ func (h *SecurityHandler) GetConfig(c *gin.Context) {
 				SecureHeaders:        models.DefaultSecureHeaders(),
 			}
 		} else {
-			log.Printf("Error getting security config: %v", err)
-			ResponseWithError(c, http.StatusInternalServerError, "Failed to get security configuration")
+			ResponseWithErrorFor(c, http.StatusInternalServerError, "Failed to get security configuration", err)
 			return
 		}
 	} else {
@@ -67,72 +65,36 @@ func (h *SecurityHandler) GetConfig(c *gin.Context) {
 	c.JSON(http.StatusOK, config)
 }
 
-// EnableTLSHardening enables TLS hardening globally
-func (h *SecurityHandler) EnableTLSHardening(c *gin.Context) {
-	_, err := h.DB.Exec(`
-		UPDATE security_config SET tls_hardening_enabled = 1, updated_at = CURRENT_TIMESTAMP WHERE id = 1
-	`)
+// setGlobalFlag turns one of the singleton security switches on or off. The
+// column is always one of the two constants below, never input.
+func (h *SecurityHandler) setGlobalFlag(c *gin.Context, column string, enabled bool, done, failure string) {
+	_, err := h.DB.ExecContext(c.Request.Context(),
+		"UPDATE security_config SET "+column+" = ?, updated_at = CURRENT_TIMESTAMP WHERE id = 1", boolToInt(enabled))
 	if err != nil {
-		log.Printf("Error enabling TLS hardening: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to enable TLS hardening")
+		ResponseWithErrorFor(c, http.StatusInternalServerError, failure, err)
 		return
 	}
+	c.JSON(http.StatusOK, gin.H{"message": done, "enabled": enabled})
+}
 
-	c.JSON(http.StatusOK, gin.H{
-		"message": "TLS hardening enabled",
-		"enabled": true,
-	})
+// EnableTLSHardening enables TLS hardening globally
+func (h *SecurityHandler) EnableTLSHardening(c *gin.Context) {
+	h.setGlobalFlag(c, "tls_hardening_enabled", true, "TLS hardening enabled", "Failed to enable TLS hardening")
 }
 
 // DisableTLSHardening disables TLS hardening globally
 func (h *SecurityHandler) DisableTLSHardening(c *gin.Context) {
-	_, err := h.DB.Exec(`
-		UPDATE security_config SET tls_hardening_enabled = 0, updated_at = CURRENT_TIMESTAMP WHERE id = 1
-	`)
-	if err != nil {
-		log.Printf("Error disabling TLS hardening: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to disable TLS hardening")
-		return
-	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"message": "TLS hardening disabled",
-		"enabled": false,
-	})
+	h.setGlobalFlag(c, "tls_hardening_enabled", false, "TLS hardening disabled", "Failed to disable TLS hardening")
 }
 
 // EnableSecureHeaders enables secure headers globally
 func (h *SecurityHandler) EnableSecureHeaders(c *gin.Context) {
-	_, err := h.DB.Exec(`
-		UPDATE security_config SET secure_headers_enabled = 1, updated_at = CURRENT_TIMESTAMP WHERE id = 1
-	`)
-	if err != nil {
-		log.Printf("Error enabling secure headers: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to enable secure headers")
-		return
-	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"message": "Secure headers enabled",
-		"enabled": true,
-	})
+	h.setGlobalFlag(c, "secure_headers_enabled", true, "Secure headers enabled", "Failed to enable secure headers")
 }
 
 // DisableSecureHeaders disables secure headers globally
 func (h *SecurityHandler) DisableSecureHeaders(c *gin.Context) {
-	_, err := h.DB.Exec(`
-		UPDATE security_config SET secure_headers_enabled = 0, updated_at = CURRENT_TIMESTAMP WHERE id = 1
-	`)
-	if err != nil {
-		log.Printf("Error disabling secure headers: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to disable secure headers")
-		return
-	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"message": "Secure headers disabled",
-		"enabled": false,
-	})
+	h.setGlobalFlag(c, "secure_headers_enabled", false, "Secure headers disabled", "Failed to disable secure headers")
 }
 
 // UpdateSecureHeadersConfig updates the secure headers configuration
@@ -143,7 +105,7 @@ func (h *SecurityHandler) UpdateSecureHeadersConfig(c *gin.Context) {
 		return
 	}
 
-	_, err := h.DB.Exec(`
+	_, err := h.DB.ExecContext(c.Request.Context(), `
 		UPDATE security_config SET
 		       secure_headers_x_content_type_options = ?,
 		       secure_headers_x_frame_options = ?,
@@ -158,8 +120,7 @@ func (h *SecurityHandler) UpdateSecureHeadersConfig(c *gin.Context) {
 		input.HSTS, input.ReferrerPolicy, input.CSP, input.PermissionsPolicy)
 
 	if err != nil {
-		log.Printf("Error updating secure headers config: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to update secure headers configuration")
+		ResponseWithErrorFor(c, http.StatusInternalServerError, "Failed to update secure headers configuration", err)
 		return
 	}
 
@@ -176,7 +137,7 @@ func (h *SecurityHandler) CheckMiddlewareDuplicates(c *gin.Context) {
 		return
 	}
 
-	result := h.DuplicateDetector.CheckDuplicates(req.Name, req.PluginName)
+	result := h.DuplicateDetector.CheckDuplicates(c.Request.Context(), req.Name, req.PluginName)
 
 	c.JSON(http.StatusOK, result)
 }
@@ -196,14 +157,13 @@ func (h *SecurityHandler) UpdateResourceTLSHardening(c *gin.Context) {
 
 	// Check if mTLS is enabled for this resource - TLS hardening should be disabled when mTLS is active
 	var mtlsEnabled int
-	err := h.DB.QueryRow("SELECT COALESCE(mtls_enabled, 0) FROM resources WHERE id = ?", resourceID).Scan(&mtlsEnabled)
-	if err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			ResponseWithError(c, http.StatusNotFound, "Resource not found")
-			return
-		}
-		log.Printf("Error checking resource mTLS status: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to check resource")
+	err := h.DB.QueryRowContext(c.Request.Context(),
+		"SELECT COALESCE(mtls_enabled, 0) FROM resources WHERE id = ?", resourceID).Scan(&mtlsEnabled)
+	if errors.Is(err, sql.ErrNoRows) {
+		ResponseWithError(c, http.StatusNotFound, "Resource not found")
+		return
+	} else if err != nil {
+		ResponseWithErrorFor(c, http.StatusInternalServerError, "Failed to check resource", err)
 		return
 	}
 
@@ -217,13 +177,11 @@ func (h *SecurityHandler) UpdateResourceTLSHardening(c *gin.Context) {
 		enabledVal = 1
 	}
 
-	_, err = h.DB.Exec(`
+	_, err = h.DB.ExecContext(c.Request.Context(), `
 		UPDATE resources SET tls_hardening_enabled = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?
 	`, enabledVal, resourceID)
-
 	if err != nil {
-		log.Printf("Error updating resource TLS hardening: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to update TLS hardening")
+		ResponseWithErrorFor(c, http.StatusInternalServerError, "Failed to update TLS hardening", err)
 		return
 	}
 
@@ -249,10 +207,10 @@ func (h *SecurityHandler) UpdateResourceSecureHeaders(c *gin.Context) {
 
 	// Check if global secure headers is enabled
 	var globalEnabled int
-	err := h.DB.QueryRow("SELECT COALESCE(secure_headers_enabled, 0) FROM security_config WHERE id = 1").Scan(&globalEnabled)
+	err := h.DB.QueryRowContext(c.Request.Context(),
+		"SELECT COALESCE(secure_headers_enabled, 0) FROM security_config WHERE id = 1").Scan(&globalEnabled)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		log.Printf("Error checking global secure headers status: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to check global configuration")
+		ResponseWithErrorFor(c, http.StatusInternalServerError, "Failed to check global configuration", err)
 		return
 	}
 
@@ -266,13 +224,16 @@ func (h *SecurityHandler) UpdateResourceSecureHeaders(c *gin.Context) {
 		enabledVal = 1
 	}
 
-	_, err = h.DB.Exec(`
+	result, err := h.DB.ExecContext(c.Request.Context(), `
 		UPDATE resources SET secure_headers_enabled = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?
 	`, enabledVal, resourceID)
-
 	if err != nil {
-		log.Printf("Error updating resource secure headers: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to update secure headers")
+		ResponseWithErrorFor(c, http.StatusInternalServerError, "Failed to update secure headers", err)
+		return
+	}
+	// An id that names no resource used to answer 200 having changed nothing.
+	if updated, err := result.RowsAffected(); err == nil && updated == 0 {
+		ResponseWithError(c, http.StatusNotFound, "Resource not found")
 		return
 	}
 

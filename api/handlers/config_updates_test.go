@@ -316,7 +316,7 @@ func TestConfigHandler_UpdateWithTheDatabaseGone(t *testing.T) {
 	db := testutil.NewTempDB(t)
 	handler := NewConfigHandler(db.DB)
 	seedResource(t, db, "res-1", "active")
-	if err := db.DB.Close(); err != nil {
+	if err := db.Close(); err != nil {
 		t.Fatalf("closing the database failed: %v", err)
 	}
 

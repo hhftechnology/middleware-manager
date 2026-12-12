@@ -42,6 +42,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - One place decides whether an upstream's certificate is verified, so `skip_tls_verify` now applies to every data source rather than only to Traefik, and a line is logged once when verification is off.
 - One cap applies to every response this service reads from an upstream: 10 MiB, down from the 50 MiB some reads allowed, and a response over it is reported as too large instead of being truncated and then reported as a parse error.
 - Every outbound request carries a deadline, including the two startup probes that had only a client timeout: the Traefik address discovery and the note about Traefik being reachable while another source is active.
+- The seven per-resource configuration updates share one prologue (allowlisted id, body, a resource that exists and is not disabled) and one write, and each database call carries the request's context, so a client that goes away stops its query.
+- The duplicate check's call to Traefik is bounded by the request as well as by its own ten seconds.
 
 ### Removed
 
@@ -69,6 +71,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Stopping the service no longer cuts a background pass short. The resource watcher, the service watcher and the file generator each signalled their loop and returned immediately, so the process could close the database while a pass was still fetching from the data source and writing to it, and the generator could leave a half-written configuration file behind. Each now waits for the pass it is in, up to twenty seconds, and reports the task by name if it does not come back.
 - Two parts of the process no longer answer the same signal. The API server installed its own handler for SIGTERM while the entrypoint installed another, so a shutdown ran twice and the order the watchers, the generator and the database were stopped in depended on which won.
 - Stopping a watcher twice at once can no longer panic. The service watcher tested a flag and then closed its channel, which closes the same channel twice if two goroutines arrive together.
+- Turning secure headers on or off for a resource that does not exist answers 404. It used to answer 200 having changed nothing, so the screen showed a setting that was never stored.
 
 ### Security
 
@@ -79,6 +82,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A request id supplied by a caller is filtered and truncated before it is echoed or logged, so it cannot inject a header or split a log line.
 - An error response no longer carries the text of the error behind it. The configuration endpoint answered an unauthenticated caller with the upstream's address and the transport failure verbatim, its status endpoint did the same inside a 200 body, `/ready` reported the database's and the data source's own errors, and every handler that could not decode a body answered with Go's decoding error, naming internal types. All of it now goes to the log with the request id the response carries, and the body carries a stable code and a fixed message.
 - Credentials are stripped from log lines by the handler rather than by each call site. A data source's address is logged in several places and may carry user information; a configuration struct printed with `%+v` carried a bearer token; certificate material read from the database could reach a line whole. The handler now replaces a URL's user information, a `Bearer`, `Basic` or `Token` credential, a field named after a secret, and anything holding a PEM header, whichever logger wrote it.
+- The middleware duplicate check no longer passes the Traefik connection error to the browser. The warning carried the upstream's address and the network error in full; it now says only that the check could not run, and the reason goes to the log.
 
 - Static file serving resolves every request path against the UI directory and refuses anything outside it, symlink targets included.
 

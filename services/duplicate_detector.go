@@ -2,7 +2,7 @@ package services
 
 import (
 	"context"
-	"log"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -42,8 +42,12 @@ func (d *DuplicateDetector) getTraefikFetcher() *TraefikFetcher {
 	return NewTraefikFetcher(traefikConfig)
 }
 
-// CheckDuplicates checks if a middleware name already exists in Traefik
-func (d *DuplicateDetector) CheckDuplicates(name, pluginName string) *models.DuplicateCheckResult {
+// duplicateCheckTimeout bounds the Traefik lookup a duplicate check makes.
+const duplicateCheckTimeout = 10 * time.Second
+
+// CheckDuplicates checks if a middleware name already exists in Traefik. The
+// lookup ends when ctx ends or after duplicateCheckTimeout, whichever is first.
+func (d *DuplicateDetector) CheckDuplicates(ctx context.Context, name, pluginName string) *models.DuplicateCheckResult {
 	result := &models.DuplicateCheckResult{
 		HasDuplicates: false,
 		Duplicates:    []models.Duplicate{},
@@ -58,16 +62,17 @@ func (d *DuplicateDetector) CheckDuplicates(name, pluginName string) *models.Dup
 		return result
 	}
 
-	// Create a context with timeout
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, duplicateCheckTimeout)
 	defer cancel()
 
 	// Fetch existing middlewares from Traefik
 	middlewares, err := fetcher.GetTraefikMiddlewares(ctx)
 	if err != nil {
-		log.Printf("Failed to fetch Traefik middlewares for duplicate check: %v", err)
+		// The reason goes to the log; the answer only says the check could not run,
+		// because the error names the upstream's address.
+		slog.Warn("the duplicate check could not reach the traefik api", slog.String("error", err.Error()))
 		result.APIAvailable = false
-		result.WarningMessage = "Could not connect to Traefik API: " + err.Error()
+		result.WarningMessage = "Could not connect to the Traefik API, so duplicates were not checked."
 		return result
 	}
 
