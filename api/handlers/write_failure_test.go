@@ -27,31 +27,38 @@ func snapshot(t *testing.T, db *database.DB) string {
 	t.Helper()
 	var out strings.Builder
 	for _, table := range snapshotTables {
-		rows, err := db.Query(`SELECT * FROM ` + table + ` ORDER BY 1, 2`)
-		if err != nil {
-			t.Fatalf("reading %s: %v", table, err)
-		}
-		cols, err := rows.Columns()
-		if err != nil {
-			t.Fatalf("columns of %s: %v", table, err)
-		}
-		values := make([]interface{}, len(cols))
-		pointers := make([]interface{}, len(cols))
-		for i := range values {
-			pointers[i] = &values[i]
-		}
-		for rows.Next() {
-			if err := rows.Scan(pointers...); err != nil {
-				t.Fatalf("scanning %s: %v", table, err)
-			}
-			fmt.Fprintf(&out, "%s %v\n", table, values)
-		}
-		if err := rows.Err(); err != nil {
-			t.Fatalf("iterating %s: %v", table, err)
-		}
-		_ = rows.Close()
+		dumpTable(t, db, table, &out)
 	}
 	return out.String()
+}
+
+// dumpTable writes one line per row of table to out.
+func dumpTable(t *testing.T, db *database.DB, table string, out *strings.Builder) {
+	t.Helper()
+	rows, err := db.Query(`SELECT * FROM ` + table + ` ORDER BY 1, 2`)
+	if err != nil {
+		t.Fatalf("reading %s: %v", table, err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	cols, err := rows.Columns()
+	if err != nil {
+		t.Fatalf("columns of %s: %v", table, err)
+	}
+	values := make([]interface{}, len(cols))
+	pointers := make([]interface{}, len(cols))
+	for i := range values {
+		pointers[i] = &values[i]
+	}
+	for rows.Next() {
+		if err := rows.Scan(pointers...); err != nil {
+			t.Fatalf("scanning %s: %v", table, err)
+		}
+		fmt.Fprintf(out, "%s %v\n", table, values)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterating %s: %v", table, err)
+	}
 }
 
 // refuse makes the database turn down every statement of one kind on one
