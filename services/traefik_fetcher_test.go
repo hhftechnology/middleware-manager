@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -644,5 +645,51 @@ func TestRunningHTTPRoutersReadsAMap(t *testing.T) {
 	}
 	if len(running) != 1 || running[0]["name"] != "whoami@docker" {
 		t.Errorf("RunningHTTPRouters() = %v, want the router named by its key", running)
+	}
+}
+
+// TestTraefikResourcesAreTheRoutersWithAHost reads a Traefik router list with
+// one router of each kind that is not a resource, and two that are.
+func TestTraefikResourcesAreTheRoutersWithAHost(t *testing.T) {
+	host := func(h string) string { return "Host(`" + h + "`)" }
+	routers, err := json.Marshal([]map[string]interface{}{
+		{"name": "app@docker", "rule": host("app.example.com"), "service": "app", "provider": "docker",
+			"entryPoints": []string{"websecure"}, "priority": 42,
+			"tls": map[string]interface{}{"domains": []map[string]interface{}{{"main": "example.com", "sans": []string{"*.example.com"}}}}},
+		{"name": "plain@file", "rule": host("plain.example.com"), "service": "plain", "provider": "file"},
+		{"name": "ping@internal", "rule": "PathPrefix(`/ping`)", "provider": "internal"},
+		{"name": "web-to-websecure@internal", "rule": "HostRegexp(`^.+$`)", "provider": "internal"},
+		{"name": "dashboard@internal", "rule": host("traefik.example.com"), "provider": "file"},
+		{"name": "static@file", "rule": "PathPrefix(`/static`)", "provider": "file"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/http/routers" {
+			_, _ = w.Write(routers)
+			return
+		}
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	t.Cleanup(server.Close)
+
+	got, err := NewTraefikFetcher(models.DataSourceConfig{Type: models.TraefikAPI, URL: server.URL}).FetchResources(context.Background())
+	if err != nil {
+		t.Fatalf("FetchResources() = %v", err)
+	}
+	want := map[string]models.Resource{
+		"app@docker": {ID: "app@docker", Host: "app.example.com", ServiceID: "app", Status: "active",
+			SourceType: string(models.TraefikAPI), Entrypoints: "websecure", RouterPriority: 42, TLSDomains: "example.com,*.example.com"},
+		"plain@file": {ID: "plain@file", Host: "plain.example.com", ServiceID: "plain", Status: "active",
+			SourceType: string(models.TraefikAPI)},
+	}
+	if len(got.Resources) != len(want) {
+		t.Fatalf("resources = %+v, want %d", got.Resources, len(want))
+	}
+	for _, r := range got.Resources {
+		if !reflect.DeepEqual(r, want[r.ID]) {
+			t.Errorf("resource %s =\n%+v\nwant\n%+v", r.ID, r, want[r.ID])
+		}
 	}
 }

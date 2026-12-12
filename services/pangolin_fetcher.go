@@ -67,9 +67,9 @@ func (f *PangolinFetcher) fetchResourcesInternal(ctx context.Context) (*models.R
 	timeSinceLastFetch := time.Since(f.lastFetch)
 	f.lastFetchMu.RUnlock()
 
-	if timeSinceLastFetch < f.minInterval && f.cachedConfig != nil {
+	if cached := f.cached(); cached != nil && timeSinceLastFetch < f.minInterval {
 		slog.Debug("pangolin resources served from cache", slog.Duration("age", timeSinceLastFetch))
-		return f.convertConfigToResources(f.cachedConfig), nil
+		return f.convertConfigToResources(cached), nil
 	}
 
 	// Fetch the traefik-config endpoint
@@ -294,29 +294,21 @@ func (f *PangolinFetcher) GetTraefikRouters(ctx context.Context) ([]models.Traef
 
 // getOrFetchConfig returns cached config or fetches fresh data
 func (f *PangolinFetcher) getOrFetchConfig(ctx context.Context) (*models.PangolinTraefikConfig, error) {
-	f.cachedConfigMu.RLock()
-	config := f.cachedConfig
-	f.cachedConfigMu.RUnlock()
-
-	if config != nil {
+	if config := f.cached(); config != nil {
 		return config, nil
 	}
-
-	// Need to fetch fresh data
-	_, err := f.FetchResources(ctx)
-	if err != nil {
+	// A fetch that succeeds always stores the configuration it read.
+	if _, err := f.FetchResources(ctx); err != nil {
 		return nil, err
 	}
+	return f.cached(), nil
+}
 
+// cached returns the configuration read last, or nil before the first read.
+func (f *PangolinFetcher) cached() *models.PangolinTraefikConfig {
 	f.cachedConfigMu.RLock()
-	config = f.cachedConfig
-	f.cachedConfigMu.RUnlock()
-
-	if config == nil {
-		return nil, fmt.Errorf("failed to fetch config")
-	}
-
-	return config, nil
+	defer f.cachedConfigMu.RUnlock()
+	return f.cachedConfig
 }
 
 // isPangolinSystemRouter checks if a router is a Pangolin system router (to be skipped)

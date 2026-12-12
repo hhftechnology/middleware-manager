@@ -59,6 +59,21 @@ func TestExtractHostFromRule(t *testing.T) {
 			want: "",
 		},
 		{
+			name: "legacy Host with no name",
+			rule: "Host: PathPrefix:/v1",
+			want: "",
+		},
+		{
+			name: "Host matcher never closed",
+			rule: "Host(`example.com && PathPrefix(`/v1`",
+			want: "",
+		},
+		{
+			name: "legacy Host inside a joined rule",
+			rule: "PathPrefix(`/v1`) && Host:legacy.example.com",
+			want: "legacy.example.com",
+		},
+		{
 			name: "rule without host",
 			rule: "PathPrefix(`/api`)",
 			want: "",
@@ -80,8 +95,8 @@ func TestExtractHostFromRule(t *testing.T) {
 	}
 }
 
-// TestExtractHostFromRegexp tests regex pattern to host extraction
-func TestExtractHostFromRegexp(t *testing.T) {
+// TestHostRegexpPatternsReadAsHosts tests regex pattern to host extraction
+func TestHostRegexpPatternsReadAsHosts(t *testing.T) {
 	tests := []struct {
 		name    string
 		pattern string
@@ -103,6 +118,11 @@ func TestExtractHostFromRegexp(t *testing.T) {
 			want:    "example.com",
 		},
 		{
+			name:    "unescaped dots keep the subdomain cleaned",
+			pattern: `[a-z0-9]+.development.hhf.technology`,
+			want:    "x.development.hhf.technology",
+		},
+		{
 			name:    "pattern without dots",
 			pattern: `localhost`,
 			want:    "localhost",
@@ -111,9 +131,9 @@ func TestExtractHostFromRegexp(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := extractHostFromRegexp(tt.pattern)
+			got := extractHostFromRule("HostRegexp(`" + tt.pattern + "`)")
 			if got != tt.want {
-				t.Errorf("extractHostFromRegexp(%q) = %q, want %q", tt.pattern, got, tt.want)
+				t.Errorf("HostRegexp(%q) read as %q, want %q", tt.pattern, got, tt.want)
 			}
 		})
 	}

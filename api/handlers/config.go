@@ -290,8 +290,9 @@ func boolToInt(value bool) int {
 	return 0
 }
 
-// mustJSON encodes a value that was itself decoded from JSON (maps, slices,
-// strings, numbers and booleans), which encoding/json always accepts.
+// mustJSON encodes a value made only of maps, slices, strings, numbers and
+// booleans, such as one decoded from a request body, which encoding/json
+// always accepts.
 func mustJSON(value interface{}) string {
 	data, err := json.Marshal(value)
 	if err != nil {

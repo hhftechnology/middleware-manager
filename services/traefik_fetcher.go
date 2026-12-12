@@ -160,14 +160,6 @@ func (f *TraefikFetcher) fetchResourcesFromURL(ctx context.Context, baseURL stri
 		Resources: make([]models.Resource, 0, len(fullData.HTTPRouters)),
 	}
 
-	// Build TLS domains map from routers
-	tlsDomainsMap := make(map[string]string)
-	for _, router := range fullData.HTTPRouters {
-		if len(router.TLS.Domains) > 0 && router.Name != "" {
-			tlsDomainsMap[router.Name] = models.JoinTLSDomains(router.TLS.Domains)
-		}
-	}
-
 	ownRouters := standaloneRouterNames(fullData.HTTPRouters)
 	for _, router := range fullData.HTTPRouters {
 		// Skip internal routers
@@ -206,10 +198,7 @@ func (f *TraefikFetcher) fetchResourcesFromURL(ctx context.Context, baseURL stri
 			RouterPriority: router.Priority,
 		}
 
-		// Add TLS domains if available
-		if tlsDomains, exists := tlsDomainsMap[router.Name]; exists {
-			resource.TLSDomains = tlsDomains
-		} else if len(router.TLS.Domains) > 0 {
+		if len(router.TLS.Domains) > 0 {
 			resource.TLSDomains = models.JoinTLSDomains(router.TLS.Domains)
 		}
 

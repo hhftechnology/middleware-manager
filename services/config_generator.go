@@ -1,15 +1,16 @@
 package services
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/hhftechnology/middleware-manager/database"
@@ -102,7 +103,11 @@ func (cg *ConfigGenerator) Start(interval time.Duration) {
 	for {
 		select {
 		case <-ticker.C:
-			cg.logPass(cg.generateConfigWithRetry())
+			// A failed pass is tried again on the next tick. A busy database
+			// is not a reason to retry sooner: every connection waits up to
+			// five seconds for a lock (busy_timeout), and in WAL mode a read,
+			// which is all a pass does, is never blocked by a writer.
+			cg.logPass(cg.generateConfig())
 		case <-cg.task.stopping():
 			slog.Info("file output stopped")
 			return
@@ -121,32 +126,6 @@ func (cg *ConfigGenerator) logPass(err error) {
 // half-written configuration file is not left behind by a process exiting.
 func (cg *ConfigGenerator) Stop() {
 	cg.task.halt("config generator")
-}
-
-func (cg *ConfigGenerator) generateConfigWithRetry() error {
-	maxRetries := 3
-	baseDelay := 1 * time.Second
-
-	for attempt := 0; attempt < maxRetries; attempt++ {
-		err := cg.generateConfig()
-		if err == nil {
-			return nil
-		}
-
-		// Check if it's a database locked error
-		if strings.Contains(strings.ToLower(err.Error()), "database is locked") {
-			if attempt < maxRetries-1 {
-				delay := baseDelay * time.Duration(1<<attempt) // Exponential backoff
-				slog.Debug("the database is busy, writing the configuration file again shortly", slog.Int("attempt", attempt+1), slog.Duration("delay", delay))
-				time.Sleep(delay)
-				continue
-			}
-		}
-
-		return err
-	}
-
-	return fmt.Errorf("config generation failed after %d attempts", maxRetries)
 }
 
 // generateConfig writes the Traefik override file.
@@ -184,16 +163,19 @@ func (cg *ConfigGenerator) generateConfig() error {
 	if err != nil {
 		return fmt.Errorf("failed to encode config to YAML node: %w", err)
 	}
-	preserveStringsInYamlNode(yamlNode)
+	writeWholeNumbersAsIntegers(yamlNode)
 	yamlData, err := yaml.Marshal(yamlNode)
 	if err != nil {
 		return fmt.Errorf("failed to marshal YAML node: %w", err)
 	}
 
-	if cg.hasConfigurationChanged(yamlData) {
+	if !bytes.Equal(cg.lastConfig, yamlData) {
 		if err := cg.writeConfigToFile(yamlData); err != nil {
 			return fmt.Errorf("failed to write config to file: %w", err)
 		}
+		// Remembered only once written, so a pass that could not write the
+		// file is tried again by the next one.
+		cg.lastConfig = yamlData
 		slog.Info("the configuration file changed", slog.String("file", filepath.Join(cg.confDir, "resource-overrides.yml")))
 	} else {
 		slog.Debug("the configuration file is unchanged")
@@ -312,15 +294,6 @@ func (cg *ConfigGenerator) processMTLSOptions(config *TraefikConfig) error {
 	return nil
 }
 
-func (cg *ConfigGenerator) hasConfigurationChanged(newConfig []byte) bool {
-	if cg.lastConfig == nil || len(cg.lastConfig) != len(newConfig) || string(cg.lastConfig) != string(newConfig) {
-		cg.lastConfig = make([]byte, len(newConfig))
-		copy(cg.lastConfig, newConfig)
-		return true
-	}
-	return false
-}
-
 func (cg *ConfigGenerator) writeConfigToFile(yamlData []byte) error {
 	configFile := filepath.Join(cg.confDir, "resource-overrides.yml")
 	tempFile := configFile + ".tmp"
@@ -337,56 +310,33 @@ type MiddlewareWithPriority struct {
 	Priority int
 }
 
-func preserveStringsInYamlNode(node *yaml.Node) {
+// writeWholeNumbersAsIntegers writes every whole number in the file as an
+// integer. A number decoded from JSON arrives as a float, which YAML would
+// write as 3.1536e+07, a form Traefik refuses for an integer field such as
+// stsSeconds. Strings need nothing here: the encoder already quotes any string
+// that would read back as another type, such as "", "true", "on" or "0700".
+func writeWholeNumbersAsIntegers(node *yaml.Node) {
 	if node == nil {
 		return
 	}
-	switch node.Kind {
-	case yaml.DocumentNode, yaml.SequenceNode:
-		for i := range node.Content {
-			preserveStringsInYamlNode(node.Content[i])
-		}
-	case yaml.MappingNode:
-		for i := 0; i < len(node.Content); i += 2 {
-			keyNode := node.Content[i]
-			valueNode := node.Content[i+1]
-			if (keyNode.Value == "Server" || keyNode.Value == "X-Powered-By" || strings.HasPrefix(keyNode.Value, "X-")) &&
-				valueNode.Kind == yaml.ScalarNode && valueNode.Value == "" {
-				valueNode.Style = yaml.DoubleQuotedStyle
-			}
-			if containsSpecialStringField(keyNode.Value) && valueNode.Kind == yaml.ScalarNode {
-				valueNode.Style = yaml.DoubleQuotedStyle
-			}
-			preserveStringsInYamlNode(keyNode)   // Recursive call for key (though keys are usually simple strings)
-			preserveStringsInYamlNode(valueNode) // Recursive call for value
-		}
-	case yaml.ScalarNode:
-		if node.Value == "" {
-			node.Style = yaml.DoubleQuotedStyle
-		} else if isNumericString(node.Value) && len(node.Value) > 5 { // Example condition for large numbers
-			node.Tag = "!!str" // Force as string if it's a long number that might get scientific notation
+	for _, child := range node.Content {
+		writeWholeNumbersAsIntegers(child)
+	}
+	if node.Tag == "!!float" {
+		if whole, ok := wholeNumber(node.Value); ok {
+			node.Tag = "!!int"
+			node.Value = whole
 		}
 	}
 }
 
-func isNumericString(s string) bool {
-	_, err := strconv.ParseFloat(s, 64)
-	return err == nil
-}
-
-func containsSpecialStringField(fieldName string) bool {
-	specialFields := []string{
-		"key", "token", "secret", "apiKey", "Key", "Token", "Secret", "Password", "Pass", "User", "Users",
-		"regex", "replacement", "Regex", "Path", "path", "scheme", "url", "address",
-		"prefix", "prefixes", "expression", "rule", "certResolver", "address", "authResponseHeaders",
-		"customRequestHeaders", "customResponseHeaders", "customFrameOptionsValue", "contentSecurityPolicy",
-		"referrerPolicy", "permissionsPolicy", "stsSeconds", "excludedIPs", "sourceRange",
-		"query", "service", "fallback", "flushInterval", "interval", "timeout", // Some of these are durations but might be passed as strings
+// wholeNumber writes a float that holds a whole number, small enough for an
+// int64, as an integer. It reports false for anything else, which is written
+// as the float it is.
+func wholeNumber(value string) (string, bool) {
+	f, err := strconv.ParseFloat(value, 64)
+	if err != nil || f != math.Trunc(f) || math.Abs(f) >= 1<<63 {
+		return "", false
 	}
-	for _, field := range specialFields {
-		if strings.EqualFold(fieldName, field) || strings.Contains(strings.ToLower(fieldName), strings.ToLower(field)) {
-			return true
-		}
-	}
-	return false
+	return strconv.FormatInt(int64(f), 10), true
 }

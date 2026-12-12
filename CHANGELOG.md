@@ -55,6 +55,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Every outbound request carries a deadline, including the two startup probes that had only a client timeout: the Traefik address discovery and the note about Traefik being reachable while another source is active.
 - The seven per-resource configuration updates share one prologue (allowlisted id, body, a resource that exists and is not disabled) and one write, and each database call carries the request's context, so a client that goes away stops its query.
 - The duplicate check's call to Traefik is bounded by the request as well as by its own ten seconds.
+- `make test` and continuous integration enforce coverage floors: 95 percent of statements in `services` and `api/handlers`, the packages that build what Traefik reads and what the API answers, and 80 percent in every other package. A package below its floor fails the run and is named.
+- The configuration file written for Traefik quotes a value only where YAML needs the quotes to read it back as text, such as `""`, `"true"`, `"on"` or `"0700"`. Values under header and other text fields were quoted whether or not they needed it. Traefik reads both forms the same.
 
 ### Removed
 
@@ -64,6 +66,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The second read after updating a middleware or a service, and the row count logged with it. Neither changed the response.
 
 - The `docs/` directory and the Next.js documentation site it built are gone; the README carries the quick start and the environment-variable reference, and maintainer documentation lives in a private repository.
+- The retry loop around each configuration file pass. SQLite already waits up to five seconds for a lock and a read in WAL mode is never blocked by a writer, so the loop only repeated a pass that had already waited.
+- A special case in reading `HostRegexp` rules that applied to one hard-coded domain. A regular expression host now reads the same way for every domain.
 
 ### Fixed
 
@@ -108,6 +112,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - When both critical Traefik endpoints fail, the error names them in the same order every time.
 - A delete or unassign that finds nothing to remove no longer locks the database. The handler answered 404 with its transaction still open, which held the write lock until the process stopped, so every later write waited five seconds and failed. Deleting a middleware or resource that does not exist, removing a middleware, external middleware or service a resource does not have, and a bulk delete with nothing disabled each did this; every transaction in the API is now rolled back on any way out that does not commit.
 - The twelve service tests that were skipped run again, and the service tests that waited on a fixed delay now wait on the event itself.
+- Whole numbers in the configuration file are written as integers. A whole number of six digits or more, such as an `stsSeconds` of one year, was written as quoted text, and one under a field the middleware processors do not know was written in scientific notation, such as `2.5e+06`. Traefik refuses both for an integer field.
+- A configuration file pass that could not write the file is tried again on the next pass. The new content was remembered as written before the write, so after a failed write the file stayed out of date until the configuration changed again.
+- Reading the cached Pangolin configuration while a fetch replaced it was a data race. The cache is now read under its lock.
 
 ### Security
 

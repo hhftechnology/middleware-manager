@@ -55,10 +55,8 @@ func marshalOrderedObject(fields []orderedField, extra map[string]interface{}) (
 			buf.WriteByte(',')
 		}
 		first = false
-		key, err := json.Marshal(name)
-		if err != nil {
-			return fmt.Errorf("failed to encode field name %q: %w", name, err)
-		}
+		// A Go string always encodes, so the name needs no error check.
+		key, _ := json.Marshal(name)
 		buf.Write(key)
 		buf.WriteByte(':')
 		buf.Write(encoded)

@@ -222,12 +222,12 @@ func (cp *ConfigProxy) applyServices(config *ProxiedTraefikConfig, state *mergeS
 
 		serviceEntry := map[string]interface{}{typ: serviceConfig}
 
+		// No stored service says it is UDP: a UDP server is written as an
+		// address, the same as a TCP one, so both are served as TCP. The
+		// services screen would need a protocol choice to tell them apart.
 		section := config.HTTP.Services
-		switch protocol {
-		case "tcp":
+		if protocol == "tcp" {
 			section = config.TCP.Services
-		case "udp":
-			section = config.UDP.Services
 		}
 		if !state.add(section, objectKindService, id, "", serviceEntry) {
 			continue

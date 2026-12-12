@@ -111,18 +111,10 @@ func (h *MiddlewareHandler) CreateMiddleware(w http.ResponseWriter, r *http.Requ
 	}
 
 	// Generate a unique ID
-	id, err := generateID()
-	if err != nil {
-		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to generate ID", fmt.Errorf("generating ID: %w", err))
-		return
-	}
+	id := generateID()
 
 	// Convert config to JSON string
-	configJSON, err := json.Marshal(middleware.Config)
-	if err != nil {
-		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to encode config", fmt.Errorf("encoding config: %w", err))
-		return
-	}
+	configJSON := mustJSON(middleware.Config)
 
 	// Insert into database using a transaction
 	tx, err := h.DB.Begin()
@@ -138,7 +130,7 @@ func (h *MiddlewareHandler) CreateMiddleware(w http.ResponseWriter, r *http.Requ
 
 	_, err = tx.Exec(
 		"INSERT INTO middlewares (id, name, type, config) VALUES (?, ?, ?, ?)",
-		id, middleware.Name, middleware.Type, string(configJSON),
+		id, middleware.Name, middleware.Type, configJSON,
 	)
 
 	if err != nil {
@@ -231,11 +223,7 @@ func (h *MiddlewareHandler) UpdateMiddleware(w http.ResponseWriter, r *http.Requ
 	}
 
 	// Convert config to JSON string
-	configJSON, err := json.Marshal(middleware.Config)
-	if err != nil {
-		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to encode config", fmt.Errorf("encoding config: %w", err))
-		return
-	}
+	configJSON := mustJSON(middleware.Config)
 
 	// Update in database using a transaction
 	tx, err := h.DB.Begin()
@@ -251,7 +239,7 @@ func (h *MiddlewareHandler) UpdateMiddleware(w http.ResponseWriter, r *http.Requ
 
 	_, err = tx.Exec(
 		"UPDATE middlewares SET name = ?, type = ?, config = ?, updated_at = ? WHERE id = ?",
-		middleware.Name, middleware.Type, string(configJSON), time.Now(), id,
+		middleware.Name, middleware.Type, configJSON, time.Now(), id,
 	)
 
 	if err != nil {

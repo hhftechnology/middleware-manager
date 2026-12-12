@@ -53,16 +53,18 @@ docker-push: docker-build
 	docker push $(DOCKER_REPO)/$(APP_NAME):$(DOCKER_TAG)
 
 # Run tests. The race detector is not optional here: the watchers, the config
-# generator and the proxy cache all run concurrently.
+# generator and the proxy cache all run concurrently. The coverage floors are
+# part of the run: 95 percent for services and api/handlers, 80 elsewhere.
 test:
 	@echo "Running tests..."
 	go test -race -covermode=atomic -coverprofile=coverage.out ./...
+	./scripts/check-coverage.sh coverage.out
 
 # Benchmark the configuration path Traefik polls and the file generator.
 bench:
 	go test -run '^$$' -bench 'BenchmarkConfig' -benchmem ./services/
 
-# Show coverage per package.
+# Show coverage per function.
 cover: test
 	@go tool cover -func=coverage.out
 

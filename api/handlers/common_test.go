@@ -13,10 +13,7 @@ func TestGenerateID(t *testing.T) {
 	// Generate multiple IDs and check uniqueness
 	ids := make(map[string]bool)
 	for i := 0; i < 100; i++ {
-		id, err := generateID()
-		if err != nil {
-			t.Fatalf("generateID() error = %v", err)
-		}
+		id := generateID()
 
 		// Should be 16 characters (8 bytes = 16 hex chars)
 		if len(id) != 16 {

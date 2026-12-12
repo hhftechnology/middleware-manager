@@ -2,7 +2,6 @@ package handlers
 
 import (
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -33,21 +32,13 @@ func (h *ServiceHandler) CreateService(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Generate a unique ID
-	id, err := generateID()
-	if err != nil {
-		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to generate ID", fmt.Errorf("generating ID: %w", err))
-		return
-	}
+	id := generateID()
 
 	// Process the service configuration based on the type
 	service.Config = models.ProcessServiceConfig(service.Type, service.Config)
 
 	// Convert config to JSON string
-	configJSON, err := json.Marshal(service.Config)
-	if err != nil {
-		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to encode config", fmt.Errorf("encoding config: %w", err))
-		return
-	}
+	configJSON := mustJSON(service.Config)
 
 	// Insert into database using a transaction
 	tx, err := h.DB.Begin()
@@ -63,7 +54,7 @@ func (h *ServiceHandler) CreateService(w http.ResponseWriter, r *http.Request) {
 
 	_, err = tx.Exec(
 		"INSERT INTO services (id, name, type, config, status, source_type) VALUES (?, ?, ?, ?, 'active', 'manual')",
-		id, service.Name, service.Type, string(configJSON),
+		id, service.Name, service.Type, configJSON,
 	)
 
 	if err != nil {
@@ -126,11 +117,7 @@ func (h *ServiceHandler) UpdateService(w http.ResponseWriter, r *http.Request) {
 	service.Config = models.ProcessServiceConfig(service.Type, service.Config)
 
 	// Convert config to JSON string
-	configJSON, err := json.Marshal(service.Config)
-	if err != nil {
-		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to encode config", fmt.Errorf("encoding config: %w", err))
-		return
-	}
+	configJSON := mustJSON(service.Config)
 
 	// Update in database using a transaction
 	tx, err := h.DB.Begin()
@@ -146,7 +133,7 @@ func (h *ServiceHandler) UpdateService(w http.ResponseWriter, r *http.Request) {
 
 	_, err = tx.Exec(
 		"UPDATE services SET name = ?, type = ?, config = ?, updated_at = ? WHERE id = ?",
-		service.Name, service.Type, string(configJSON), time.Now(), rec.ID,
+		service.Name, service.Type, configJSON, time.Now(), rec.ID,
 	)
 
 	if err != nil {

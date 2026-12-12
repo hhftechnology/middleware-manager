@@ -35,10 +35,11 @@ jobs:
       - name: Run tests
         run: go test -race -covermode=atomic -coverprofile=coverage.out ./...
 
-      - name: Report coverage per package
-        run: go tool cover -func=coverage.out | tail -n 40
+      - name: Coverage floors
+        run: ./scripts/check-coverage.sh coverage.out
 
       - name: Upload coverage report
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: coverage-report

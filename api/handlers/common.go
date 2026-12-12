@@ -4,7 +4,6 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"net/http"
 
 	apierrors "github.com/hhftechnology/middleware-manager/api/errors"
@@ -36,13 +35,12 @@ func ResponseWithErrorFor(w http.ResponseWriter, r *http.Request, statusCode int
 	apierrors.RespondMessage(w, r, apierrors.CodeFor(statusCode), message, err)
 }
 
-// generateID generates a random 16-character hex string
-func generateID() (string, error) {
+// generateID returns a random 16-character hex string. crypto/rand.Read
+// never returns an error: it stops the program instead.
+func generateID() string {
 	bytes := make([]byte, 8)
-	if _, err := rand.Read(bytes); err != nil {
-		return "", fmt.Errorf("failed to generate random bytes: %w", err)
-	}
-	return hex.EncodeToString(bytes), nil
+	_, _ = rand.Read(bytes)
+	return hex.EncodeToString(bytes)
 }
 
 // isValidMiddlewareType checks if a middleware type is valid

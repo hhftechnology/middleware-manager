@@ -48,11 +48,14 @@ func extractHostFromRule(rule string) string {
 				return "any-host" // Placeholder for wildcard
 			}
 			// Handle more specific patterns
-			return extractHostFromRegexp(pattern)
+			return cleanupRegexChars(pattern)
 		}
 	}
 
 	// Handle legacy Host:example.com pattern (no backticks)
+	//
+	// Each pattern above is searched for anywhere in the rule, so a rule that
+	// joins matchers with && needs no splitting: its Host matcher is found as is.
 	legacyHostStart := "Host:"
 	if start := strings.Index(rule, legacyHostStart); start != -1 {
 		start += len(legacyHostStart)
@@ -69,39 +72,7 @@ func extractHostFromRule(rule string) string {
 		}
 	}
 
-	// Try to extract from complex rules with && operators
-	if strings.Contains(rule, "&&") {
-		parts := strings.Split(rule, "&&")
-		for _, part := range parts {
-			part = strings.TrimSpace(part)
-			if host := extractHostFromRule(part); host != "" {
-				return host
-			}
-		}
-	}
-
 	return ""
-}
-
-// Helper function to extract hostname from regex patterns
-func extractHostFromRegexp(pattern string) string {
-	// Handle common pattern formats for subdomains
-	if strings.Contains(pattern, ".development.hhf.technology") {
-		// Extract subdomain part if possible
-		parts := strings.Split(pattern, ".development.hhf.technology")
-		// Clean up any regex special chars from subdomain
-		subdomain := cleanupRegexChars(parts[0])
-		return subdomain + ".development.hhf.technology"
-	}
-
-	// Handle other domain patterns
-	if strings.Contains(pattern, ".") {
-		// Attempt to extract a domain-like pattern
-		return cleanupRegexChars(pattern)
-	}
-
-	// Fallback
-	return cleanupRegexChars(pattern)
 }
 
 // Helper function to clean up regex characters for readability
