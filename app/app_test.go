@@ -1,0 +1,237 @@
+package app
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/hhftechnology/middleware-manager/internal/testutil/fakeupstream"
+)
+
+func TestLoadConfig(t *testing.T) {
+	tests := []struct {
+		name  string
+		env   map[string]string
+		debug bool
+		check func(t *testing.T, cfg Config)
+	}{
+		{
+			name: "defaults",
+			check: func(t *testing.T, cfg Config) {
+				if cfg.Port != "3456" || cfg.DBPath != "/data/middleware.db" || cfg.TraefikAPIURL != "" {
+					t.Errorf("defaults = port %q, db %q, traefik %q", cfg.Port, cfg.DBPath, cfg.TraefikAPIURL)
+				}
+				if cfg.CheckInterval != 30*time.Second || cfg.GenerateInterval != 10*time.Second || cfg.ServiceInterval != 30*time.Second {
+					t.Errorf("default intervals = %v, %v, %v", cfg.CheckInterval, cfg.GenerateInterval, cfg.ServiceInterval)
+				}
+				if cfg.AllowCORS || cfg.AllowLocalDataSources || cfg.EnableFileConfig || cfg.Debug {
+					t.Error("a switch is on by default")
+				}
+			},
+		},
+		{
+			name: "every value set",
+			env: map[string]string{
+				"PORT": "9000", "TRAEFIK_API_URL": "http://t:8080", "CHECK_INTERVAL_SECONDS": "5",
+				"GENERATE_INTERVAL_SECONDS": "6", "SERVICE_INTERVAL_SECONDS": "7", "ALLOW_CORS": "TRUE",
+				"ALLOW_LOCAL_DATA_SOURCES": "true", "ENABLE_FILE_CONFIG": "true", "DEBUG": "true",
+				"ACTIVE_DATA_SOURCE": "traefik", "MTLS_CERTS_ROOT": "/certs",
+			},
+			check: func(t *testing.T, cfg Config) {
+				if cfg.Port != "9000" || cfg.TraefikAPIURL != "http://t:8080" || cfg.ActiveDataSource != "traefik" || cfg.MTLSCertsRoot != "/certs" {
+					t.Errorf("values not read: %+v", cfg)
+				}
+				if cfg.CheckInterval != 5*time.Second || cfg.GenerateInterval != 6*time.Second || cfg.ServiceInterval != 7*time.Second {
+					t.Errorf("intervals = %v, %v, %v", cfg.CheckInterval, cfg.GenerateInterval, cfg.ServiceInterval)
+				}
+				if !cfg.AllowCORS || !cfg.AllowLocalDataSources || !cfg.EnableFileConfig || !cfg.Debug {
+					t.Error("a switch set to true was not read")
+				}
+			},
+		},
+		{
+			name:  "an unusable interval keeps the default and DEBUG overrides the flag",
+			env:   map[string]string{"CHECK_INTERVAL_SECONDS": "soon", "SERVICE_INTERVAL_SECONDS": "-1", "DEBUG": "false"},
+			debug: true,
+			check: func(t *testing.T, cfg Config) {
+				if cfg.CheckInterval != 30*time.Second || cfg.ServiceInterval != 30*time.Second {
+					t.Errorf("intervals = %v, %v, want the defaults", cfg.CheckInterval, cfg.ServiceInterval)
+				}
+				if cfg.Debug {
+					t.Error("DEBUG=false did not override -debug")
+				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			lookup := func(key string) (string, bool) {
+				v, ok := tt.env[key]
+				return v, ok
+			}
+			tt.check(t, LoadConfig(lookup, tt.debug))
+		})
+	}
+}
+
+func TestDiscoverTraefikAPI(t *testing.T) {
+	traefik := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/version" {
+			http.NotFound(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer traefik.Close()
+	refusing := httptest.NewServer(http.NotFoundHandler())
+	defer refusing.Close()
+
+	tests := []struct {
+		name      string
+		addresses []string
+		want      string
+	}{
+		{name: "the first that answers", addresses: []string{refusing.URL, "http://%zz", traefik.URL}, want: traefik.URL},
+		{name: "none answers", addresses: []string{refusing.URL, "http://127.0.0.1:1"}, want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := DiscoverTraefikAPI(context.Background(), tt.addresses)
+			if err != nil || got != tt.want {
+				t.Fatalf("DiscoverTraefikAPI() = %q, %v; want %q", got, err, tt.want)
+			}
+		})
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := DiscoverTraefikAPI(ctx, []string{traefik.URL}); err == nil {
+		t.Error("DiscoverTraefikAPI() with a cancelled context returned no error")
+	}
+	if got := TraefikDiscoveryAddresses(); len(got) == 0 || got[len(got)-1] != defaultTraefikAPIURL {
+		t.Errorf("TraefikDiscoveryAddresses() = %v, want the default last", got)
+	}
+}
+
+// testConfig points every path at a temporary directory and both data sources
+// at the fake upstream.
+func testConfig(t *testing.T, upstream string) Config {
+	t.Helper()
+	dir := t.TempDir()
+	lookup := func(key string) (string, bool) {
+		v, ok := map[string]string{
+			"DB_PATH":                  filepath.Join(dir, "mm.db"),
+			"CONFIG_DIR":               filepath.Join(dir, "config"),
+			"TRAEFIK_CONF_DIR":         filepath.Join(dir, "conf"),
+			"UI_PATH":                  filepath.Join(dir, "ui"),
+			"PANGOLIN_API_URL":         upstream + fakeupstream.PangolinPath,
+			"TRAEFIK_API_URL":          upstream,
+			"ALLOW_LOCAL_DATA_SOURCES": "true",
+			"LOG_LEVEL":                "error",
+		}[key]
+		return v, ok
+	}
+	return LoadConfig(lookup, false)
+}
+
+// TestRunServesAndStops boots the whole service against the fake upstream,
+// reads the endpoints Traefik and the probes read, then cancels and expects a
+// clean stop.
+func TestRunServesAndStops(t *testing.T) {
+	handler, err := fakeupstream.Handler(fakeupstream.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstream := httptest.NewServer(handler)
+	defer upstream.Close()
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := "http://" + listener.Addr().String()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan error, 1)
+	go func() { stopped <- Run(ctx, testConfig(t, upstream.URL), listener) }()
+
+	for _, path := range []string{"/health", "/api/version", "/api/traefik-config", "/api/v1/traefik-config"} {
+		resp, err := http.Get(base + path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("GET %s = %d: %s", path, resp.StatusCode, body)
+			continue
+		}
+		if !json.Valid(body) {
+			t.Errorf("GET %s answered with a body that is not JSON", path)
+		}
+	}
+
+	cancel()
+	if err := <-stopped; err != nil {
+		t.Fatalf("Run() after cancel = %v, want nil", err)
+	}
+	if resp, err := http.Get(base + "/health"); err == nil {
+		resp.Body.Close()
+		t.Error("the server still answers after Run returned")
+	}
+}
+
+func TestRunRefusesWhatItCannotOpen(t *testing.T) {
+	dir := t.TempDir()
+	blocker := filepath.Join(dir, "file")
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	_, busyPort, _ := net.SplitHostPort(busy.Addr().String())
+
+	tests := []struct {
+		name   string
+		change func(cfg *Config)
+	}{
+		{name: "a database it cannot create", change: func(cfg *Config) { cfg.DBPath = filepath.Join(blocker, "mm.db") }},
+		{name: "a config folder it cannot create", change: func(cfg *Config) { cfg.ConfigDir = filepath.Join(blocker, "config") }},
+		{name: "a port already in use", change: func(cfg *Config) { cfg.Port = busyPort }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := testConfig(t, "http://127.0.0.1:1")
+			tt.change(&cfg)
+			if err := Run(context.Background(), cfg, nil); err == nil {
+				t.Fatal("Run() returned no error")
+			}
+		})
+	}
+}
+
+// TestRunFallsBackWithoutTraefik covers an unset TRAEFIK_API_URL with nothing
+// answering discovery before the context ends: Run still starts and stops.
+func TestRunFallsBackWithoutTraefik(t *testing.T) {
+	cfg := testConfig(t, "http://127.0.0.1:1")
+	cfg.TraefikAPIURL = ""
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Run(ctx, cfg, listener); err != nil {
+		t.Fatalf("Run() = %v, want nil", err)
+	}
+}

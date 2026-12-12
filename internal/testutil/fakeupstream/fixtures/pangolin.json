@@ -1,0 +1,65 @@
+{
+  "http": {
+    "routers": {
+      "1-app-router": {
+        "rule": "Host(`app.example.com`)",
+        "service": "1-app-service",
+        "entryPoints": ["websecure"],
+        "middlewares": ["badger"],
+        "tls": {"certResolver": "letsencrypt"}
+      },
+      "1-app-router-redirect": {
+        "rule": "Host(`app.example.com`)",
+        "service": "1-app-service",
+        "entryPoints": ["web"],
+        "middlewares": ["redirect-to-https"]
+      },
+      "2-grafana-router": {
+        "rule": "Host(`grafana.example.com`)",
+        "service": "2-grafana-service",
+        "entryPoints": ["websecure"],
+        "middlewares": ["badger"],
+        "tls": {"certResolver": "letsencrypt"}
+      },
+      "2-grafana-router-redirect": {
+        "rule": "Host(`grafana.example.com`)",
+        "service": "2-grafana-service",
+        "entryPoints": ["web"],
+        "middlewares": ["redirect-to-https"]
+      },
+      "3-docs-router": {
+        "rule": "Host(`docs.example.com`) && PathPrefix(`/`)",
+        "service": "3-docs-service",
+        "entryPoints": ["websecure"],
+        "priority": 10,
+        "tls": {"certResolver": "letsencrypt"}
+      },
+      "3-docs-api-router": {
+        "rule": "Host(`docs.example.com`) && PathPrefix(`/api`)",
+        "service": "3-docs-api-service",
+        "entryPoints": ["websecure"],
+        "priority": 200,
+        "tls": {"certResolver": "letsencrypt"}
+      }
+    },
+    "services": {
+      "1-app-service": {"loadBalancer": {"servers": [{"url": "http://10.0.0.11:8080"}], "passHostHeader": true}},
+      "2-grafana-service": {"loadBalancer": {"servers": [{"url": "http://10.0.0.12:3000"}, {"url": "http://10.0.0.13:3000"}]}},
+      "3-docs-service": {"loadBalancer": {"servers": [{"url": "http://10.0.0.14:80"}]}},
+      "3-docs-api-service": {"loadBalancer": {"servers": [{"url": "http://10.0.0.15:9000"}]}}
+    },
+    "middlewares": {
+      "redirect-to-https": {"redirectScheme": {"scheme": "https", "permanent": true}},
+      "badger": {"plugin": {"badger": {"apiBaseUrl": "http://pangolin:3001/api/v1", "resourceSessionRequestParam": "p_session_request"}}}
+    },
+    "serversTransports": {}
+  },
+  "tcp": {
+    "routers": {
+      "4-ssh-router": {"rule": "HostSNI(`*`)", "service": "4-ssh-service", "entryPoints": ["ssh"]}
+    },
+    "services": {
+      "4-ssh-service": {"loadBalancer": {"servers": [{"address": "10.0.0.16:22"}]}}
+    }
+  }
+}

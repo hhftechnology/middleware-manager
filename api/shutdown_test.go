@@ -33,7 +33,7 @@ func TestServerStopDrainsRequestsInFlight(t *testing.T) {
 
 	served := make(chan error, 1)
 	go func() {
-		served <- srv.serve(listener)
+		served <- srv.Serve(listener)
 	}()
 
 	type result struct {
@@ -101,7 +101,7 @@ func TestServerStopDrainsRequestsInFlight(t *testing.T) {
 	select {
 	case err := <-served:
 		if err != nil {
-			t.Errorf("serve() error = %v, want nil after a shutdown", err)
+			t.Errorf("Serve() error = %v, want nil after a shutdown", err)
 		}
 	case <-time.After(30 * time.Second):
 		t.Fatal("serve did not return after Stop")
@@ -126,7 +126,7 @@ func TestServerStopWithNothingInFlight(t *testing.T) {
 	}
 	served := make(chan error, 1)
 	go func() {
-		served <- srv.serve(listener)
+		served <- srv.Serve(listener)
 	}()
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
@@ -142,26 +142,9 @@ func TestServerStopWithNothingInFlight(t *testing.T) {
 	select {
 	case err := <-served:
 		if err != nil {
-			t.Errorf("serve() error = %v", err)
+			t.Errorf("Serve() error = %v", err)
 		}
 	case <-time.After(30 * time.Second):
-		t.Fatal("serve did not return")
-	}
-}
-
-// TestServerStartReportsAnUnusableAddress covers the failure main reports
-// rather than exits on: the port is already taken.
-func TestServerStartReportsAnUnusableAddress(t *testing.T) {
-	taken, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("could not open a listener: %v", err)
-	}
-	defer taken.Close()
-
-	srv := newTestServer(t)
-	srv.srv.Addr = taken.Addr().String()
-
-	if err := srv.Start(); err == nil {
-		t.Error("Start() returned no error for an address already in use")
+		t.Fatal("Serve did not return")
 	}
 }

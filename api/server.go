@@ -341,26 +341,11 @@ func isAPIPath(p string) bool {
 	return p == "/api" || strings.HasPrefix(p, "/api/")
 }
 
-// Start serves until the listener stops, and returns whatever ended it. A
-// shutdown asked for through Stop is not an error.
-//
-// It does not watch for signals. It used to, while main watched for them too,
-// so a SIGTERM started two shutdowns: the server stopped itself and then main
-// stopped it again, and the order of everything else — the watchers, the
-// generator, the database — was decided by whichever won. One owner of the
-// process's shutdown is the only version of this that can be reasoned about.
-func (s *Server) Start() error {
-	listener, err := net.Listen("tcp", s.srv.Addr)
-	if err != nil {
-		return fmt.Errorf("the api server could not listen on %s: %w", s.srv.Addr, err)
-	}
-	return s.serve(listener)
-}
-
-// serve runs the server on a listener. Start opens one from the configured
-// address; a test opens its own, which is how the drain below is exercised
-// without guessing a free port.
-func (s *Server) serve(listener net.Listener) error {
+// Serve runs the server on a listener until Stop is called, and returns
+// whatever else ended it. The caller opens the listener: app.Run from the
+// configured port, a test on a port of its own. It does not watch for
+// signals; the process has one owner of its shutdown, and that is app.Run.
+func (s *Server) Serve(listener net.Listener) error {
 	slog.Info("api server listening", slog.String("address", listener.Addr().String()))
 
 	if err := s.srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {

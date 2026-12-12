@@ -1,0 +1,47 @@
+{
+  "version": {"Version": "3.6.12", "Codename": "ramequin", "startDate": "2026-12-01T00:00:00Z", "goVersion": "go1.27.5"},
+  "overview": {
+    "http": {"routers": {"total": 4, "warnings": 0, "errors": 0}, "services": {"total": 4, "warnings": 0, "errors": 0}, "middlewares": {"total": 3, "warnings": 0, "errors": 0}},
+    "tcp": {"routers": {"total": 1, "warnings": 0, "errors": 0}, "services": {"total": 1, "warnings": 0, "errors": 0}, "middlewares": {"total": 0, "warnings": 0, "errors": 0}},
+    "udp": {"routers": {"total": 1, "warnings": 0, "errors": 0}, "services": {"total": 1, "warnings": 0, "errors": 0}},
+    "features": {"tracing": "", "metrics": "prometheus", "accessLog": true},
+    "providers": ["Docker", "File", "HTTP"],
+    "plugins": {"enabled": ["crowdsec-bouncer"]}
+  },
+  "entrypoints": [
+    {"name": "web", "address": ":80"},
+    {"name": "websecure", "address": ":443", "http": {"tls": {}}},
+    {"name": "ssh", "address": ":2222"},
+    {"name": "dns", "address": ":53/udp"}
+  ],
+  "httpRouters": [
+    {"name": "whoami@docker", "rule": "Host(`whoami.example.com`)", "service": "whoami@docker", "entryPoints": ["websecure"], "middlewares": ["crowdsec@file"], "priority": 0, "tls": {"certResolver": "letsencrypt"}, "status": "enabled", "provider": "docker"},
+    {"name": "whoami-redirect@docker", "rule": "Host(`whoami.example.com`)", "service": "whoami@docker", "entryPoints": ["web"], "middlewares": ["redirect-to-https@file"], "priority": 0, "status": "enabled", "provider": "docker"},
+    {"name": "nextcloud@docker", "rule": "Host(`cloud.example.com`)", "service": "nextcloud@docker", "entryPoints": ["websecure"], "priority": 0, "tls": {"certResolver": "letsencrypt"}, "status": "enabled", "provider": "docker"},
+    {"name": "api@internal", "rule": "PathPrefix(`/api`)", "service": "api@internal", "entryPoints": ["traefik"], "priority": 0, "status": "enabled", "provider": "internal"}
+  ],
+  "httpServices": [
+    {"name": "whoami@docker", "provider": "docker", "loadBalancer": {"servers": [{"url": "http://172.18.0.5:80"}], "passHostHeader": true}, "status": "enabled"},
+    {"name": "nextcloud@docker", "provider": "docker", "loadBalancer": {"servers": [{"url": "http://172.18.0.6:80"}]}, "status": "enabled"},
+    {"name": "api@internal", "provider": "internal", "status": "enabled"},
+    {"name": "noop@internal", "provider": "internal", "status": "enabled"}
+  ],
+  "httpMiddlewares": [
+    {"name": "crowdsec@file", "type": "plugin", "provider": "file", "status": "enabled", "plugin": {"crowdsec-bouncer": {"enabled": true}}},
+    {"name": "redirect-to-https@file", "type": "redirectscheme", "provider": "file", "status": "enabled", "redirectScheme": {"scheme": "https", "permanent": true}},
+    {"name": "secure-headers@file", "type": "headers", "provider": "file", "status": "enabled", "headers": {"frameDeny": true, "contentTypeNosniff": true}}
+  ],
+  "tcpRouters": [
+    {"name": "postgres@docker", "rule": "HostSNI(`db.example.com`)", "service": "postgres@docker", "entryPoints": ["websecure"], "tls": {"passthrough": true}, "priority": 0, "provider": "docker", "status": "enabled"}
+  ],
+  "tcpServices": [
+    {"name": "postgres@docker", "provider": "docker", "loadBalancer": {"servers": [{"address": "172.18.0.7:5432"}]}, "status": "enabled"}
+  ],
+  "tcpMiddlewares": [],
+  "udpRouters": [
+    {"name": "dns@docker", "service": "dns@docker", "entryPoints": ["dns"], "provider": "docker", "status": "enabled"}
+  ],
+  "udpServices": [
+    {"name": "dns@docker", "provider": "docker", "loadBalancer": {"servers": [{"address": "172.18.0.8:53"}]}, "status": "enabled"}
+  ]
+}
