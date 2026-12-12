@@ -301,6 +301,21 @@ func addResourceRouterIDColumns(db *sql.DB) error {
 		if _, err := db.Exec("ALTER TABLE resources ADD COLUMN router_priority_manual INTEGER DEFAULT 0"); err != nil {
 			return fmt.Errorf("failed to add router_priority_manual column: %w", err)
 		}
+		// Releases before this column (3.x) gave every Pangolin resource the
+		// priority 200 and changed it only when the operator did, and a
+		// database older still gets 100 from the column added above. Any
+		// other value on such a resource is the operator's own, so it is
+		// marked manual; otherwise the next sync would replace it with
+		// Pangolin's.
+		res, err := db.Exec(`UPDATE resources SET router_priority_manual = 1
+			WHERE router_priority IS NOT NULL AND router_priority NOT IN (100, 200)
+			AND COALESCE(source_type, '') IN ('', 'pangolin')`)
+		if err != nil {
+			return fmt.Errorf("failed to keep the router priorities set before the upgrade: %w", err)
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			slog.Info("router priorities set before the upgrade are kept as manual overrides", "resources", n)
+		}
 	}
 
 	// Check for pangolin_router_id column in resources table

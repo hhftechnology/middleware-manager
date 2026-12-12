@@ -90,6 +90,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A router priority set in a 3.x release survives the upgrade. 3.x had no record of which priorities were set by hand, so the first sync replaced every one with Pangolin's; a Pangolin resource whose priority is not one of the old defaults (100 or 200) is now kept as a manual override.
 - A middleware, service or priority put on one path of a host Pangolin splits into several path routers (#113) now reaches that path's router. The manager keeps a resource's router id in a normalized form ending in `-router-auth`, which current Pangolin does not use, so the lookup fell back to the host, which several routers share, and the override reached no router at all.
 - The data source connection test with a body that gives no address (`{}`, or only a type) tests the stored settings, as an empty body already did. It answered that the address was not acceptable.
 - Installing or removing a plugin changes only the plugin entry in Traefik's static file. The whole file was rewritten from scratch, which dropped its comments, put its keys in alphabetical order and changed its quoting and indentation; now comments, key order, quoting and empty lines stay as the operator wrote them, and only the plugin entry changes. A file indented by other than two spaces is re-indented to two.

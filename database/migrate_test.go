@@ -141,6 +141,10 @@ func TestInitDB_UpgradesAnOlderSchema(t *testing.T) {
 			if routerID != "r1" || priority != 100 || entrypoints != "websecure" {
 				t.Errorf("r1 = (%q, %d, %q), want (r1, 100, websecure)", routerID, priority, entrypoints)
 			}
+			var manual int
+			if err := db.QueryRow(`SELECT router_priority_manual FROM resources WHERE id = 'r1'`).Scan(&manual); err != nil || manual != 0 {
+				t.Errorf("r1 router_priority_manual = %d (%v), want 0: a default priority is not an override", manual, err)
+			}
 			var status string
 			if err := db.QueryRow(`SELECT status FROM services WHERE id = 's1'`).Scan(&status); err != nil {
 				t.Fatalf("read s1: %v", err)
@@ -288,5 +292,39 @@ func TestAddSecurityPostQuantumColumnFailures(t *testing.T) {
 				t.Errorf("err = %v, want %q", err, tt.want)
 			}
 		})
+	}
+}
+
+// TestInitDB_KeepsPrioritiesSetIn3x covers an upgrade from 3.x, which had
+// router_priority but no manual flag and gave every Pangolin resource 200.
+// A priority the operator changed must come through as a manual override, or
+// the first sync replaces it with Pangolin's value.
+func TestInitDB_KeepsPrioritiesSetIn3x(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "v3.db")
+	writeOlderDatabase(t, path, `
+ALTER TABLE resources ADD COLUMN router_priority INTEGER DEFAULT 200;
+ALTER TABLE resources ADD COLUMN source_type TEXT DEFAULT '';
+UPDATE resources SET router_priority = 200 WHERE id = 'r1';
+INSERT INTO resources (id, host, service_id, org_id, site_id, router_priority, source_type) VALUES
+  ('changed', 'b.example.com', 's1', 'org', 'site', 333, 'pangolin'),
+  ('changed-no-source', 'c.example.com', 's1', 'org', 'site', 50, ''),
+  ('from-traefik', 'd.example.com', 's1', 'org', 'site', 333, 'traefik'),
+  ('set-to-100', 'e.example.com', 's1', 'org', 'site', 100, 'pangolin');
+`)
+	db, err := InitDB(path)
+	if err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	defer db.Close()
+
+	want := map[string]int{"r1": 0, "changed": 1, "changed-no-source": 1, "from-traefik": 0, "set-to-100": 0}
+	for id, manual := range want {
+		var got, priority int
+		if err := db.QueryRow(`SELECT router_priority_manual, router_priority FROM resources WHERE id = ?`, id).Scan(&got, &priority); err != nil {
+			t.Fatalf("read %s: %v", id, err)
+		}
+		if got != manual {
+			t.Errorf("%s (priority %d): router_priority_manual = %d, want %d", id, priority, got, manual)
+		}
 	}
 }
