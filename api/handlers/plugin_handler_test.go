@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"github.com/hhftechnology/middleware-manager/models"
+	"maps"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -403,6 +405,69 @@ func TestPluginHandlerListsLocalPluginsInNameOrder(t *testing.T) {
 				if got := tt.got(t); !slices.Equal(got, tt.want) {
 					t.Fatalf("read %d: names = %v, want %v", read, got, tt.want)
 				}
+			}
+		})
+	}
+}
+
+// TestGetPluginCatalogue checks the catalogue lists only middleware plugins,
+// marks the ones the static configuration already installs, and answers a
+// catalogue that cannot be read with the error envelope.
+func TestGetPluginCatalogue(t *testing.T) {
+	catalogue := `[
+		{"id":"1","name":"Rewrite","type":"middleware","import":"github.com/acme/rewrite-plugin","latestVersion":"v1.2.0","stars":7},
+		{"id":"2","name":"Badger","type":"middleware","import":"github.com/acme/badger","latestVersion":"v0.3.0"},
+		{"id":"3","name":"Docker Provider","type":"provider","import":"github.com/acme/docker-provider"}
+	]`
+	tests := []struct {
+		name          string
+		status        int
+		body          string
+		wantStatus    int
+		wantInstalled map[string]bool
+	}{
+		{name: "middleware plugins, installed ones marked", status: http.StatusOK, body: catalogue,
+			wantStatus: http.StatusOK, wantInstalled: map[string]bool{"Rewrite": true, "Badger": false}},
+		{name: "a catalogue that refuses", status: http.StatusServiceUnavailable, body: `{}`, wantStatus: http.StatusInternalServerError},
+		{name: "a catalogue that is not JSON", status: http.StatusOK, body: `<html>`, wantStatus: http.StatusInternalServerError},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Header.Get("Accept") != "application/json" {
+					t.Errorf("Accept = %q, want application/json", r.Header.Get("Accept"))
+				}
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			t.Cleanup(server.Close)
+
+			configPath := filepath.Join(t.TempDir(), "traefik.yml")
+			static := "experimental:\n  plugins:\n    rewrite:\n      moduleName: github.com/acme/rewrite-plugin\n      version: v1.2.0\n"
+			if err := os.WriteFile(configPath, []byte(static), 0o600); err != nil {
+				t.Fatalf("write static config: %v", err)
+			}
+			handler := NewPluginHandler(testutil.NewTempDB(t).DB, configPath, testutil.NewTestConfigManager(t))
+			handler.catalogueURL = server.URL
+
+			rec := call(t, handler.GetPluginCatalogue, http.MethodGet, "/api/plugins/catalogue", "", nil)
+			if tt.wantStatus != http.StatusOK {
+				wantError(t, rec, tt.wantStatus, "internal_error")
+				return
+			}
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200: %s", rec.Code, rec.Body.String())
+			}
+			var entries []map[string]interface{}
+			if err := json.Unmarshal(rec.Body.Bytes(), &entries); err != nil {
+				t.Fatalf("decode: %v", err)
+			}
+			got := map[string]bool{}
+			for _, e := range entries {
+				got[e["name"].(string)] = e["isInstalled"].(bool)
+			}
+			if !maps.Equal(got, tt.wantInstalled) {
+				t.Errorf("catalogue = %v, want %v", got, tt.wantInstalled)
 			}
 		})
 	}

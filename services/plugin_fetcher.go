@@ -416,12 +416,15 @@ type CatalogueResponse struct {
 	Plugins []CataloguePlugin `json:"plugins"`
 }
 
-// FetchPluginCatalogue fetches the full plugin catalogue from plugins.traefik.io
-func FetchPluginCatalogue(ctx context.Context) ([]CataloguePlugin, error) {
+// PluginCatalogueURL is where the public Traefik plugin catalogue is read.
+const PluginCatalogueURL = "https://plugins.traefik.io/api/services/plugins"
+
+// FetchPluginCatalogue reads the plugin catalogue at url, PluginCatalogueURL
+// in production, and returns its middleware plugins.
+func FetchPluginCatalogue(ctx context.Context, url string) ([]CataloguePlugin, error) {
 	client := GetHTTPClient()
 
-	// Use the direct API endpoint to get all plugins
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://plugins.traefik.io/api/services/plugins", nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}

@@ -29,6 +29,9 @@ type PluginHandler struct {
 	ConfigManager           *services.ConfigManager
 	pluginFetcher           *services.PluginFetcher
 
+	// catalogueURL is where GetPluginCatalogue reads the public catalogue.
+	catalogueURL string
+
 	// staticConfigRoot is the directory the operator configured, and the only
 	// directory this handler will read or write a static configuration in.
 	//
@@ -55,6 +58,7 @@ func NewPluginHandler(db *sql.DB, traefikStaticConfigPath string, configManager 
 		TraefikStaticConfigPath: traefikStaticConfigPath,
 		ConfigManager:           configManager,
 		staticConfigRoot:        staticConfigRootFor(traefikStaticConfigPath),
+		catalogueURL:            services.PluginCatalogueURL,
 	}
 
 	// Initialize plugin fetcher with data source config
@@ -611,7 +615,7 @@ func (h *PluginHandler) GetPluginCatalogue(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 60*time.Second)
 	defer cancel()
 
-	plugins, err := services.FetchPluginCatalogue(ctx)
+	plugins, err := services.FetchPluginCatalogue(ctx, h.catalogueURL)
 	if err != nil {
 		log.Printf("Error fetching plugin catalogue: %v", err)
 		ResponseWithErrorFor(c, http.StatusInternalServerError, "The plugin catalogue could not be fetched.", err)
