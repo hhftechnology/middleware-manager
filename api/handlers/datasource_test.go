@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/hhftechnology/middleware-manager/internal/testutil"
@@ -546,5 +547,33 @@ func TestDataSourceHandler_TestDataSourceConnectionBodies(t *testing.T) {
 	wantError(t, call(t, handler.TestDataSourceConnection, http.MethodPost, "/api/datasource/traefik/test", `{"broken`, params("name", "traefik")), http.StatusBadRequest, "invalid_request")
 	if probes != 1 {
 		t.Errorf("a refused body still probed the source: %d probes", probes)
+	}
+}
+
+// TestDataSourceHandler_TestDataSourceConnection_NoAddressUsesStored covers a
+// body that names no address: an empty object, or one carrying only the
+// type, tests the stored settings just as an empty body does.
+func TestDataSourceHandler_TestDataSourceConnection_NoAddressUsesStored(t *testing.T) {
+	reachable := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"http":{}}`))
+	}))
+	defer reachable.Close()
+
+	for _, body := range []string{`{}`, `{"type":"pangolin"}`, ``} {
+		cm := testutil.NewTestConfigManager(t)
+		stored := cm.GetDataSources()["pangolin"]
+		stored.URL = reachable.URL
+		if err := cm.UpdateDataSource("pangolin", stored); err != nil {
+			t.Fatalf("store source: %v", err)
+		}
+		handler := NewDataSourceHandler(cm, true)
+		c, rec := testutil.NewRequest(t, http.MethodPost, "/api/datasource/pangolin/test", strings.NewReader(body))
+		c.Header.Set("Content-Type", "application/json")
+		c.SetPathValue("name", "pangolin")
+		handler.TestDataSourceConnection(rec, c)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"success":true`) {
+			t.Errorf("body %q: got %d %s, want the stored source tested successfully", body, rec.Code, rec.Body.String())
+		}
 	}
 }

@@ -90,6 +90,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A middleware, service or priority put on one path of a host Pangolin splits into several path routers (#113) now reaches that path's router. The manager keeps a resource's router id in a normalized form ending in `-router-auth`, which current Pangolin does not use, so the lookup fell back to the host, which several routers share, and the override reached no router at all.
+- The data source connection test with a body that gives no address (`{}`, or only a type) tests the stored settings, as an empty body already did. It answered that the address was not acceptable.
 - Installing or removing a plugin changes only the plugin entry in Traefik's static file. The whole file was rewritten from scratch, which dropped its comments, put its keys in alphabetical order and changed its quoting and indentation; now comments, key order, quoting and empty lines stay as the operator wrote them, and only the plugin entry changes. A file indented by other than two spaces is re-indented to two.
 - Installing or removing a plugin works when Traefik's static file is mounted into the manager on its own (`./traefik.yml:/etc/traefik/traefik.yml`). The file cannot be replaced by a rename there, so the write failed with "device or resource busy"; it is now rewritten where it stands after the usual backup, and no temporary file is left behind.
 - Plugins Traefik loads from its own disk (`experimental.localPlugins`) are listed as installed and marked local, and the mTLS plugin check finds `mtlswhitelist` there. The manager refuses to add a registry copy of a local plugin, or to remove one, with a 409 that says to change the static file by hand.

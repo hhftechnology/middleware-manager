@@ -487,6 +487,43 @@ func TestApplyResourceOverridesSkipsAnAmbiguousHost(t *testing.T) {
 	}
 }
 
+// TestApplyResourceOverridesFindsItsOwnPathRouter is the other half of #113:
+// a resource whose stored id is the normalized "-router-auth" form of one of
+// several path routers on a host gets its override on that router, and the
+// sibling router is left exactly as Pangolin sent it.
+func TestApplyResourceOverridesFindsItsOwnPathRouter(t *testing.T) {
+	db := newTestDB(t)
+	cm := newTestConfigManager(t)
+	cp := NewConfigProxy(db, cm, "http://127.0.0.1:1")
+
+	routers := map[string]interface{}{
+		"5-one-router": map[string]interface{}{
+			"rule": "Host(`multi.example.com`) && PathPrefix(`/one`)", "entryPoints": []interface{}{"websecure"}, "priority": 113,
+		},
+		"5-two-router": map[string]interface{}{
+			"rule": "Host(`multi.example.com`) && PathPrefix(`/two`)", "entryPoints": []interface{}{"websecure"}, "priority": 113,
+		},
+	}
+	config := &ProxiedTraefikConfig{HTTP: &HTTPConfig{Routers: routers, Middlewares: map[string]interface{}{}}}
+	cp.initializeConfigMaps(config)
+	resources := []*resourceData{{
+		ID:               "resource-one",
+		PangolinRouterID: "5-one-router-auth",
+		Host:             "multi.example.com",
+		RouterPriority:   113,
+		Middlewares:      []middlewareWithPriority{{ID: "mw-1", Priority: 100}},
+	}}
+
+	cp.applyResourceOverrides(config, newMergeState(config), resources, nil, nil, nil)
+	one := routers["5-one-router"].(map[string]interface{})
+	if mws, _ := one["middlewares"].([]string); len(mws) == 0 {
+		t.Fatalf("the /one router got no middlewares: %v", one)
+	}
+	if mws, ok := routers["5-two-router"].(map[string]interface{})["middlewares"]; ok {
+		t.Fatalf("the /two router got middlewares %v from another resource", mws)
+	}
+}
+
 // TestGetMergedConfigIsByteIdentical is the end-to-end form of the same
 // guarantee: Traefik polls this endpoint, so a config that differs between
 // identical reads makes Traefik reload routes that did not change.
@@ -1154,6 +1191,8 @@ func TestFindRouterByPangolinID(t *testing.T) {
 		{"redirect id with nothing else", map[string]interface{}{"r-redirect": router("r-redirect")}, "r-redirect", "r-redirect"},
 		{"an entry that is not a router", map[string]interface{}{"r": "not a router"}, "r", ""},
 		{"no such router", map[string]interface{}{"other": router("other")}, "r", ""},
+		{"normalized id finds the router Pangolin names", map[string]interface{}{"5-x-router": router("5-x-router"), "5-x-router-redirect": router("5-x-router-redirect")}, "5-x-router-auth", "5-x-router"},
+		{"a router really named -router-auth wins", map[string]interface{}{"5-x-router-auth": router("5-x-router-auth"), "5-x-router": router("5-x-router")}, "5-x-router-auth", "5-x-router-auth"},
 	}
 	cp := &ConfigProxy{}
 	for _, tt := range tests {

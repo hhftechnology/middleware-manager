@@ -24,6 +24,17 @@ func (cp *ConfigProxy) findRouterByPangolinID(routers map[string]interface{}, pa
 		}
 	}
 
+	// The stored id is normalized to end in "-router-auth" (util.NormalizeID),
+	// while current Pangolin names its main router "...-router". Without this
+	// step the lookup fell through to host matching, which rightly refuses a
+	// host shared by several path routers (#113), so an override on one of
+	// those resources reached no router at all.
+	if base, ok := strings.CutSuffix(pangolinRouterID, "-router-auth"); ok {
+		if router, ok := routers[base+"-router"].(map[string]interface{}); ok {
+			return base + "-router", router
+		}
+	}
+
 	// Try to find the non-redirect version
 	// If pangolinRouterID ends with "-redirect", try the base name
 	baseName := strings.TrimSuffix(pangolinRouterID, "-redirect")

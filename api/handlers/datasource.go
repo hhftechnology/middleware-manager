@@ -141,20 +141,19 @@ func (h *DataSourceHandler) TestDataSourceConnection(w http.ResponseWriter, r *h
 	}
 
 	var config models.DataSourceConfig
-	if err := httpjson.Decode(r, &config); err != nil {
-		if errors.Is(err, io.EOF) {
-			// Request body is empty, try to get existing config
-			sources := h.ConfigManager.GetDataSources()
-			if source, ok := sources[name]; ok {
-				config = source
-			} else {
-				ResponseWithError(w, r, http.StatusNotFound, fmt.Sprintf("Data source '%s' not found", name))
-				return
-			}
-		} else {
-			ResponseWithErrorFor(w, r, http.StatusBadRequest, "The request body is not valid.", err)
+	if err := httpjson.Decode(r, &config); err != nil && !errors.Is(err, io.EOF) {
+		ResponseWithErrorFor(w, r, http.StatusBadRequest, "The request body is not valid.", err)
+		return
+	}
+	if config.URL == "" {
+		// No address given, by an empty body or one without a URL: test the
+		// stored settings, as the data source is used for real traffic.
+		source, ok := h.ConfigManager.GetDataSources()[name]
+		if !ok {
+			ResponseWithError(w, r, http.StatusNotFound, fmt.Sprintf("Data source '%s' not found", name))
 			return
 		}
+		config = source
 	}
 
 	if err := h.checkTarget(name, config.URL); err != nil {
