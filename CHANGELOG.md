@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A rebuilt web UI on a vendored design system. Nine screens each have their own address: the overview, resources with a tab each for middlewares, service, router and security, middlewares, services, plugins, security (TLS, secure headers and mutual TLS), the Traefik live view and settings. Each works in light and dark and from the keyboard, shows loading, empty and error states, meets WCAG 2.2 AA contrast, and sorts every list by any column. A resource under Pangolin's own mutual TLS shows that on its security tab and offers no switch that would change it. With Pangolin as the data source, an installed plugin reads as in the static configuration and the plugins screen reminds you to restart Traefik after a change. The service templates that ship with this service are labelled as templates and can be edited.
+- `/api/traefik-config/status` carries `pangolin_mtls`: the resources whose mutual TLS Pangolin owns, so a client can show that before an override is tried.
+- Browser tests drive the real binary against a fake Pangolin and Traefik in light and dark, check each screen for accessibility, and compare what Traefik is handed after each flow. Continuous integration runs them, along with the UI's type check, lint, style rules, unit tests and build, before the image is built.
 - `/ready` reports whether the database answers and the active data source is reachable, naming each check, and returns 503 when one fails. `/health` now answers only whether the process is alive, so a locked database or an unreachable upstream no longer gets a working container restarted.
 - `/api/version` reports the running release, commit, build time and Go version.
 - `/api/traefik-config/status` carries `warnings`: each override the configuration endpoint did not apply, with the resource, the router, a code (`pangolin_mtls`, `upstream_tls_options`, `router_without_tls` or `name_in_use`) and the reason.
@@ -25,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- A change saved through the API reaches Traefik on its next poll. The merged configuration was cached for five seconds, so an attached or removed middleware could take that long; any successful write now ends the cache.
+- The container image builds the UI with pnpm on Node 22 and runs on Alpine 3.23, from Alpine 3.18.
 - The hardened TLS and mTLS options this service creates (`mm-tls-hardened`, `mm-mtls-verify`) no longer list `X25519`, `CurveP384` and `CurveP521` as their only curves. That list replaced Traefik's defaults and turned post-quantum key exchange off; without it a client that offers `X25519MLKEM768` gets it, and classical clients are still served.
 - Builds target Go 1.27 with `GOTOOLCHAIN=local`, replacing Go 1.24 and the pinned toolchain directive.
 - Continuous integration runs tests, lint and build on Go 1.27.5 instead of Go 1.22.
@@ -83,6 +88,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A resource whose own mutual TLS rules or refusal message are left empty keeps the shared ones. It was served an empty rule list instead.
+- A refused mutual TLS certificate folder names `MTLS_CERTS_ROOT`, the variable that sets where certificates may be written.
 - With no override set, Traefik receives the same configuration Pangolin serves. Sections this service does not model, such as `tls.stores`, `tls.certificates`, `tcp.middlewares`, `tcp.serversTransports` and any top-level key a later Traefik reads, were dropped on the way through; every key Pangolin sends is now passed on.
 - A router's priority is overridden only when the operator set one. A priority the watcher had copied from Pangolin was applied whenever it was not 100, so a stale copy outranked Pangolin's newer value, and a priority the operator set to exactly 100 was never applied.
 - Traefik accepts the configuration while Pangolin has no resources yet. The configuration endpoint answered with an `http` section holding nothing, which Traefik refuses as a standalone element and then retries without end, so a new install logged a provider error every few seconds until the first resource existed. An empty section is now left out, as empty TCP, UDP and TLS sections already were. Found on the local Pangolin and Traefik test stack.
