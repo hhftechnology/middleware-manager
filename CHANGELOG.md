@@ -29,6 +29,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Every request carries an `X-Request-ID`, taken from the caller when it is usable and generated otherwise, echoed on the response and written into the log line.
 - Linting is pinned by a committed `.golangci.yml`, so what is enforced no longer changes when the tool's defaults do.
 - `ENABLE_FILE_CONFIG` is read once at startup and passed to the file generator, so one place decides whether `resource-overrides.yml` has a live writer.
+- Every error response has one shape: a stable string `code` such as `not_found` or `upstream_unavailable`, the HTTP `status`, a message written for a person, and the `request_id` of the request that failed. The `details` field is gone and `code` is no longer a repeat of the status number.
+- A request body that exceeds the server's cap is answered 413 with `payload_too_large`, whichever endpoint it was sent to, rather than 400 with a decoding error.
 
 ### Removed
 
@@ -61,6 +63,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Traefik static configuration path can no longer be pointed anywhere on the filesystem. The endpoint that sets it accepted any absolute path from an unauthenticated request body, and the service then wrote YAML to it, so anyone who could reach the port could have the process overwrite any file it had permission to write. A path is now accepted only if it names a `.yml`, `.yaml` or `.toml` file inside the directory the operator configured, symlinks resolved, and the write itself checks again.
 - Cross-origin credentials can no longer be combined with a wildcard origin. With `ALLOW_CORS=true` and no `CORS_ORIGIN`, any origin may call the API but credentials are refused; with `CORS_ORIGIN` set, only those origins are allowed and credentials go with them. A literal `*` in `CORS_ORIGIN` is ignored rather than treated as a named origin.
 - A request id supplied by a caller is filtered and truncated before it is echoed or logged, so it cannot inject a header or split a log line.
+- An error response no longer carries the text of the error behind it. The configuration endpoint answered an unauthenticated caller with the upstream's address and the transport failure verbatim, its status endpoint did the same inside a 200 body, `/ready` reported the database's and the data source's own errors, and every handler that could not decode a body answered with Go's decoding error, naming internal types. All of it now goes to the log with the request id the response carries, and the body carries a stable code and a fixed message.
 
 - Static file serving resolves every request path against the UI directory and refuses anything outside it, symlink targets included.
 
@@ -75,5 +78,6 @@ Upgrading from 4.x:
 - **The image tag for this release line is `dev-refactor`** until `5.0.0` is tagged.
 - **The API no longer returns a data source's basic-auth password.** A client that reads a data source, edits it and sends it back no longer carries the password with it; the stored one is kept. The shipped UI's data-source form therefore shows an empty password field where it used to show bullet characters, and leaving it empty keeps the existing credential.
 - **A data source may no longer point at `localhost`, `127.0.0.1` or another loopback or link-local address** unless `ALLOW_LOCAL_DATA_SOURCES=true` is set. A deployment that reaches Traefik over the host network needs that variable; one where Traefik and Pangolin are other containers does not.
+- **The error response body has changed.** `code` is now a stable string rather than the status number, `status` carries the number, `details` is gone, and `request_id` names the log line that holds the reason. A client that displayed `details` should show `message` and quote `request_id` in a report. The success bodies of every endpoint are unchanged, the configuration endpoint included.
 
 [5.0.0]: https://github.com/hhftechnology/middleware-manager/compare/v4.5.0...v5.0.0

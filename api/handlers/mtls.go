@@ -65,7 +65,7 @@ func (h *MTLSHandler) GetConfig(c *gin.Context) {
 func (h *MTLSHandler) EnableMTLS(c *gin.Context) {
 	if err := h.CertGenerator.EnableMTLS(); err != nil {
 		log.Printf("Error enabling mTLS: %v", err)
-		ResponseWithError(c, http.StatusBadRequest, err.Error())
+		ResponseWithErrorFor(c, http.StatusBadRequest, "mTLS could not be enabled.", err)
 		return
 	}
 
@@ -93,7 +93,7 @@ func (h *MTLSHandler) DisableMTLS(c *gin.Context) {
 func (h *MTLSHandler) CreateCA(c *gin.Context) {
 	var req models.CreateCARequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		ResponseWithError(c, http.StatusBadRequest, "Invalid request: "+err.Error())
+		ResponseWithErrorFor(c, http.StatusBadRequest, "The request body is not valid.", err)
 		return
 	}
 
@@ -113,7 +113,7 @@ func (h *MTLSHandler) CreateCA(c *gin.Context) {
 	newConfig, err := h.CertGenerator.GenerateCA(req, basePath)
 	if err != nil {
 		log.Printf("Error creating CA: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to create CA: "+err.Error())
+		ResponseWithErrorFor(c, http.StatusInternalServerError, "The certificate authority could not be created.", err)
 		return
 	}
 
@@ -127,7 +127,7 @@ func (h *MTLSHandler) CreateCA(c *gin.Context) {
 func (h *MTLSHandler) DeleteCA(c *gin.Context) {
 	if err := h.CertGenerator.DeleteCA(); err != nil {
 		log.Printf("Error deleting CA: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to delete CA: "+err.Error())
+		ResponseWithErrorFor(c, http.StatusInternalServerError, "The certificate authority could not be deleted.", err)
 		return
 	}
 
@@ -161,14 +161,14 @@ func (h *MTLSHandler) GetClients(c *gin.Context) {
 func (h *MTLSHandler) CreateClient(c *gin.Context) {
 	var req models.CreateClientRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		ResponseWithError(c, http.StatusBadRequest, "Invalid request: "+err.Error())
+		ResponseWithErrorFor(c, http.StatusBadRequest, "The request body is not valid.", err)
 		return
 	}
 
 	client, err := h.CertGenerator.GenerateClientCert(req)
 	if err != nil {
 		log.Printf("Error creating client certificate: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to create client certificate: "+err.Error())
+		ResponseWithErrorFor(c, http.StatusInternalServerError, "The client certificate could not be created.", err)
 		return
 	}
 
@@ -227,7 +227,7 @@ func (h *MTLSHandler) RevokeClient(c *gin.Context) {
 
 	if err := h.CertGenerator.RevokeClient(id); err != nil {
 		log.Printf("Error revoking client: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to revoke client: "+err.Error())
+		ResponseWithErrorFor(c, http.StatusInternalServerError, "The client certificate could not be revoked.", err)
 		return
 	}
 
@@ -247,7 +247,7 @@ func (h *MTLSHandler) DeleteClient(c *gin.Context) {
 
 	if err := h.CertGenerator.DeleteClient(id); err != nil {
 		log.Printf("Error deleting client: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to delete client: "+err.Error())
+		ResponseWithErrorFor(c, http.StatusInternalServerError, "The client certificate could not be deleted.", err)
 		return
 	}
 
@@ -264,7 +264,7 @@ func (h *MTLSHandler) UpdateCertsBasePath(c *gin.Context) {
 	}
 
 	if err := c.ShouldBindJSON(&input); err != nil {
-		ResponseWithError(c, http.StatusBadRequest, "Invalid request: "+err.Error())
+		ResponseWithErrorFor(c, http.StatusBadRequest, "The request body is not valid.", err)
 		return
 	}
 
@@ -347,13 +347,13 @@ func (h *MTLSHandler) GetMiddlewareConfig(c *gin.Context) {
 func (h *MTLSHandler) UpdateMiddlewareConfig(c *gin.Context) {
 	var input models.MTLSMiddlewareConfig
 	if err := c.ShouldBindJSON(&input); err != nil {
-		ResponseWithError(c, http.StatusBadRequest, "Invalid request: "+err.Error())
+		ResponseWithErrorFor(c, http.StatusBadRequest, "The request body is not valid.", err)
 		return
 	}
 
 	if err := h.CertGenerator.UpdateMiddlewareConfig(&input); err != nil {
 		log.Printf("Error updating middleware config: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to update middleware configuration: "+err.Error())
+		ResponseWithErrorFor(c, http.StatusInternalServerError, "The middleware configuration could not be updated.", err)
 		return
 	}
 

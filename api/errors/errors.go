@@ -1,90 +1,184 @@
+// Package errors holds the one error envelope this API answers with.
+//
+// Nothing in this release authenticates a caller, so every error body is
+// written on the assumption that whoever reads it was not meant to. The
+// underlying error goes to the log, where an operator can find it by the
+// request id; the body carries a stable code, the HTTP status, a message
+// written for a person, and that same request id. It never carries the
+// error's text, which is how an upstream URL, a filesystem path or a database
+// detail would otherwise reach an anonymous caller.
 package errors
 
 import (
-	"log"
+	"log/slog"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
 )
 
-// APIError represents a standardized error response
+// Code is the stable identifier for a class of failure. It is part of the
+// API: a client may branch on it, so a value here is not renamed once
+// released, and a new class of failure gets a new code rather than reusing
+// one whose meaning would have to widen.
+type Code string
+
+const (
+	// CodeInvalidRequest covers a request this service will not act on: a
+	// body it cannot decode, a parameter outside its allowed shape.
+	CodeInvalidRequest Code = "invalid_request"
+	// CodeNotFound covers an addressed object that does not exist.
+	CodeNotFound Code = "not_found"
+	// CodeConflict covers a request that contradicts the stored state, such
+	// as creating something under a name already taken.
+	CodeConflict Code = "conflict"
+	// CodeUnprocessable covers a request whose shape is right and whose
+	// content this service refuses, such as a middleware configuration that
+	// would not be valid Traefik.
+	CodeUnprocessable Code = "unprocessable_entity"
+	// CodePayloadTooLarge covers a body over the cap for its route.
+	CodePayloadTooLarge Code = "payload_too_large"
+	// CodeTimeout covers work abandoned because the request's deadline passed
+	// or the caller went away.
+	CodeTimeout Code = "timeout"
+	// CodeUpstreamUnavailable covers a failure to reach Pangolin, Traefik or
+	// the plugin catalogue. It is distinct from CodeInternal because the fix
+	// is an operator's, not a maintainer's.
+	CodeUpstreamUnavailable Code = "upstream_unavailable"
+	// CodeUnavailable covers this service being unable to serve the request
+	// at all, such as a readiness check that has not passed.
+	CodeUnavailable Code = "service_unavailable"
+	// CodeInternal covers everything unclassified. It is the default, so a
+	// new failure path leaks nothing while it is still unnamed.
+	CodeInternal Code = "internal_error"
+)
+
+// definition is a code's fixed HTTP status and its default message.
+type definition struct {
+	status  int
+	message string
+}
+
+// catalogue is the whole set. A code absent from here cannot be responded
+// with: respondFor falls back to CodeInternal, so a typo answers 500 with a
+// safe message instead of an empty envelope.
+var catalogue = map[Code]definition{
+	CodeInvalidRequest:      {http.StatusBadRequest, "The request is not valid."},
+	CodeNotFound:            {http.StatusNotFound, "The requested object does not exist."},
+	CodeConflict:            {http.StatusConflict, "The request conflicts with the current state."},
+	CodeUnprocessable:       {http.StatusUnprocessableEntity, "The request could not be processed."},
+	CodePayloadTooLarge:     {http.StatusRequestEntityTooLarge, "The request body is too large."},
+	CodeTimeout:             {http.StatusGatewayTimeout, "The request took too long and was abandoned."},
+	CodeUpstreamUnavailable: {http.StatusBadGateway, "An upstream service could not be reached."},
+	CodeUnavailable:         {http.StatusServiceUnavailable, "The service cannot handle this request yet."},
+	CodeInternal:            {http.StatusInternalServerError, "The request could not be completed."},
+}
+
+// APIError is the response body. Every error this API answers with has this
+// shape, whichever handler produced it.
 type APIError struct {
-	Code    int    `json:"code"`
+	// Code is the stable identifier a client branches on.
+	Code Code `json:"code"`
+	// Status repeats the HTTP status, so a body kept apart from its response
+	// is still complete.
+	Status int `json:"status"`
+	// Message is written for a person and names no internal detail.
 	Message string `json:"message"`
-	Details string `json:"details,omitempty"` // Optional detailed error info
+	// RequestID ties the body to the log line that holds the real error.
+	RequestID string `json:"request_id,omitempty"`
 }
 
-// HandleAPIError logs and returns a standardized error response
-func HandleAPIError(c *gin.Context, statusCode int, message string, err error) {
-	// Log the error with details
-	if err != nil {
-		log.Printf("API Error: %s - %v", message, err)
+// requestIDKey is where the request id middleware leaves the id on the gin
+// context. It is defined here, and read by package api, so that the envelope
+// does not have to import the package that registers the routes.
+const requestIDKey = "request_id"
 
-		// Respond to the client with error details
-		c.JSON(statusCode, APIError{
-			Code:    statusCode,
-			Message: message,
-			Details: err.Error(),
-		})
-	} else {
-		// Log just the message if no specific error is provided
-		log.Printf("API Error: %s", message)
+// RequestIDKey returns the context key the request id is stored under.
+func RequestIDKey() string { return requestIDKey }
 
-		// Respond to the client without error details
-		c.JSON(statusCode, APIError{
-			Code:    statusCode,
-			Message: message,
-		})
+// RequestIDFrom reads the id this request was given, if it has one. Anything
+// logging about a request uses it, so the log line and the error body the
+// caller holds carry the same id.
+func RequestIDFrom(c *gin.Context) string {
+	if v, ok := c.Get(requestIDKey); ok {
+		if id, ok := v.(string); ok {
+			return id
+		}
 	}
+	return ""
 }
 
-// NotFound handles not found errors (404)
-func NotFound(c *gin.Context, resourceType, id string) {
-	message := resourceType + " not found"
+// Respond answers with the code's own status and message, logging err.
+func Respond(c *gin.Context, code Code, err error) {
+	respondFor(c, code, "", err)
+}
+
+// RespondMessage answers with the code's status and a message of the
+// caller's: use it where a handler can say something more useful than the
+// catalogue's default. The message is written into the body as given, so it
+// must be a literal or built only from values this service controls — never
+// from an error, a path or anything a caller sent.
+func RespondMessage(c *gin.Context, code Code, message string, err error) {
+	respondFor(c, code, message, err)
+}
+
+// respondFor writes the envelope and logs the error behind it.
+func respondFor(c *gin.Context, code Code, message string, err error) {
+	def, ok := catalogue[code]
+	if !ok {
+		code = CodeInternal
+		def = catalogue[CodeInternal]
+	}
+	if message == "" {
+		message = def.message
+	}
+
+	id := RequestIDFrom(c)
+
+	attrs := []any{
+		slog.String("code", string(code)),
+		slog.Int("status", def.status),
+		slog.String("method", c.Request.Method),
+		slog.String("path", c.Request.URL.Path),
+	}
 	if id != "" {
-		message += ": " + id
+		attrs = append(attrs, slog.String("request_id", id))
 	}
-
-	HandleAPIError(c, http.StatusNotFound, message, nil)
-}
-
-// BadRequest handles bad request errors (400)
-func BadRequest(c *gin.Context, message string, err error) {
-	HandleAPIError(c, http.StatusBadRequest, message, err)
-}
-
-// ServerError handles internal server errors (500)
-func ServerError(c *gin.Context, message string, err error) {
-	HandleAPIError(c, http.StatusInternalServerError, message, err)
-}
-
-// Unauthorized handles unauthorized errors (401)
-func Unauthorized(c *gin.Context, message string) {
-	if message == "" {
-		message = "Unauthorized access"
+	if err != nil {
+		attrs = append(attrs, slog.String("error", err.Error()))
 	}
-	HandleAPIError(c, http.StatusUnauthorized, message, nil)
+	slog.Error(message, attrs...)
+
+	c.AbortWithStatusJSON(def.status, APIError{
+		Code:      code,
+		Status:    def.status,
+		Message:   message,
+		RequestID: id,
+	})
 }
 
-// Forbidden handles forbidden errors (403)
-func Forbidden(c *gin.Context, message string) {
-	if message == "" {
-		message = "Access forbidden"
+// CodeFor maps an HTTP status to the code that carries it. It exists for the
+// handlers that still choose a status directly; the status it was given is
+// not used, so a status with no code of its own answers as internal rather
+// than inventing a fifth way to describe a failure.
+func CodeFor(status int) Code {
+	switch status {
+	case http.StatusBadRequest:
+		return CodeInvalidRequest
+	case http.StatusNotFound:
+		return CodeNotFound
+	case http.StatusConflict:
+		return CodeConflict
+	case http.StatusUnprocessableEntity:
+		return CodeUnprocessable
+	case http.StatusRequestEntityTooLarge:
+		return CodePayloadTooLarge
+	case http.StatusGatewayTimeout:
+		return CodeTimeout
+	case http.StatusBadGateway:
+		return CodeUpstreamUnavailable
+	case http.StatusServiceUnavailable:
+		return CodeUnavailable
+	default:
+		return CodeInternal
 	}
-	HandleAPIError(c, http.StatusForbidden, message, nil)
-}
-
-// Conflict handles conflict errors (409)
-func Conflict(c *gin.Context, message string, err error) {
-	HandleAPIError(c, http.StatusConflict, message, err)
-}
-
-// UnprocessableEntity handles validation errors (422)
-func UnprocessableEntity(c *gin.Context, message string, err error) {
-	HandleAPIError(c, http.StatusUnprocessableEntity, message, err)
-}
-
-// ServiceUnavailable handles service unavailable errors (503)
-func ServiceUnavailable(c *gin.Context, message string, err error) {
-	HandleAPIError(c, http.StatusServiceUnavailable, message, err)
 }

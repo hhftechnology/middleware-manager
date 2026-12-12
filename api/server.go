@@ -13,6 +13,7 @@ import (
 
 	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
+	apierrors "github.com/hhftechnology/middleware-manager/api/errors"
 	"github.com/hhftechnology/middleware-manager/api/handlers"
 	"github.com/hhftechnology/middleware-manager/database"
 	"github.com/hhftechnology/middleware-manager/services"
@@ -314,7 +315,7 @@ func (s *Server) setupRoutes(uiPath string) {
 	// changes what /some/page returns, not whether /api/nope is still JSON.
 	s.router.NoRoute(func(c *gin.Context) {
 		if isAPIPath(c.Request.URL.Path) {
-			c.JSON(http.StatusNotFound, gin.H{"error": "API endpoint not found"})
+			apierrors.RespondMessage(c, apierrors.CodeNotFound, "No API endpoint matches this path.", nil)
 			return
 		}
 		if ui == nil {

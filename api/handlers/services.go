@@ -117,7 +117,7 @@ func (h *ServiceHandler) CreateService(c *gin.Context) {
 	}
 
 	if err := c.ShouldBindJSON(&service); err != nil {
-		ResponseWithError(c, http.StatusBadRequest, fmt.Sprintf("Invalid request: %v", err))
+		ResponseWithErrorFor(c, http.StatusBadRequest, "The request body is not valid.", err)
 		return
 	}
 
@@ -250,7 +250,7 @@ func (h *ServiceHandler) UpdateService(c *gin.Context) {
 	}
 
 	if err := c.ShouldBindJSON(&service); err != nil {
-		ResponseWithError(c, http.StatusBadRequest, fmt.Sprintf("Invalid request: %v", err))
+		ResponseWithErrorFor(c, http.StatusBadRequest, "The request body is not valid.", err)
 		return
 	}
 
@@ -450,7 +450,7 @@ func (h *ServiceHandler) AssignServiceToResource(c *gin.Context) {
 	}
 
 	if err := c.ShouldBindJSON(&input); err != nil {
-		ResponseWithError(c, http.StatusBadRequest, fmt.Sprintf("Invalid request: %v", err))
+		ResponseWithErrorFor(c, http.StatusBadRequest, "The request body is not valid.", err)
 		return
 	}
 

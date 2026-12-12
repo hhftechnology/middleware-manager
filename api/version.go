@@ -2,11 +2,13 @@ package api
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"runtime"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	apierrors "github.com/hhftechnology/middleware-manager/api/errors"
 	"github.com/hhftechnology/middleware-manager/internal/buildinfo"
 )
 
@@ -45,9 +47,21 @@ func (s *Server) ready(c *gin.Context) {
 	checks := gin.H{}
 	ok := true
 
-	if err := s.db.PingContext(ctx); err != nil {
-		checks["database"] = err.Error()
+	// Each check reports "ok" or "failed" and nothing more. The reason goes to
+	// the log with the request id: this endpoint is unauthenticated, and the
+	// reasons here name the data source's address and the database's path.
+	fail := func(check string, err error) {
+		checks[check] = "failed"
 		ok = false
+		slog.Error("readiness check failed",
+			slog.String("check", check),
+			slog.String("request_id", apierrors.RequestIDFrom(c)),
+			slog.String("error", err.Error()),
+		)
+	}
+
+	if err := s.db.PingContext(ctx); err != nil {
+		fail("database", err)
 	} else {
 		checks["database"] = "ok"
 	}
@@ -55,12 +69,10 @@ func (s *Server) ready(c *gin.Context) {
 	source, err := s.configManager.GetActiveDataSourceConfig()
 	switch {
 	case err != nil:
-		checks["data_source"] = err.Error()
-		ok = false
+		fail("data_source", err)
 	default:
 		if err := s.configManager.TestDataSourceConnection(source); err != nil {
-			checks["data_source"] = err.Error()
-			ok = false
+			fail("data_source", err)
 		} else {
 			checks["data_source"] = "ok"
 		}

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
+	apierrors "github.com/hhftechnology/middleware-manager/api/errors"
 )
 
 // newMiddlewareTestRouter builds a router carrying the cross-cutting
@@ -27,10 +28,10 @@ func newMiddlewareTestRouter(t *testing.T) *gin.Engine {
 			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": err.Error()})
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"read": len(body), "request_id": RequestIDFrom(c)})
+		c.JSON(http.StatusOK, gin.H{"read": len(body), "request_id": apierrors.RequestIDFrom(c)})
 	})
 	r.GET("/api/middlewares", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{"request_id": RequestIDFrom(c)})
+		c.JSON(http.StatusOK, gin.H{"request_id": apierrors.RequestIDFrom(c)})
 	})
 	return r
 }

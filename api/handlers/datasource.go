@@ -1,7 +1,9 @@
 package handlers
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net/http"
 
@@ -57,7 +59,7 @@ func (h *DataSourceHandler) GetDataSources(c *gin.Context) {
 func (h *DataSourceHandler) GetActiveDataSource(c *gin.Context) {
 	sourceConfig, err := h.ConfigManager.GetActiveDataSourceConfig()
 	if err != nil {
-		ResponseWithError(c, http.StatusInternalServerError, err.Error())
+		ResponseWithErrorFor(c, http.StatusInternalServerError, "The active data source could not be read.", err)
 		return
 	}
 
@@ -74,12 +76,12 @@ func (h *DataSourceHandler) SetActiveDataSource(c *gin.Context) {
 	}
 
 	if err := c.ShouldBindJSON(&request); err != nil {
-		ResponseWithError(c, http.StatusBadRequest, "Invalid request: "+err.Error())
+		ResponseWithErrorFor(c, http.StatusBadRequest, "The request body is not valid.", err)
 		return
 	}
 
 	if err := h.ConfigManager.SetActiveDataSource(request.Name); err != nil {
-		ResponseWithError(c, http.StatusBadRequest, err.Error())
+		ResponseWithErrorFor(c, http.StatusBadRequest, "That data source cannot be made active.", err)
 		return
 	}
 
@@ -103,17 +105,17 @@ func (h *DataSourceHandler) UpdateDataSource(c *gin.Context) {
 
 	var config models.DataSourceConfig
 	if err := c.ShouldBindJSON(&config); err != nil {
-		ResponseWithError(c, http.StatusBadRequest, "Invalid request: "+err.Error())
+		ResponseWithErrorFor(c, http.StatusBadRequest, "The request body is not valid.", err)
 		return
 	}
 
 	if err := h.checkTarget(name, config.URL); err != nil {
-		ResponseWithError(c, http.StatusBadRequest, "The address is not an acceptable data source URL.")
+		ResponseWithErrorFor(c, http.StatusBadRequest, "The address is not an acceptable data source URL.", err)
 		return
 	}
 
 	if err := h.ConfigManager.UpdateDataSource(name, config); err != nil {
-		ResponseWithError(c, http.StatusBadRequest, err.Error())
+		ResponseWithErrorFor(c, http.StatusBadRequest, "The data source could not be updated.", err)
 		return
 	}
 
@@ -143,7 +145,7 @@ func (h *DataSourceHandler) TestDataSourceConnection(c *gin.Context) {
 
 	var config models.DataSourceConfig
 	if err := c.ShouldBindJSON(&config); err != nil {
-		if err.Error() == "EOF" {
+		if errors.Is(err, io.EOF) {
 			// Request body is empty, try to get existing config
 			sources := h.ConfigManager.GetDataSources()
 			if source, ok := sources[name]; ok {
@@ -153,7 +155,7 @@ func (h *DataSourceHandler) TestDataSourceConnection(c *gin.Context) {
 				return
 			}
 		} else {
-			ResponseWithError(c, http.StatusBadRequest, fmt.Sprintf("Invalid request: %v", err))
+			ResponseWithErrorFor(c, http.StatusBadRequest, "The request body is not valid.", err)
 			return
 		}
 	}

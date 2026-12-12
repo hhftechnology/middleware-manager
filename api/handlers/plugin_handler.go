@@ -260,7 +260,7 @@ type InstallPluginBody struct {
 func (h *PluginHandler) InstallPlugin(c *gin.Context) {
 	var body InstallPluginBody
 	if err := c.ShouldBindJSON(&body); err != nil {
-		ResponseWithError(c, http.StatusBadRequest, fmt.Sprintf("Invalid request body: %v", err))
+		ResponseWithErrorFor(c, http.StatusBadRequest, "The request body is not valid.", err)
 		return
 	}
 
@@ -319,7 +319,7 @@ func (h *PluginHandler) InstallPlugin(c *gin.Context) {
 
 	if err := h.writeTraefikStaticConfig(cleanPath, traefikStaticConfig); err != nil {
 		LogError("writing traefik static config", err)
-		ResponseWithError(c, http.StatusInternalServerError, err.Error())
+		ResponseWithErrorFor(c, http.StatusInternalServerError, "The Traefik static configuration could not be written.", err)
 		return
 	}
 
@@ -346,7 +346,7 @@ type RemovePluginBody struct {
 func (h *PluginHandler) RemovePlugin(c *gin.Context) {
 	var body RemovePluginBody
 	if err := c.ShouldBindJSON(&body); err != nil {
-		ResponseWithError(c, http.StatusBadRequest, fmt.Sprintf("Invalid request body: %v", err))
+		ResponseWithErrorFor(c, http.StatusBadRequest, "The request body is not valid.", err)
 		return
 	}
 
@@ -395,7 +395,7 @@ func (h *PluginHandler) RemovePlugin(c *gin.Context) {
 
 	if err := h.writeTraefikStaticConfig(cleanPath, traefikStaticConfig); err != nil {
 		LogError("writing traefik static config after removal", err)
-		ResponseWithError(c, http.StatusInternalServerError, err.Error())
+		ResponseWithErrorFor(c, http.StatusInternalServerError, "The Traefik static configuration could not be written.", err)
 		return
 	}
 
@@ -433,7 +433,7 @@ type UpdatePathBody struct {
 func (h *PluginHandler) UpdateTraefikStaticConfigPath(c *gin.Context) {
 	var body UpdatePathBody
 	if err := c.ShouldBindJSON(&body); err != nil {
-		ResponseWithError(c, http.StatusBadRequest, fmt.Sprintf("Invalid request body: %v", err))
+		ResponseWithErrorFor(c, http.StatusBadRequest, "The request body is not valid.", err)
 		return
 	}
 
@@ -500,7 +500,7 @@ func (h *PluginHandler) GetPluginUsage(c *gin.Context) {
 
 	plugins, err := h.pluginFetcher.FetchPlugins(ctx)
 	if err != nil {
-		ResponseWithError(c, http.StatusInternalServerError, fmt.Sprintf("Failed to fetch plugins: %v", err))
+		ResponseWithErrorFor(c, http.StatusInternalServerError, "The installed plugins could not be read.", err)
 		return
 	}
 
@@ -621,7 +621,7 @@ func (h *PluginHandler) GetPluginCatalogue(c *gin.Context) {
 	plugins, err := services.FetchPluginCatalogue(ctx)
 	if err != nil {
 		log.Printf("Error fetching plugin catalogue: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, fmt.Sprintf("Failed to fetch plugin catalogue: %v", err))
+		ResponseWithErrorFor(c, http.StatusInternalServerError, "The plugin catalogue could not be fetched.", err)
 		return
 	}
 

@@ -1,9 +1,11 @@
 package handlers
 
 import (
+	"log/slog"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
+	apierrors "github.com/hhftechnology/middleware-manager/api/errors"
 	"github.com/hhftechnology/middleware-manager/services"
 )
 
@@ -25,10 +27,12 @@ func NewProxyHandler(configProxy *services.ConfigProxy) *ProxyHandler {
 func (h *ProxyHandler) GetTraefikConfig(c *gin.Context) {
 	config, err := h.ConfigProxy.GetMergedConfig(c.Request.Context())
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error":   "Failed to get Traefik configuration",
-			"details": err.Error(),
-		})
+		// The reason is logged, not answered with. Traefik polls this
+		// endpoint, and so can anything else that reaches the port: the error
+		// behind a failure here names the upstream's address and, when the
+		// upstream refused, what it said.
+		apierrors.RespondMessage(c, apierrors.CodeUpstreamUnavailable,
+			"The Traefik configuration could not be assembled.", err)
 		return
 	}
 
@@ -52,21 +56,25 @@ func (h *ProxyHandler) GetProxyStatus(c *gin.Context) {
 	// Try to get config to check if everything is working
 	_, err := h.ConfigProxy.GetMergedConfig(c.Request.Context())
 
-	status := "healthy"
-	var errorMsg string
 	if err != nil {
-		status = "unhealthy"
-		errorMsg = err.Error()
+		// Unhealthy is reported as a 200 with a status field, because this
+		// endpoint answers "how is the proxy" rather than "did this request
+		// work", and a monitor reading it needs the answer either way. The
+		// reason goes to the log for the same reason as in GetTraefikConfig:
+		// it names the upstream.
+		slog.Error("config proxy is unhealthy",
+			slog.String("request_id", apierrors.RequestIDFrom(c)),
+			slog.String("error", err.Error()),
+		)
+		c.JSON(http.StatusOK, gin.H{
+			"status":  "unhealthy",
+			"message": "The configuration could not be assembled. See the service log for the reason.",
+		})
+		return
 	}
 
-	response := gin.H{
-		"status":  status,
+	c.JSON(http.StatusOK, gin.H{
+		"status":  "healthy",
 		"message": "Config proxy is operational",
-	}
-
-	if errorMsg != "" {
-		response["error"] = errorMsg
-	}
-
-	c.JSON(http.StatusOK, response)
+	})
 }

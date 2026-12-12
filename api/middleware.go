@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	apierrors "github.com/hhftechnology/middleware-manager/api/errors"
 )
 
 // requestIDHeader is both read and written: a reverse proxy in front of this
@@ -15,8 +16,9 @@ import (
 const requestIDHeader = "X-Request-ID"
 
 // requestIDKey is where the id lives on the gin context, for handlers and the
-// logger to read.
-const requestIDKey = "request_id"
+// logger to read. api/errors owns the name: the error envelope writes the id
+// into every error body, and it must do so without importing this package.
+var requestIDKey = apierrors.RequestIDKey()
 
 // maxRequestIDLength caps what is accepted from a caller. An id is echoed into
 // response headers and log lines, so an unbounded one is a way to write
@@ -83,16 +85,6 @@ func newRequestID() string {
 		return ""
 	}
 	return hex.EncodeToString(buf[:])
-}
-
-// RequestIDFrom returns the id given to this request, or the empty string.
-func RequestIDFrom(c *gin.Context) string {
-	if v, ok := c.Get(requestIDKey); ok {
-		if id, ok := v.(string); ok {
-			return id
-		}
-	}
-	return ""
 }
 
 // securityHeaders sets the response headers that limit what a browser will do

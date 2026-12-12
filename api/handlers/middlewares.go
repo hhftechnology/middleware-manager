@@ -100,7 +100,7 @@ func (h *MiddlewareHandler) CreateMiddleware(c *gin.Context) {
 	}
 
 	if err := c.ShouldBindJSON(&middleware); err != nil {
-		ResponseWithError(c, http.StatusBadRequest, fmt.Sprintf("Invalid request: %v", err))
+		ResponseWithErrorFor(c, http.StatusBadRequest, "The request body is not valid.", err)
 		return
 	}
 
@@ -229,7 +229,7 @@ func (h *MiddlewareHandler) UpdateMiddleware(c *gin.Context) {
 	}
 
 	if err := c.ShouldBindJSON(&middleware); err != nil {
-		ResponseWithError(c, http.StatusBadRequest, fmt.Sprintf("Invalid request: %v", err))
+		ResponseWithErrorFor(c, http.StatusBadRequest, "The request body is not valid.", err)
 		return
 	}
 

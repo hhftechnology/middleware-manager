@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log"
 	"net/http"
 	"time"
@@ -35,7 +34,7 @@ func (h *ConfigHandler) UpdateRouterPriority(c *gin.Context) {
 	}
 
 	if err := c.ShouldBindJSON(&input); err != nil {
-		ResponseWithError(c, http.StatusBadRequest, fmt.Sprintf("Invalid request: %v", err))
+		ResponseWithErrorFor(c, http.StatusBadRequest, "The request body is not valid.", err)
 		return
 	}
 
@@ -121,7 +120,7 @@ func (h *ConfigHandler) UpdateHTTPConfig(c *gin.Context) {
 	}
 
 	if err := c.ShouldBindJSON(&input); err != nil {
-		ResponseWithError(c, http.StatusBadRequest, fmt.Sprintf("Invalid request: %v", err))
+		ResponseWithErrorFor(c, http.StatusBadRequest, "The request body is not valid.", err)
 		return
 	}
 
@@ -213,7 +212,7 @@ func (h *ConfigHandler) UpdateTLSConfig(c *gin.Context) {
 	}
 
 	if err := c.ShouldBindJSON(&input); err != nil {
-		ResponseWithError(c, http.StatusBadRequest, fmt.Sprintf("Invalid request: %v", err))
+		ResponseWithErrorFor(c, http.StatusBadRequest, "The request body is not valid.", err)
 		return
 	}
 
@@ -302,7 +301,7 @@ func (h *ConfigHandler) UpdateTCPConfig(c *gin.Context) {
 	}
 
 	if err := c.ShouldBindJSON(&input); err != nil {
-		ResponseWithError(c, http.StatusBadRequest, fmt.Sprintf("Invalid request: %v", err))
+		ResponseWithErrorFor(c, http.StatusBadRequest, "The request body is not valid.", err)
 		return
 	}
 
@@ -403,7 +402,7 @@ func (h *ConfigHandler) UpdateMTLSConfig(c *gin.Context) {
 	}
 
 	if err := c.ShouldBindJSON(&input); err != nil {
-		ResponseWithError(c, http.StatusBadRequest, fmt.Sprintf("Invalid request: %v", err))
+		ResponseWithErrorFor(c, http.StatusBadRequest, "The request body is not valid.", err)
 		return
 	}
 
@@ -531,7 +530,7 @@ func (h *ConfigHandler) UpdateMTLSWhitelistConfig(c *gin.Context) {
 	}
 
 	if err := c.ShouldBindJSON(&input); err != nil {
-		ResponseWithError(c, http.StatusBadRequest, fmt.Sprintf("Invalid request: %v", err))
+		ResponseWithErrorFor(c, http.StatusBadRequest, "The request body is not valid.", err)
 		return
 	}
 
@@ -558,7 +557,7 @@ func (h *ConfigHandler) UpdateMTLSWhitelistConfig(c *gin.Context) {
 		if data, err := json.Marshal(input.Rules); err == nil {
 			rulesJSON = string(data)
 		} else {
-			ResponseWithError(c, http.StatusBadRequest, fmt.Sprintf("Invalid rules: %v", err))
+			ResponseWithErrorFor(c, http.StatusBadRequest, "The rules field is not valid.", err)
 			return
 		}
 	}
@@ -568,7 +567,7 @@ func (h *ConfigHandler) UpdateMTLSWhitelistConfig(c *gin.Context) {
 		if data, err := json.Marshal(input.RequestHeaders); err == nil {
 			requestHeadersJSON = string(data)
 		} else {
-			ResponseWithError(c, http.StatusBadRequest, fmt.Sprintf("Invalid request_headers: %v", err))
+			ResponseWithErrorFor(c, http.StatusBadRequest, "The request_headers field is not valid.", err)
 			return
 		}
 	}
@@ -578,7 +577,7 @@ func (h *ConfigHandler) UpdateMTLSWhitelistConfig(c *gin.Context) {
 		if data, err := json.Marshal(input.ExternalData); err == nil {
 			externalDataJSON = string(data)
 		} else {
-			ResponseWithError(c, http.StatusBadRequest, fmt.Sprintf("Invalid external_data: %v", err))
+			ResponseWithErrorFor(c, http.StatusBadRequest, "The external_data field is not valid.", err)
 			return
 		}
 	}
@@ -660,7 +659,7 @@ func (h *ConfigHandler) UpdateHeadersConfig(c *gin.Context) {
 	}
 
 	if err := c.ShouldBindJSON(&input); err != nil {
-		ResponseWithError(c, http.StatusBadRequest, fmt.Sprintf("Invalid request: %v", err))
+		ResponseWithErrorFor(c, http.StatusBadRequest, "The request body is not valid.", err)
 		return
 	}
 

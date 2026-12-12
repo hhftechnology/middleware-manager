@@ -139,7 +139,7 @@ func (h *SecurityHandler) DisableSecureHeaders(c *gin.Context) {
 func (h *SecurityHandler) UpdateSecureHeadersConfig(c *gin.Context) {
 	var input models.SecureHeadersConfig
 	if err := c.ShouldBindJSON(&input); err != nil {
-		ResponseWithError(c, http.StatusBadRequest, "Invalid request: "+err.Error())
+		ResponseWithErrorFor(c, http.StatusBadRequest, "The request body is not valid.", err)
 		return
 	}
 
@@ -172,7 +172,7 @@ func (h *SecurityHandler) UpdateSecureHeadersConfig(c *gin.Context) {
 func (h *SecurityHandler) CheckMiddlewareDuplicates(c *gin.Context) {
 	var req models.DuplicateCheckRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
-		ResponseWithError(c, http.StatusBadRequest, "Invalid request: "+err.Error())
+		ResponseWithErrorFor(c, http.StatusBadRequest, "The request body is not valid.", err)
 		return
 	}
 
@@ -191,7 +191,7 @@ func (h *SecurityHandler) UpdateResourceTLSHardening(c *gin.Context) {
 
 	var input models.UpdateResourceSecurityRequest
 	if err := c.ShouldBindJSON(&input); err != nil {
-		ResponseWithError(c, http.StatusBadRequest, "Invalid request: "+err.Error())
+		ResponseWithErrorFor(c, http.StatusBadRequest, "The request body is not valid.", err)
 		return
 	}
 
@@ -245,7 +245,7 @@ func (h *SecurityHandler) UpdateResourceSecureHeaders(c *gin.Context) {
 
 	var input models.UpdateResourceSecurityRequest
 	if err := c.ShouldBindJSON(&input); err != nil {
-		ResponseWithError(c, http.StatusBadRequest, "Invalid request: "+err.Error())
+		ResponseWithErrorFor(c, http.StatusBadRequest, "The request body is not valid.", err)
 		return
 	}
 
