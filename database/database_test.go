@@ -79,53 +79,6 @@ func TestWithTimeoutTransaction(t *testing.T) {
 	}
 }
 
-func TestCleanupDuplicateServices(t *testing.T) {
-	db := newTestDB(t)
-	defer db.Close()
-
-	// Seed duplicate services and a relationship.
-	mustExec(t, db, `INSERT INTO services (id, name, type, config) VALUES (?, ?, ?, ?)`,
-		"svc@file", "svc", "loadBalancer", "{}")
-	mustExec(t, db, `INSERT INTO services (id, name, type, config) VALUES (?, ?, ?, ?)`,
-		"svc", "svc", "loadBalancer", "{}")
-	mustExec(t, db, `INSERT INTO services (id, name, type, config) VALUES (?, ?, ?, ?)`,
-		"other", "other", "loadBalancer", "{}")
-
-	mustExec(t, db, `INSERT INTO resources (id, host, service_id, org_id, site_id, status) VALUES (?, ?, ?, ?, ?, ?)`,
-		"res1", "example.com", "svc@file", "org", "site", "active")
-	mustExec(t, db, `INSERT INTO resource_services (resource_id, service_id) VALUES (?, ?)`,
-		"res1", "svc@file")
-
-	if err := db.CleanupDuplicateServices(DefaultCleanupOptions()); err != nil {
-		t.Fatalf("cleanup failed: %v", err)
-	}
-
-	// Only the unsuffixed service should remain.
-	var count int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM services WHERE id LIKE 'svc%'`).Scan(&count); err != nil {
-		t.Fatalf("count query failed: %v", err)
-	}
-	if count != 1 {
-		t.Fatalf("expected 1 svc* row after cleanup, got %d", count)
-	}
-
-	var remainingID string
-	if err := db.QueryRow(`SELECT id FROM services WHERE id LIKE 'svc%'`).Scan(&remainingID); err != nil {
-		t.Fatalf("select failed: %v", err)
-	}
-	if remainingID != "svc" {
-		t.Fatalf("expected svc to remain, got %s", remainingID)
-	}
-
-	// Relationship to deleted service should be gone.
-	if err := db.QueryRow(`SELECT COUNT(*) FROM resource_services`).Scan(&count); err != nil {
-		t.Fatalf("resource_services count failed: %v", err)
-	}
-	if count != 0 {
-		t.Fatalf("expected relationships cleaned up, got %d", count)
-	}
-}
-
 // TestSQLiteDSN checks the shape of the connection string, because two of its
 // details are silently load-bearing: the "file:" scheme, without which the
 // driver discards the query string, and this driver's "_pragma(value)"

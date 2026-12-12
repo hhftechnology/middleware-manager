@@ -31,7 +31,8 @@ func DefaultCleanupOptions() CleanupOptions {
 	}
 }
 
-// Add this function locally if util package doesn't exist
+// normalizeID returns the part of a service id before its provider suffix,
+// which is what two duplicate services share.
 func normalizeID(id string) string {
 	// Extract the base name (everything before the first @)
 	baseName := id
@@ -41,14 +42,18 @@ func normalizeID(id string) string {
 	return baseName
 }
 
-// CleanupDuplicateServices - CORRECTED VERSION
+// CleanupDuplicateServices removes services that differ only by provider
+// suffix, keeping one per base name. A resource assigned to a removed
+// duplicate is moved to the service that stays.
 func (db *DB) CleanupDuplicateServices(opts CleanupOptions) error {
 	if opts.LogLevel >= 1 {
 		log.Println("Starting cleanup of duplicate services...")
 	}
 
 	// Get all services
-	rows, err := db.Query("SELECT id, name, type, config FROM services")
+	// Ordered, so that which of two equally good duplicates is kept does not
+	// depend on the order rows happen to come back in.
+	rows, err := db.Query("SELECT id, name, type, config FROM services ORDER BY id")
 	if err != nil {
 		return fmt.Errorf("failed to query services: %w", err)
 	}
@@ -70,7 +75,7 @@ func (db *DB) CleanupDuplicateServices(opts CleanupOptions) error {
 		}
 
 		// Get normalized ID
-		normalizedID := normalizeID(id) // Use local function instead of util.NormalizeID
+		normalizedID := normalizeID(id)
 
 		// If we've already seen this normalized ID, check which one to keep
 		if existing, found := uniqueServices[normalizedID]; found {
@@ -159,6 +164,16 @@ func (db *DB) CleanupDuplicateServices(opts CleanupOptions) error {
 
 			batch := servicesToDelete[i:end]
 
+			// Move each assignment to the service that stays before the
+			// duplicate goes. OR IGNORE covers a resource already assigned
+			// to both; its leftover row is removed with the duplicate.
+			for _, id := range batch {
+				keeper := uniqueServices[normalizeID(id)].ID
+				if _, err := tx.Exec("UPDATE OR IGNORE resource_services SET service_id = ? WHERE service_id = ?", keeper, id); err != nil {
+					return fmt.Errorf("failed to move assignments from service %s to %s: %w", id, keeper, err)
+				}
+			}
+
 			// Use batch DELETE with IN clause for better performance
 			if len(batch) > 1 {
 				placeholders := strings.Repeat("?,", len(batch)-1) + "?"
@@ -211,7 +226,9 @@ func (db *DB) CleanupDuplicateResources(opts CleanupOptions) error {
 	}
 
 	// Get all resources
-	rows, err := db.Query("SELECT id, host, service_id, status FROM resources")
+	// Ordered for the same reason as the services: ties are broken by
+	// position, and the position has to be the same on every start.
+	rows, err := db.Query("SELECT id, host, service_id, status FROM resources ORDER BY id")
 	if err != nil {
 		return fmt.Errorf("failed to query resources: %w", err)
 	}

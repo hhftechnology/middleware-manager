@@ -74,6 +74,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Stopping a watcher twice at once can no longer panic. The service watcher tested a flag and then closed its channel, which closes the same channel twice if two goroutines arrive together.
 - Turning secure headers on or off for a resource that does not exist answers 404. It used to answer 200 having changed nothing, so the screen showed a setting that was never stored.
 - A client certificate bundle downloads under its own name whatever that name contains. The name went into the `Content-Disposition` header unquoted, so one with a quote or a semicolon in it produced a header browsers could not read or read as a different filename; it is now encoded as the header format requires.
+- A resource keeps its custom service when the startup cleanup merges duplicate services. The cleanup deleted every assignment that pointed at the copy it removed, so a service chosen in the UI was silently dropped on the next start; the assignment now moves to the copy that stays.
+- The startup cleanup keeps the same copy of a duplicate service or resource on every start. When two copies were equally good, the one kept was whichever the database happened to return first; it is now the one whose id sorts first.
 
 ### Security
 
