@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"reflect"
 	"sort"
+	"strings"
 
 	"gopkg.in/yaml.v3"
 )
@@ -22,7 +23,41 @@ func marshalStaticConfig(original []byte, config map[string]interface{}) ([]byte
 	if err := mergeNode(doc.Content[0], config); err != nil {
 		return nil, err
 	}
-	return encodeYAML(&doc)
+	out, err := encodeYAML(&doc)
+	if err != nil {
+		return nil, err
+	}
+	return restoreBlankLines(original, out), nil
+}
+
+// restoreBlankLines puts back the empty lines the YAML encoder drops: where a
+// rendered line appears unchanged in the original after an empty line, the
+// empty line goes back in front of it. Lines are matched in order, so a line
+// that moved or changed simply gets none.
+func restoreBlankLines(original, rendered []byte) []byte {
+	orig := strings.Split(string(original), "\n")
+	lines := strings.Split(string(rendered), "\n")
+	var buf bytes.Buffer
+	next := 0
+	for i, line := range lines {
+		if strings.TrimSpace(line) != "" {
+			for j := next; j < len(orig); j++ {
+				if orig[j] != line {
+					continue
+				}
+				if j > 0 && strings.TrimSpace(orig[j-1]) == "" && i > 0 && strings.TrimSpace(lines[i-1]) != "" {
+					buf.WriteByte('\n')
+				}
+				next = j + 1
+				break
+			}
+		}
+		buf.WriteString(line)
+		if i < len(lines)-1 {
+			buf.WriteByte('\n')
+		}
+	}
+	return buf.Bytes()
 }
 
 func encodeYAML(v interface{}) ([]byte, error) {

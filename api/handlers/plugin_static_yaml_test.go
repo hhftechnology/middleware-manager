@@ -122,3 +122,22 @@ func TestMergeNodeHandlesTypeChangesAndDuplicates(t *testing.T) {
 		t.Errorf("unexpected merge result:\n%s", out)
 	}
 }
+
+func TestMarshalStaticConfigRoundTripIsByteIdentical(t *testing.T) {
+	cfg := decodeMap(t, []byte(commentedStatic))
+	out, err := marshalStaticConfig([]byte(commentedStatic), cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(out) != commentedStatic {
+		t.Errorf("an unchanged configuration was not written back as it was:\n%s", out)
+	}
+}
+
+func TestRestoreBlankLinesSkipsLinesThatMovedOrChanged(t *testing.T) {
+	original := "a: 1\n\nb: 2\n\nc: 3\n"
+	rendered := "a: 1\nc: 3\nb: 9\n"
+	if got := string(restoreBlankLines([]byte(original), []byte(rendered))); got != "a: 1\n\nc: 3\nb: 9\n" {
+		t.Errorf("got %q", got)
+	}
+}
