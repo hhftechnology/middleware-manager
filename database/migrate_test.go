@@ -202,3 +202,37 @@ func TestInitDB_CannotOpen(t *testing.T) {
 		})
 	}
 }
+
+// TestInitDB_MigrationsFile covers the schema file the service is shipped
+// with: without it, or with one that does not run, nothing may start.
+func TestInitDB_MigrationsFile(t *testing.T) {
+	cases := []struct {
+		name       string
+		contents   *string
+		wantSuffix string
+	}{
+		{name: "no schema file anywhere", wantSuffix: "migrations file not found"},
+		{name: "a schema file that does not run", contents: ptr("CREATE TABLE ("), wantSuffix: "failed to execute migrations"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			work := t.TempDir()
+			t.Chdir(work)
+			if tc.contents != nil {
+				if err := os.WriteFile(filepath.Join(work, "migrations.sql"), []byte(*tc.contents), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			db, err := InitDB(filepath.Join(t.TempDir(), "fresh.db"))
+			if err == nil {
+				_ = db.Close()
+				t.Fatal("InitDB succeeded without a usable schema")
+			}
+			if !strings.HasPrefix(err.Error(), "failed to run migrations") || !strings.Contains(err.Error(), tc.wantSuffix) {
+				t.Errorf("err = %v, want a migrations failure naming %q", err, tc.wantSuffix)
+			}
+		})
+	}
+}
+
+func ptr(s string) *string { return &s }

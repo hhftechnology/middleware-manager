@@ -1,6 +1,7 @@
 package database
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -159,4 +160,67 @@ func clearMigratedVersion(dbPath string) error {
 	defer db.Close()
 	_, err = db.Exec("DELETE FROM " + schemaMetaTable)
 	return err
+}
+
+// TestBackupBeforeMigrating_KeepsTheFirstCopy covers a release that crashed
+// after taking its backup and before recording that it had migrated: the next
+// start must keep the copy of the pre-upgrade data, not replace it.
+func TestBackupBeforeMigrating_KeepsTheFirstCopy(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "older.db")
+	writeOlderDatabase(t, dbPath, "")
+	earlier := backupPathFor(dbPath, buildinfo.Version, mustTime(t, "2026-01-02T03:04:05Z"))
+	if err := os.WriteFile(earlier, []byte("the first copy"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err := InitDB(dbPath)
+	if err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	defer db.Close()
+
+	if backups := listBackups(t, dir); len(backups) != 1 || backups[0] != filepath.Base(earlier) {
+		t.Errorf("backups = %v, want only %s", backups, filepath.Base(earlier))
+	}
+	if got, _ := os.ReadFile(earlier); string(got) != "the first copy" {
+		t.Errorf("the first copy was overwritten: %q", got)
+	}
+}
+
+// TestBackupBeforeMigrating_Failures covers the cases where no copy can be
+// taken: each must stop the upgrade with ErrBackupFailed rather than migrate
+// a database there is no way back from.
+func TestBackupBeforeMigrating_Failures(t *testing.T) {
+	dir := t.TempDir()
+	notADir := filepath.Join(dir, "a-file")
+	if err := os.WriteFile(notADir, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cases := []struct {
+		name   string
+		dbPath string
+		closed bool
+	}{
+		{name: "the database file cannot be looked at", dbPath: filepath.Join(notADir, "db.sqlite")},
+		{name: "the database cannot be read", dbPath: filepath.Join(dir, "a-file"), closed: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db := newTestDB(t)
+			if tc.closed {
+				_ = db.Close()
+			} else {
+				t.Cleanup(func() { _ = db.Close() })
+			}
+			path, err := backupBeforeMigrating(db.DB, tc.dbPath, "9.9.9")
+			if !errors.Is(err, ErrBackupFailed) {
+				t.Fatalf("err = %v, want ErrBackupFailed", err)
+			}
+			if path != "" {
+				t.Errorf("path = %q, want none", path)
+			}
+		})
+	}
 }
