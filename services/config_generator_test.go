@@ -1,9 +1,13 @@
 package services
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"gopkg.in/yaml.v3"
@@ -250,5 +254,158 @@ func TestConfigGeneratorWritesChainsByObjectName(t *testing.T) {
 		if refs[i] != want[i] {
 			t.Errorf("chain reference %d = %q, want %q", i, refs[i], want[i])
 		}
+	}
+}
+
+// TestConfigGeneratorWritesMTLSOptions checks the mTLS section of the written
+// file: nothing while mTLS is off or has no CA path, and once it is on, the
+// TLS options plus an mtls-auth middleware carrying each setting that is set.
+func TestConfigGeneratorWritesMTLSOptions(t *testing.T) {
+	type mtlsSection struct {
+		TLS struct {
+			Options map[string]map[string]interface{} `yaml:"options"`
+		} `yaml:"tls"`
+		HTTP struct {
+			Middlewares map[string]struct {
+				Plugin struct {
+					MTLSWhitelist map[string]interface{} `yaml:"mtlswhitelist"`
+				} `yaml:"plugin"`
+			} `yaml:"middlewares"`
+		} `yaml:"http"`
+	}
+
+	tests := []struct {
+		name       string
+		statements []string
+		wantErr    string
+		wantOn     bool
+		wantPlugin []string
+	}{
+		{name: "off by default"},
+		{name: "on without a CA path", statements: []string{`UPDATE mtls_config SET enabled = 1, ca_cert_path = ''`}},
+		{name: "no settings row", statements: []string{`DELETE FROM mtls_config`}},
+		{
+			name: "on with every setting",
+			statements: []string{`UPDATE mtls_config SET enabled = 1, ca_cert_path = '/certs/ca.pem',
+				middleware_rules = '[{"type":"header"}]', middleware_request_headers = '{"X-Cert":"[[.Cert.Subject.CommonName]]"}',
+				middleware_reject_message = 'go away', middleware_refresh_interval = 60`},
+			wantOn:     true,
+			wantPlugin: []string{"caFiles", "refreshInterval", "rejectMessage", "requestHeaders", "rules"},
+		},
+		{
+			name: "on with only the CA path",
+			statements: []string{`UPDATE mtls_config SET enabled = 1, ca_cert_path = '/certs/ca.pem',
+				middleware_rules = 'not json', middleware_request_headers = '{}',
+				middleware_reject_message = '', middleware_refresh_interval = 0`},
+			wantOn:     true,
+			wantPlugin: []string{"caFiles"},
+		},
+		{
+			name:       "settings table unreadable",
+			statements: []string{`DROP TABLE mtls_config`},
+			wantErr:    "failed to process mTLS options",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db := newTestDB(t)
+			for _, s := range tt.statements {
+				if _, err := db.Exec(s); err != nil {
+					t.Fatalf("%s: %v", s, err)
+				}
+			}
+			confDir := t.TempDir()
+			err := NewConfigGenerator(db, confDir, newTestConfigManager(t), true).generateConfig()
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("generateConfig() error = %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("generateConfig() error = %v", err)
+			}
+			written, err := os.ReadFile(filepath.Join(confDir, "resource-overrides.yml"))
+			if err != nil {
+				t.Fatalf("read generated config: %v", err)
+			}
+			var got mtlsSection
+			if err := yaml.Unmarshal(written, &got); err != nil {
+				t.Fatalf("unmarshal: %v\n%s", err, written)
+			}
+			_, hasOptions := got.TLS.Options["mtls-verify"]
+			mw, hasMiddleware := got.HTTP.Middlewares["mtls-auth"]
+			if hasOptions != tt.wantOn || hasMiddleware != tt.wantOn {
+				t.Fatalf("tls options %v, middleware %v, want both %v:\n%s", hasOptions, hasMiddleware, tt.wantOn, written)
+			}
+			if !tt.wantOn {
+				return
+			}
+			keys := slices.Sorted(maps.Keys(mw.Plugin.MTLSWhitelist))
+			if !slices.Equal(keys, tt.wantPlugin) {
+				t.Errorf("plugin settings = %v, want %v:\n%s", keys, tt.wantPlugin, written)
+			}
+			if got := mw.Plugin.MTLSWhitelist["refreshInterval"]; tt.wantPlugin[len(tt.wantPlugin)-1] == "rules" && got != "60s" {
+				t.Errorf("refreshInterval = %v, want 60s", got)
+			}
+		})
+	}
+}
+
+// TestConfigGeneratorStartRewritesOnEachTick checks the loop writes the file
+// once at start, rewrites it on the next tick after a change, stops when
+// asked, and gives up at once when it cannot create its directory.
+func TestConfigGeneratorStartRewritesOnEachTick(t *testing.T) {
+	overrides := func(t *testing.T, dir string) string {
+		t.Helper()
+		b, err := os.ReadFile(filepath.Join(dir, "resource-overrides.yml"))
+		if err != nil {
+			t.Fatalf("read generated config: %v", err)
+		}
+		return string(b)
+	}
+
+	tests := []struct {
+		name string
+		run  func(t *testing.T)
+	}{
+		{"a change is written on the next tick", func(t *testing.T) {
+			db := newTestDB(t)
+			dir := filepath.Join(t.TempDir(), "conf")
+			cg := NewConfigGenerator(db, dir, newTestConfigManager(t), true)
+			go cg.Start(time.Minute)
+			synctest.Wait()
+			if strings.Contains(overrides(t, dir), "tick-headers") {
+				t.Fatal("the middleware is in the file before it exists")
+			}
+			if _, err := db.Exec(`INSERT INTO middlewares (id, name, type, config) VALUES ('tick-headers', 'Tick', 'headers', '{}')`); err != nil {
+				t.Fatalf("insert middleware: %v", err)
+			}
+			time.Sleep(time.Minute)
+			synctest.Wait()
+			if !strings.Contains(overrides(t, dir), "tick-headers") {
+				t.Fatal("the next tick did not write the new middleware")
+			}
+			cg.Stop()
+			if taskRunning(cg.task) {
+				t.Error("the loop is still running after Stop()")
+			}
+		}},
+		{"a directory that cannot be made ends the loop", func(t *testing.T) {
+			blocker := filepath.Join(t.TempDir(), "file")
+			if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+				t.Fatalf("write blocker: %v", err)
+			}
+			cg := NewConfigGenerator(newTestDB(t), filepath.Join(blocker, "conf"), newTestConfigManager(t), true)
+			cg.Start(time.Minute)
+			if taskRunning(cg.task) {
+				t.Error("the loop is still running without its directory")
+			}
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			synctest.Test(t, tt.run)
+		})
 	}
 }

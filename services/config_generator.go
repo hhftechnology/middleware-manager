@@ -182,10 +182,8 @@ func (cg *ConfigGenerator) generateConfig() error {
 		return fmt.Errorf("failed to process mTLS options: %w", err)
 	}
 
-	processedConfig := preserveTraefikValues(config)
-
 	yamlNode := &yaml.Node{}
-	err := yamlNode.Encode(processedConfig)
+	err := yamlNode.Encode(config)
 	if err != nil {
 		return fmt.Errorf("failed to encode config to YAML node: %w", err)
 	}
@@ -228,8 +226,6 @@ func (cg *ConfigGenerator) processMiddlewares(config *TraefikConfig) error {
 	}
 	return nil
 }
-
-// In services/config_generator.go
 
 // processMTLSOptions adds TLS options and mtlswhitelist middleware for mTLS if globally enabled
 func (cg *ConfigGenerator) processMTLSOptions(config *TraefikConfig) error {
@@ -320,10 +316,6 @@ func (cg *ConfigGenerator) processMTLSOptions(config *TraefikConfig) error {
 	return nil
 }
 
-// --- Helper functions (isNumeric, preserveStringsInYamlNode, preserveTraefikValues, etc.) ---
-// These should be mostly the same as previously provided, ensure `models.ProcessMiddlewareConfig`
-// and `models.ProcessServiceConfig` are used where appropriate for type-specific logic.
-
 func (cg *ConfigGenerator) hasConfigurationChanged(newConfig []byte) bool {
 	if cg.lastConfig == nil || len(cg.lastConfig) != len(newConfig) || string(cg.lastConfig) != string(newConfig) {
 		cg.lastConfig = make([]byte, len(newConfig))
@@ -401,27 +393,4 @@ func containsSpecialStringField(fieldName string) bool {
 		}
 	}
 	return false
-}
-
-func preserveTraefikValues(data interface{}) interface{} {
-	// This function is now more about structural integrity than type coercion,
-	// as specific type processing is handled by models.ProcessMiddlewareConfig and models.ProcessServiceConfig.
-	// It can still be useful for deeply nested generic maps or arrays if they occur outside of those.
-	if data == nil {
-		return nil
-	}
-	switch v := data.(type) {
-	case map[string]interface{}:
-		for key, val := range v {
-			v[key] = preserveTraefikValues(val)
-		}
-		return v
-	case []interface{}:
-		for i, item := range v {
-			v[i] = preserveTraefikValues(item)
-		}
-		return v
-	default:
-		return v // Primitives (string, int, bool, float64) are returned as is.
-	}
 }

@@ -51,6 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Around a thousand lines of unreachable code: duplicate database accessors, two sets of transaction helpers, a parallel cleanup manager, the generator's abandoned router and service builders, unused identifier helpers, a service schema step that looked for a file no release has shipped, and a second creation of the external middleware table. Nothing on the Traefik configuration contract was touched.
 - Code only tests could reach: the in-memory cache package, the JSON conversion helpers, the HTTP router, middleware and service wrapper types, a second resource fetcher, the plugin catalogue page parser, two host extraction helpers, a duration-quote cleaner that no handler called, and the running flags the background tasks kept only for tests.
+- A helper in the file configuration writer that returned what it was given unchanged.
 
 - The `docs/` directory and the Next.js documentation site it built are gone; the README carries the quick start and the environment-variable reference, and maintainer documentation lives in a private repository.
 
