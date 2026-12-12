@@ -38,23 +38,28 @@ func stamps() {
 		if Commit != "" && BuildTime != "" {
 			return
 		}
-		info, ok := debug.ReadBuildInfo()
-		if !ok {
-			return
-		}
-		for _, setting := range info.Settings {
-			switch setting.Key {
-			case "vcs.revision":
-				if Commit == "" {
-					Commit = setting.Value
-				}
-			case "vcs.time":
-				if BuildTime == "" {
-					BuildTime = setting.Value
-				}
-			}
+		if info, ok := debug.ReadBuildInfo(); ok {
+			Commit, BuildTime = fromSettings(Commit, BuildTime, info.Settings)
 		}
 	})
+}
+
+// fromSettings fills whichever of commit and built the linker left empty
+// from the VCS settings Go recorded. A value the linker set always wins.
+func fromSettings(commit, built string, settings []debug.BuildSetting) (string, string) {
+	for _, setting := range settings {
+		switch setting.Key {
+		case "vcs.revision":
+			if commit == "" {
+				commit = setting.Value
+			}
+		case "vcs.time":
+			if built == "" {
+				built = setting.Value
+			}
+		}
+	}
+	return commit, built
 }
 
 // Revision returns the commit this binary was built from, or "unknown".

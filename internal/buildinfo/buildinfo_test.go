@@ -1,6 +1,7 @@
 package buildinfo
 
 import (
+	"runtime/debug"
 	"testing"
 )
 
@@ -33,5 +34,32 @@ func TestOrUnknown(t *testing.T) {
 	}
 	if got := orUnknown("abc1234"); got != "abc1234" {
 		t.Errorf("orUnknown(%q) = %q, want it unchanged", "abc1234", got)
+	}
+}
+
+func TestFromSettings(t *testing.T) {
+	recorded := []debug.BuildSetting{
+		{Key: "GOARCH", Value: "amd64"},
+		{Key: "vcs.revision", Value: "abc1234"},
+		{Key: "vcs.time", Value: "2026-12-11T10:00:00Z"},
+	}
+	cases := []struct {
+		name                  string
+		commit, built         string
+		settings              []debug.BuildSetting
+		wantCommit, wantBuilt string
+	}{
+		{"nothing stamped takes what Go recorded", "", "", recorded, "abc1234", "2026-12-11T10:00:00Z"},
+		{"a stamped commit wins", "linker", "", recorded, "linker", "2026-12-11T10:00:00Z"},
+		{"a stamped time wins", "", "linker-time", recorded, "abc1234", "linker-time"},
+		{"nothing recorded leaves both empty", "", "", nil, "", ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			commit, built := fromSettings(tc.commit, tc.built, tc.settings)
+			if commit != tc.wantCommit || built != tc.wantBuilt {
+				t.Errorf("fromSettings = (%q, %q), want (%q, %q)", commit, built, tc.wantCommit, tc.wantBuilt)
+			}
+		})
 	}
 }
