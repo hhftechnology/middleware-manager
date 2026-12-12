@@ -27,6 +27,7 @@ type Configuration struct {
 	PangolinAPIURL          string
 	TraefikAPIURL           string
 	TraefikConfDir          string
+	MTLSCertsRoot           string
 	DBPath                  string
 	Port                    string
 	UIPath                  string
@@ -216,6 +217,7 @@ func main() {
 		PangolinURL: cfg.PangolinAPIURL,
 
 		AllowLocalDataSources: cfg.AllowLocalDataSources,
+		MTLSCertsRoot:         cfg.MTLSCertsRoot,
 	}
 
 	server := api.NewServer(db, serverConfig, configManager, cfg.TraefikStaticConfigPath)
@@ -320,6 +322,9 @@ func loadConfiguration(debug bool) Configuration {
 		CORSOrigin:              getEnv("CORS_ORIGIN", ""),
 		AllowLocalDataSources:   allowLocalDataSources,
 		TraefikStaticConfigPath: getEnv("TRAEFIK_STATIC_CONFIG_PATH", "/etc/traefik/traefik.yml"),
+		// The certificates path is set through the API, so the directory it
+		// may name is fixed here, by the operator.
+		MTLSCertsRoot: getEnv("MTLS_CERTS_ROOT", "/etc/traefik"),
 	}
 }
 

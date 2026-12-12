@@ -1,12 +1,14 @@
 package services
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"database/sql"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"log"
 	"math/big"
@@ -16,12 +18,23 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/hhftechnology/middleware-manager/models"
+	"github.com/hhftechnology/middleware-manager/util"
 	"software.sslmate.com/src/go-pkcs12"
 )
+
+// ErrCertsPathRefused reports that a certificates path resolves outside the
+// directory the operator permitted for certificates.
+var ErrCertsPathRefused = errors.New("the certificates path is outside the permitted directory")
 
 // CertGenerator handles certificate generation and management
 type CertGenerator struct {
 	db *sql.DB
+	// certsRoot is the only directory certificate files may be written under.
+	// The certificates path arrives in an unauthenticated request body, so
+	// without a root any caller could have this process create directories
+	// and write files anywhere it has permission to. Empty refuses every
+	// write.
+	certsRoot string
 }
 
 // NewCertGenerator creates a new certificate generator
@@ -29,8 +42,30 @@ func NewCertGenerator(db *sql.DB) *CertGenerator {
 	return &CertGenerator{db: db}
 }
 
+// SetCertsRoot sets the directory certificate files must stay inside.
+func (cg *CertGenerator) SetCertsRoot(root string) {
+	cg.certsRoot = root
+}
+
+// certsDir resolves basePath inside the permitted root, so that every path
+// stored or written is one the guard has already accepted.
+func (cg *CertGenerator) certsDir(basePath string) (string, error) {
+	dir, err := util.ContainedPath(cg.certsRoot, basePath)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrCertsPathRefused, err)
+	}
+	return dir, nil
+}
+
 // GenerateCA creates a new Certificate Authority
 func (cg *CertGenerator) GenerateCA(req models.CreateCARequest, basePath string) (*models.MTLSConfig, error) {
+	// Checked before the key is generated, so a refused path costs nothing
+	// and nothing about it is stored.
+	basePath, err := cg.certsDir(basePath)
+	if err != nil {
+		return nil, err
+	}
+
 	// Set defaults
 	if req.ValidityDays <= 0 {
 		req.ValidityDays = 1825 // 5 years
@@ -504,7 +539,13 @@ func (cg *CertGenerator) DeleteClient(id string) error {
 
 // WriteCACertToFilesystem writes the CA certificate to the filesystem for Traefik
 func (cg *CertGenerator) WriteCACertToFilesystem(basePath string, caCertPEM []byte) error {
-	// Create directories
+	// A stored path is checked again here, because one saved before the guard
+	// existed, or under a different root, must not be written to either.
+	basePath, err := cg.certsDir(basePath)
+	if err != nil {
+		return err
+	}
+
 	caDir := filepath.Join(basePath, "ca")
 	if err := os.MkdirAll(caDir, 0755); err != nil {
 		return fmt.Errorf("failed to create CA directory: %w", err)
@@ -536,14 +577,20 @@ func (cg *CertGenerator) GetClientCount() (int, error) {
 }
 
 // UpdateCertsBasePath updates the base path for certificates
-func (cg *CertGenerator) UpdateCertsBasePath(basePath string) error {
-	_, err := cg.db.Exec(`
-		UPDATE mtls_config SET certs_base_path = ?, updated_at = ? WHERE id = 1
-	`, basePath, time.Now())
+// and returns the path as stored: cleaned and resolved inside the permitted
+// root. A path outside it is refused with ErrCertsPathRefused.
+func (cg *CertGenerator) UpdateCertsBasePath(ctx context.Context, basePath string) (string, error) {
+	dir, err := cg.certsDir(basePath)
 	if err != nil {
-		return fmt.Errorf("failed to update certs base path: %w", err)
+		return "", err
 	}
-	return nil
+	_, err = cg.db.ExecContext(ctx, `
+		UPDATE mtls_config SET certs_base_path = ?, updated_at = ? WHERE id = 1
+	`, dir, time.Now())
+	if err != nil {
+		return "", fmt.Errorf("failed to update certs base path: %w", err)
+	}
+	return dir, nil
 }
 
 // GetMiddlewareConfig retrieves the mTLS middleware plugin configuration

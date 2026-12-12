@@ -1,6 +1,10 @@
 package services
 
 import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/hhftechnology/middleware-manager/models"
@@ -148,21 +152,83 @@ func TestCertGenerator_GetClientCount_Empty(t *testing.T) {
 	}
 }
 
-// TestCertGenerator_UpdateCertsBasePath tests updating certs base path
+// TestCertGenerator_UpdateCertsBasePath pins the containment rule: the path
+// arrives in an unauthenticated request body and later decides where
+// directories are created and files written, so only a path inside the
+// operator's root is stored, and it is stored resolved.
 func TestCertGenerator_UpdateCertsBasePath(t *testing.T) {
-	db := newTestSQLDB(t)
-	cg := NewCertGenerator(db)
-
-	testPath := "/test/certs/path"
-	err := cg.UpdateCertsBasePath(testPath)
-	if err != nil {
-		t.Fatalf("UpdateCertsBasePath() error = %v", err)
+	root := t.TempDir()
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(root, "escape")); err != nil {
+		t.Fatalf("Symlink: %v", err)
 	}
 
-	// Verify it was updated
-	config, _ := cg.GetConfig()
-	if config.CertsBasePath != testPath {
-		t.Errorf("CertsBasePath = %q, want %q", config.CertsBasePath, testPath)
+	tests := []struct {
+		name      string
+		root      string
+		path      string
+		want      string
+		wantError bool
+	}{
+		{name: "an absolute path inside the root", root: root, path: filepath.Join(root, "certs"), want: filepath.Join(root, "certs")},
+		{name: "a relative path is taken inside the root", root: root, path: "certs", want: filepath.Join(root, "certs")},
+		{name: "a path that climbs out", root: root, path: "../elsewhere", wantError: true},
+		{name: "an absolute path elsewhere", root: root, path: outside, wantError: true},
+		{name: "a symlink that leaves the root", root: root, path: "escape/ca", wantError: true},
+		{name: "no root configured", root: "", path: filepath.Join(root, "certs"), wantError: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cg := NewCertGenerator(newTestSQLDB(t))
+			cg.SetCertsRoot(tt.root)
+
+			stored, err := cg.UpdateCertsBasePath(context.Background(), tt.path)
+			config, cfgErr := cg.GetConfig()
+			if cfgErr != nil {
+				t.Fatalf("GetConfig() error = %v", cfgErr)
+			}
+
+			if tt.wantError {
+				if !errors.Is(err, ErrCertsPathRefused) {
+					t.Fatalf("UpdateCertsBasePath() error = %v, want ErrCertsPathRefused", err)
+				}
+				if config.CertsBasePath == tt.path {
+					t.Errorf("a refused path was stored: %q", config.CertsBasePath)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("UpdateCertsBasePath() error = %v", err)
+			}
+			if stored != tt.want || config.CertsBasePath != tt.want {
+				t.Errorf("stored %q, returned %q, want %q", config.CertsBasePath, stored, tt.want)
+			}
+		})
+	}
+}
+
+// TestCertGenerator_WritesStayInsideTheRoot covers the two writers: a CA is
+// refused before any key is generated, and a path stored before the guard
+// existed is not written to when mTLS is enabled.
+func TestCertGenerator_WritesStayInsideTheRoot(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	cg := NewCertGenerator(newTestSQLDB(t))
+	cg.SetCertsRoot(root)
+
+	if _, err := cg.GenerateCA(models.CreateCARequest{CommonName: "Test CA", ValidityDays: 1}, outside); !errors.Is(err, ErrCertsPathRefused) {
+		t.Fatalf("GenerateCA() outside the root error = %v, want ErrCertsPathRefused", err)
+	}
+	if err := cg.WriteCACertToFilesystem(outside, []byte("pem")); !errors.Is(err, ErrCertsPathRefused) {
+		t.Fatalf("WriteCACertToFilesystem() outside the root error = %v, want ErrCertsPathRefused", err)
+	}
+	entries, err := os.ReadDir(outside)
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("something was written outside the root: %v", entries)
 	}
 }
 
@@ -255,6 +321,7 @@ func TestCertGenerator_GenerateCA(t *testing.T) {
 	}
 
 	basePath := t.TempDir()
+	cg.SetCertsRoot(basePath)
 	config, err := cg.GenerateCA(req, basePath)
 	if err != nil {
 		t.Fatalf("GenerateCA() error = %v", err)
@@ -290,6 +357,7 @@ func TestCertGenerator_GenerateCA_DefaultValidity(t *testing.T) {
 	}
 
 	basePath := t.TempDir()
+	cg.SetCertsRoot(basePath)
 	config, err := cg.GenerateCA(req, basePath)
 	if err != nil {
 		t.Fatalf("GenerateCA() error = %v", err)
@@ -318,6 +386,7 @@ func TestCertGenerator_GenerateClientCert(t *testing.T) {
 	}
 
 	basePath := t.TempDir()
+	cg.SetCertsRoot(basePath)
 	_, err := cg.GenerateCA(caReq, basePath)
 	if err != nil {
 		t.Fatalf("GenerateCA() error = %v", err)
@@ -373,6 +442,7 @@ func TestCertGenerator_ClientLifecycle(t *testing.T) {
 		CommonName: "Test CA",
 	}
 	basePath := t.TempDir()
+	cg.SetCertsRoot(basePath)
 	_, err := cg.GenerateCA(caReq, basePath)
 	if err != nil {
 		t.Fatalf("GenerateCA() error = %v", err)
@@ -459,6 +529,7 @@ func TestCertGenerator_EnableDisableMTLS(t *testing.T) {
 		CommonName: "Test CA",
 	}
 	basePath := t.TempDir()
+	cg.SetCertsRoot(basePath)
 	_, err := cg.GenerateCA(caReq, basePath)
 	if err != nil {
 		t.Fatalf("GenerateCA() error = %v", err)
@@ -499,6 +570,7 @@ func TestCertGenerator_DeleteCA(t *testing.T) {
 		CommonName: "Test CA",
 	}
 	basePath := t.TempDir()
+	cg.SetCertsRoot(basePath)
 	_, err := cg.GenerateCA(caReq, basePath)
 	if err != nil {
 		t.Fatalf("GenerateCA() error = %v", err)
@@ -542,6 +614,7 @@ func TestCertGenerator_WriteCACertToFilesystem(t *testing.T) {
 	cg := NewCertGenerator(db)
 
 	basePath := t.TempDir()
+	cg.SetCertsRoot(basePath)
 	testCert := []byte("-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----")
 
 	err := cg.WriteCACertToFilesystem(basePath, testCert)

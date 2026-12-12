@@ -51,6 +51,9 @@ type ServerConfig struct {
 	// AllowLocalDataSources lets a data source point at a loopback,
 	// link-local or metadata address. Off unless the operator asks for it.
 	AllowLocalDataSources bool
+	// MTLSCertsRoot is the directory mTLS certificate files must stay inside.
+	// Empty refuses every certificate write.
+	MTLSCertsRoot string
 }
 
 // NewServer creates a new API server
@@ -101,6 +104,7 @@ func NewServer(dbWrapper *database.DB, config ServerConfig, configManager *servi
 	// Initialize MTLSHandler for mTLS certificate management
 	mtlsHandler := handlers.NewMTLSHandler(db)
 	mtlsHandler.SetTraefikConfigPath(traefikStaticConfigPath)
+	mtlsHandler.CertGenerator.SetCertsRoot(config.MTLSCertsRoot)
 
 	// Initialize SecurityHandler for security features (TLS hardening, secure headers, duplicate detection)
 	securityHandler := handlers.NewSecurityHandler(db, configManager)

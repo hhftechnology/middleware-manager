@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A data source can carry a bearer token. Pangolin requires one on `/api/v1/traefik-config` whenever its own `traefik.config_token` is set and answers 401 without it, so a self-hosted deployment behind that setting can now be read. The token, and basic-auth credentials, are applied by one code path shared by the configuration endpoint, the resource and service watchers and the connection test.
 - `/api/version` reports the commit and build time the binary was stamped with, which the Makefile, the container build and CI now set.
 - `ALLOW_LOCAL_DATA_SOURCES` allows a data source to point at a loopback, link-local or metadata address. It is off by default and is needed only by a deployment where Traefik or Pangolin is reached over the host network.
+- `MTLS_CERTS_ROOT` names the directory mTLS certificate files may be written under. It defaults to `/etc/traefik`, which holds the default certificates path `/etc/traefik/certs`.
 
 ### Changed
 
@@ -72,6 +73,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Two parts of the process no longer answer the same signal. The API server installed its own handler for SIGTERM while the entrypoint installed another, so a shutdown ran twice and the order the watchers, the generator and the database were stopped in depended on which won.
 - Stopping a watcher twice at once can no longer panic. The service watcher tested a flag and then closed its channel, which closes the same channel twice if two goroutines arrive together.
 - Turning secure headers on or off for a resource that does not exist answers 404. It used to answer 200 having changed nothing, so the screen showed a setting that was never stored.
+- A client certificate bundle downloads under its own name whatever that name contains. The name went into the `Content-Disposition` header unquoted, so one with a quote or a semicolon in it produced a header browsers could not read or read as a different filename; it is now encoded as the header format requires.
 
 ### Security
 
@@ -83,6 +85,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - An error response no longer carries the text of the error behind it. The configuration endpoint answered an unauthenticated caller with the upstream's address and the transport failure verbatim, its status endpoint did the same inside a 200 body, `/ready` reported the database's and the data source's own errors, and every handler that could not decode a body answered with Go's decoding error, naming internal types. All of it now goes to the log with the request id the response carries, and the body carries a stable code and a fixed message.
 - Credentials are stripped from log lines by the handler rather than by each call site. A data source's address is logged in several places and may carry user information; a configuration struct printed with `%+v` carried a bearer token; certificate material read from the database could reach a line whole. The handler now replaces a URL's user information, a `Bearer`, `Basic` or `Token` credential, a field named after a secret, and anything holding a PEM header, whichever logger wrote it.
 - The middleware duplicate check no longer passes the Traefik connection error to the browser. The warning carried the upstream's address and the network error in full; it now says only that the check could not run, and the reason goes to the log.
+- The mTLS certificates path can no longer be pointed anywhere on the filesystem. It arrived in an unauthenticated request body and was later used to create directories and write the CA certificate, so anyone who could reach the port could have the process write wherever it had permission to. A path is now accepted only inside `MTLS_CERTS_ROOT`, symlinks resolved, and creating a CA and enabling mTLS check the stored path again before writing, so a path saved by an earlier version is not trusted either.
 
 - Static file serving resolves every request path against the UI directory and refuses anything outside it, symlink targets included.
 
@@ -97,6 +100,7 @@ Upgrading from 4.x:
 - **The image tag for this release line is `dev-refactor`** until `5.0.0` is tagged.
 - **The API no longer returns a data source's basic-auth password.** A client that reads a data source, edits it and sends it back no longer carries the password with it; the stored one is kept. The shipped UI's data-source form therefore shows an empty password field where it used to show bullet characters, and leaving it empty keeps the existing credential.
 - **A data source may no longer point at `localhost`, `127.0.0.1` or another loopback or link-local address** unless `ALLOW_LOCAL_DATA_SOURCES=true` is set. A deployment that reaches Traefik over the host network needs that variable; one where Traefik and Pangolin are other containers does not.
+- **The mTLS certificates path must sit inside `MTLS_CERTS_ROOT`** (default `/etc/traefik`). A deployment that keeps its certificates elsewhere should set that variable to the directory that holds them; until it does, creating a CA or enabling mTLS answers 400 and writes nothing. The path the API stores and returns is now the cleaned, absolute one.
 - **The error response body has changed.** `code` is now a stable string rather than the status number, `status` carries the number, `details` is gone, and `request_id` names the log line that holds the reason. A client that displayed `details` should show `message` and quote `request_id` in a report. The success bodies of every endpoint are unchanged, the configuration endpoint included.
 
 [5.0.0]: https://github.com/hhftechnology/middleware-manager/compare/v4.5.0...v5.0.0

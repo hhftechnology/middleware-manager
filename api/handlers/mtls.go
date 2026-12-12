@@ -2,17 +2,24 @@ package handlers
 
 import (
 	"database/sql"
-	"log"
+	"errors"
+	"log/slog"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	apierrors "github.com/hhftechnology/middleware-manager/api/errors"
 	"github.com/hhftechnology/middleware-manager/models"
 	"github.com/hhftechnology/middleware-manager/services"
 	"gopkg.in/yaml.v3"
 )
+
+// certsPathRefused is the answer when a certificates path leaves the permitted
+// directory. The path itself is logged, not echoed.
+const certsPathRefused = "The certificates path must be inside the permitted certificates directory."
 
 // MTLSHandler handles mTLS-related requests
 type MTLSHandler struct {
@@ -38,15 +45,14 @@ func (h *MTLSHandler) SetTraefikConfigPath(path string) {
 func (h *MTLSHandler) GetConfig(c *gin.Context) {
 	config, err := h.CertGenerator.GetConfig()
 	if err != nil {
-		log.Printf("Error getting mTLS config: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to get mTLS configuration")
+		ResponseWithErrorFor(c, http.StatusInternalServerError, "Failed to get mTLS configuration", err)
 		return
 	}
 
 	// Get client count
 	clientCount, err := h.CertGenerator.GetClientCount()
 	if err != nil {
-		log.Printf("Error getting client count: %v", err)
+		slog.Warn("the mtls client count could not be read", "error", err, "request_id", apierrors.RequestIDFrom(c))
 		clientCount = 0
 	}
 
@@ -64,7 +70,6 @@ func (h *MTLSHandler) GetConfig(c *gin.Context) {
 // EnableMTLS enables mTLS globally
 func (h *MTLSHandler) EnableMTLS(c *gin.Context) {
 	if err := h.CertGenerator.EnableMTLS(); err != nil {
-		log.Printf("Error enabling mTLS: %v", err)
 		ResponseWithErrorFor(c, http.StatusBadRequest, "mTLS could not be enabled.", err)
 		return
 	}
@@ -78,8 +83,7 @@ func (h *MTLSHandler) EnableMTLS(c *gin.Context) {
 // DisableMTLS disables mTLS globally
 func (h *MTLSHandler) DisableMTLS(c *gin.Context) {
 	if err := h.CertGenerator.DisableMTLS(); err != nil {
-		log.Printf("Error disabling mTLS: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to disable mTLS")
+		ResponseWithErrorFor(c, http.StatusInternalServerError, "Failed to disable mTLS", err)
 		return
 	}
 
@@ -100,8 +104,7 @@ func (h *MTLSHandler) CreateCA(c *gin.Context) {
 	// Get current config for base path
 	config, err := h.CertGenerator.GetConfig()
 	if err != nil {
-		log.Printf("Error getting mTLS config: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to get mTLS configuration")
+		ResponseWithErrorFor(c, http.StatusInternalServerError, "Failed to get mTLS configuration", err)
 		return
 	}
 
@@ -111,8 +114,11 @@ func (h *MTLSHandler) CreateCA(c *gin.Context) {
 	}
 
 	newConfig, err := h.CertGenerator.GenerateCA(req, basePath)
+	if errors.Is(err, services.ErrCertsPathRefused) {
+		ResponseWithErrorFor(c, http.StatusBadRequest, certsPathRefused, err)
+		return
+	}
 	if err != nil {
-		log.Printf("Error creating CA: %v", err)
 		ResponseWithErrorFor(c, http.StatusInternalServerError, "The certificate authority could not be created.", err)
 		return
 	}
@@ -126,7 +132,6 @@ func (h *MTLSHandler) CreateCA(c *gin.Context) {
 // DeleteCA deletes the CA and all client certificates
 func (h *MTLSHandler) DeleteCA(c *gin.Context) {
 	if err := h.CertGenerator.DeleteCA(); err != nil {
-		log.Printf("Error deleting CA: %v", err)
 		ResponseWithErrorFor(c, http.StatusInternalServerError, "The certificate authority could not be deleted.", err)
 		return
 	}
@@ -140,8 +145,7 @@ func (h *MTLSHandler) DeleteCA(c *gin.Context) {
 func (h *MTLSHandler) GetClients(c *gin.Context) {
 	clients, err := h.CertGenerator.GetClients()
 	if err != nil {
-		log.Printf("Error getting clients: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to get clients")
+		ResponseWithErrorFor(c, http.StatusInternalServerError, "Failed to get clients", err)
 		return
 	}
 
@@ -167,7 +171,6 @@ func (h *MTLSHandler) CreateClient(c *gin.Context) {
 
 	client, err := h.CertGenerator.GenerateClientCert(req)
 	if err != nil {
-		log.Printf("Error creating client certificate: %v", err)
 		ResponseWithErrorFor(c, http.StatusInternalServerError, "The client certificate could not be created.", err)
 		return
 	}
@@ -187,8 +190,7 @@ func (h *MTLSHandler) GetClient(c *gin.Context) {
 
 	client, err := h.CertGenerator.GetClient(id)
 	if err != nil {
-		log.Printf("Error getting client: %v", err)
-		ResponseWithError(c, http.StatusNotFound, "Client not found")
+		ResponseWithErrorFor(c, http.StatusNotFound, "Client not found", err)
 		return
 	}
 
@@ -204,13 +206,14 @@ func (h *MTLSHandler) DownloadClientP12(c *gin.Context) {
 
 	p12Data, name, err := h.CertGenerator.GetClientP12(id)
 	if err != nil {
-		log.Printf("Error getting client P12: %v", err)
-		ResponseWithError(c, http.StatusNotFound, "Client not found")
+		ResponseWithErrorFor(c, http.StatusNotFound, "Client not found", err)
 		return
 	}
 
-	filename := name + ".p12"
-	c.Header("Content-Disposition", "attachment; filename="+filename)
+	// The name is whatever the client was created with, so it is quoted by
+	// the standard encoder rather than pasted into the header, where a quote
+	// or a semicolon in it would change what the browser saves.
+	c.Header("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": name + ".p12"}))
 	c.Header("Content-Type", "application/x-pkcs12")
 	c.Data(http.StatusOK, "application/x-pkcs12", p12Data)
 }
@@ -223,7 +226,6 @@ func (h *MTLSHandler) RevokeClient(c *gin.Context) {
 	}
 
 	if err := h.CertGenerator.RevokeClient(id); err != nil {
-		log.Printf("Error revoking client: %v", err)
 		ResponseWithErrorFor(c, http.StatusInternalServerError, "The client certificate could not be revoked.", err)
 		return
 	}
@@ -242,7 +244,6 @@ func (h *MTLSHandler) DeleteClient(c *gin.Context) {
 	}
 
 	if err := h.CertGenerator.DeleteClient(id); err != nil {
-		log.Printf("Error deleting client: %v", err)
 		ResponseWithErrorFor(c, http.StatusInternalServerError, "The client certificate could not be deleted.", err)
 		return
 	}
@@ -264,15 +265,19 @@ func (h *MTLSHandler) UpdateCertsBasePath(c *gin.Context) {
 		return
 	}
 
-	if err := h.CertGenerator.UpdateCertsBasePath(input.CertsBasePath); err != nil {
-		log.Printf("Error updating certs base path: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to update certificates path")
+	stored, err := h.CertGenerator.UpdateCertsBasePath(c.Request.Context(), input.CertsBasePath)
+	if errors.Is(err, services.ErrCertsPathRefused) {
+		ResponseWithErrorFor(c, http.StatusBadRequest, certsPathRefused, err)
+		return
+	}
+	if err != nil {
+		ResponseWithErrorFor(c, http.StatusInternalServerError, "Failed to update certificates path", err)
 		return
 	}
 
 	c.JSON(http.StatusOK, gin.H{
 		"message":         "Certificates base path updated successfully",
-		"certs_base_path": input.CertsBasePath,
+		"certs_base_path": stored,
 	})
 }
 
@@ -296,13 +301,13 @@ func (h *MTLSHandler) isPluginInstalled(pluginName string) (bool, string) {
 	cleanPath := filepath.Clean(h.TraefikStaticConfigPath)
 	yamlFile, err := os.ReadFile(cleanPath)
 	if err != nil {
-		log.Printf("Warning: Could not read Traefik config for plugin check: %v", err)
+		slog.Warn("the traefik static configuration could not be read for the plugin check", "error", err)
 		return false, ""
 	}
 
 	var config map[string]interface{}
 	if err := yaml.Unmarshal(yamlFile, &config); err != nil {
-		log.Printf("Warning: Could not parse Traefik config for plugin check: %v", err)
+		slog.Warn("the traefik static configuration could not be parsed for the plugin check", "error", err)
 		return false, ""
 	}
 
@@ -331,8 +336,7 @@ func (h *MTLSHandler) isPluginInstalled(pluginName string) (bool, string) {
 func (h *MTLSHandler) GetMiddlewareConfig(c *gin.Context) {
 	config, err := h.CertGenerator.GetMiddlewareConfig()
 	if err != nil {
-		log.Printf("Error getting middleware config: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to get middleware configuration")
+		ResponseWithErrorFor(c, http.StatusInternalServerError, "Failed to get middleware configuration", err)
 		return
 	}
 
@@ -348,7 +352,6 @@ func (h *MTLSHandler) UpdateMiddlewareConfig(c *gin.Context) {
 	}
 
 	if err := h.CertGenerator.UpdateMiddlewareConfig(&input); err != nil {
-		log.Printf("Error updating middleware config: %v", err)
 		ResponseWithErrorFor(c, http.StatusInternalServerError, "The middleware configuration could not be updated.", err)
 		return
 	}
