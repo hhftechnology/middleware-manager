@@ -54,6 +54,9 @@ type PluginResponse struct {
 	// Installation info
 	IsInstalled      bool   `json:"isInstalled"`
 	InstalledVersion string `json:"installedVersion,omitempty"`
+	// Local is true for a plugin Traefik loads from its own disk
+	// (experimental.localPlugins), which the manager does not add or remove.
+	Local bool `json:"local,omitempty"`
 
 	// Usage info
 	UsageCount int      `json:"usageCount"` // Number of middlewares using this plugin

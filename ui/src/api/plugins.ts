@@ -12,6 +12,7 @@ export const pluginSchema = z.object({
   error: z.string().optional(),
   isInstalled: z.boolean(),
   installedVersion: z.string().optional(),
+  local: z.boolean().optional(),
   usageCount: z.number(),
   usedBy: z.array(z.string()).nullish(),
 })

@@ -159,6 +159,7 @@ func (h *PluginHandler) getPluginsFromLocalConfig() []models.PluginResponse {
 			Type:        "middleware",
 			Status:      "configured",
 			IsInstalled: true,
+			Local:       isLocalPlugin(config),
 		}
 
 		if moduleName, ok := config["moduleName"].(string); ok {
@@ -199,6 +200,7 @@ func (h *PluginHandler) mergeWithLocalConfig(apiPlugins []models.PluginResponse,
 		localConfig := localPlugins[key]
 		if plugin, exists := apiPluginMap[key]; exists {
 			plugin.IsInstalled = true
+			plugin.Local = isLocalPlugin(localConfig)
 			if version, ok := localConfig["version"].(string); ok {
 				plugin.InstalledVersion = version
 			}
@@ -210,6 +212,7 @@ func (h *PluginHandler) mergeWithLocalConfig(apiPlugins []models.PluginResponse,
 				Name:        key,
 				Type:        "middleware",
 				IsInstalled: true,
+				Local:       isLocalPlugin(localConfig),
 			}
 
 			// Check if this plugin is actually enabled (might be detected via middleware usage)
@@ -263,9 +266,38 @@ func (h *PluginHandler) getLocalInstalledPlugins() (map[string]map[string]interf
 				}
 			}
 		}
+		// Plugins Traefik loads from its own disk (experimental.localPlugins)
+		// are installed too. They are marked so the list can show them as
+		// local: the manager never adds or removes them, as they are not
+		// fetched from the plugin registry. A key in both sections is the
+		// registry entry, which is the one the manager can change.
+		if localConfig, ok := experimentalSection["localPlugins"].(map[string]interface{}); ok {
+			for key, pluginData := range localConfig {
+				pluginEntry, okData := pluginData.(map[string]interface{})
+				if _, taken := installedPlugins[key]; !okData || taken {
+					continue
+				}
+				entry := make(map[string]interface{}, len(pluginEntry)+1)
+				for field, value := range pluginEntry {
+					entry[field] = value
+				}
+				entry[localPluginMarker] = true
+				installedPlugins[key] = entry
+			}
+		}
 	}
 
 	return installedPlugins, nil
+}
+
+// localPluginMarker flags an entry read from experimental.localPlugins. It is
+// not a Traefik field, so it never reaches a file: the entries it marks are
+// only read, never written back.
+const localPluginMarker = "__local"
+
+func isLocalPlugin(entry map[string]interface{}) bool {
+	local, _ := entry[localPluginMarker].(bool)
+	return local
 }
 
 // configuredAs reports whether the static configuration loads moduleName,

@@ -72,6 +72,12 @@ func (h *PluginHandler) InstallPlugin(w http.ResponseWriter, r *http.Request) {
 		ResponseWithError(w, r, http.StatusBadRequest, "Invalid plugin module name, could not derive a configuration key.")
 		return
 	}
+	if localKey, local := localPluginClash(experimentalSection, body.ModuleName, pluginKey); local {
+		ResponseWithError(w, r, http.StatusConflict, fmt.Sprintf(
+			"Traefik already loads %s from its own disk as the local plugin '%s'. Adding it from the registry too would load it twice; change experimental.localPlugins by hand instead.",
+			body.ModuleName, localKey))
+		return
+	}
 
 	pluginEntry, _ := pluginsConfig[pluginKey].(map[string]interface{})
 	if !configured {
@@ -157,6 +163,14 @@ func (h *PluginHandler) RemovePlugin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !pluginRemoved {
+		if experimentalSection, ok := traefikStaticConfig["experimental"].(map[string]interface{}); ok {
+			if localKey, local := localPluginClash(experimentalSection, body.ModuleName, ""); local {
+				ResponseWithError(w, r, http.StatusConflict, fmt.Sprintf(
+					"%s is the local plugin '%s', which Traefik loads from its own disk. The manager does not remove local plugins; take it out of experimental.localPlugins by hand.",
+					body.ModuleName, localKey))
+				return
+			}
+		}
 		slog.Debug("the plugin is not in the Traefik static configuration, so there is nothing to remove", "module", body.ModuleName, "plugin_key", pluginKey)
 		ResponseWithError(w, r, http.StatusNotFound, fmt.Sprintf("Plugin '%s' not found in configuration.", body.ModuleName))
 		return
@@ -178,4 +192,20 @@ func (h *PluginHandler) RemovePlugin(w http.ResponseWriter, r *http.Request) {
 		"pluginKey":  pluginKey,
 		"moduleName": body.ModuleName,
 	})
+}
+
+// localPluginClash reports the experimental.localPlugins key that loads
+// moduleName, or that is the key a registry install would take, if any.
+func localPluginClash(experimentalSection map[string]interface{}, moduleName, pluginKey string) (string, bool) {
+	localConfig, ok := experimentalSection["localPlugins"].(map[string]interface{})
+	if !ok {
+		return "", false
+	}
+	if key, found := configuredPluginKey(localConfig, moduleName); found {
+		return key, true
+	}
+	if _, taken := localConfig[pluginKey]; pluginKey != "" && taken {
+		return pluginKey, true
+	}
+	return "", false
 }

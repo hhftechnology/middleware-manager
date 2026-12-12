@@ -315,9 +315,14 @@ func (h *MTLSHandler) isPluginInstalled(pluginName string) (bool, string) {
 		return false, ""
 	}
 
-	// Check experimental.plugins section
+	// Check experimental.plugins, then experimental.localPlugins: a plugin
+	// Traefik loads from its own disk works the same way for mTLS.
 	if experimentalSection, ok := config["experimental"].(map[string]interface{}); ok {
-		if pluginsConfig, ok := experimentalSection["plugins"].(map[string]interface{}); ok {
+		for _, section := range []string{"plugins", "localPlugins"} {
+			pluginsConfig, ok := experimentalSection[section].(map[string]interface{})
+			if !ok {
+				continue
+			}
 			// Check for the plugin by name (lowercase comparison)
 			for _, key := range slices.Sorted(maps.Keys(pluginsConfig)) {
 				pluginData := pluginsConfig[key]

@@ -20,6 +20,14 @@ function RemovePlugin({ plugin }: { plugin: Plugin }) {
     invalidate,
     success: (_args, result) => result.message,
   })
+  if (plugin.local) {
+    // Traefik loads it from its own disk, so only its static file can take it out.
+    return (
+      <Text size="sm" color="subtle">
+        Local plugin
+      </Text>
+    )
+  }
   if (plugin.usageCount > 0) {
     return (
       <Text size="sm" color="subtle">
@@ -60,7 +68,7 @@ const COLUMNS: TableColumn<Plugin>[] = [
     key: 'version',
     header: 'Version',
     sortable: false,
-    renderCell: (plugin) => plugin.installedVersion || plugin.version || 'Not set',
+    renderCell: (plugin) => plugin.installedVersion || plugin.version || (plugin.local ? 'Local' : 'Not set'),
   },
   {
     key: 'status',

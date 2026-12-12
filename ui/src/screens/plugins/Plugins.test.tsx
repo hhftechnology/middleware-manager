@@ -29,6 +29,19 @@ describe('Installed plugins', () => {
     expect(screen.queryByText('Restart Traefik to load new plugins')).not.toBeInTheDocument()
   })
 
+  it('shows a plugin Traefik loads from its own disk as local, with no Remove', async () => {
+    renderApp('/plugins/installed', {
+      'GET /api/plugins': {
+        body: [makePlugin({ name: 'mtlswhitelist', moduleName: 'github.com/example/mtlswhitelist', version: '', installedVersion: undefined, local: true, usageCount: 0 })],
+      },
+    })
+    const table = await screen.findByRole('table', { name: 'Installed plugins' })
+    const row = within(table).getByRole('row', { name: /mtlswhitelist/ })
+    expect(within(row).getByText('Local plugin')).toBeInTheDocument()
+    expect(within(row).getByText('Local')).toBeInTheDocument()
+    expect(within(row).queryByRole('button', { name: /^Remove / })).not.toBeInTheDocument()
+  })
+
   it('removes a plugin nothing uses', async () => {
     const { user, server } = renderApp('/plugins/installed', {
       'GET /api/plugins': { body: [geoblock] },
