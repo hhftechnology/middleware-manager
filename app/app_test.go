@@ -238,11 +238,11 @@ func TestRunStandaloneWithPangolinDown(t *testing.T) {
 			t.Errorf("GET %s with Pangolin down = %d: %s", path, resp.StatusCode, body)
 			continue
 		}
-		var config struct {
-			HTTP map[string]json.RawMessage `json:"http"`
-		}
-		if err := json.Unmarshal(body, &config); err != nil || config.HTTP == nil {
-			t.Errorf("GET %s answered %s, want a configuration with an http section", path, body)
+		// Nothing is configured, so the answer is an empty document: an
+		// http section with nothing in it is one Traefik refuses.
+		var config map[string]json.RawMessage
+		if err := json.Unmarshal(body, &config); err != nil || len(config) != 0 {
+			t.Errorf("GET %s answered %s, want an empty configuration document", path, body)
 		}
 	}
 
