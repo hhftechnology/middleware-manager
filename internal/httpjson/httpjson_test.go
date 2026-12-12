@@ -50,7 +50,6 @@ type request struct {
 	Untagged string            `json:"untagged"`
 	NoJSON   string            `binding:"required"`
 	Spaced   string            `json:"spaced" binding:"omitempty, required"`
-	hidden   string
 }
 
 func TestDecode(t *testing.T) {

@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -78,8 +79,9 @@ func TestRecovery(t *testing.T) {
 
 func TestRecoveryPassesOnAnAbort(t *testing.T) {
 	defer func() {
-		if recovered := recover(); recovered != http.ErrAbortHandler {
-			t.Errorf("recovered %v, want http.ErrAbortHandler passed on", recovered)
+		err, _ := recover().(error)
+		if !errors.Is(err, http.ErrAbortHandler) {
+			t.Errorf("recovered %v, want http.ErrAbortHandler passed on", err)
 		}
 	}()
 	handler := recovery(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }))
