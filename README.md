@@ -1,5 +1,7 @@
 <div align="center">
-    <h1 align="center"><a href="https://github.com/hhftechnology/middleware-manager-traefik">Traefik/Pangolin Middleware Manager</a></h1>
+    <img src="ui/public/logo.svg" alt="" width="180" />
+    <h1 align="center"><a href="https://github.com/hhftechnology/middleware-manager">middleware-manager</a></h1>
+    <p><a href="https://forum.hhf.technology/c/docs/middleware-manager-docs/111">Documentation</a> · <a href="https://forum.hhf.technology">Community forum</a></p>
 
 [![Docker](https://img.shields.io/docker/pulls/hhftechnology/middleware-manager?style=flat-square)](https://hub.docker.com/r/hhftechnology/middleware-manager)
 ![Stars](https://img.shields.io/github/stars/hhftechnology/middleware-manager?style=flat-square)

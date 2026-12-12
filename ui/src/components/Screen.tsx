@@ -3,6 +3,7 @@ import { useEffect, type ReactNode } from 'react'
 import { AppShell } from '@/design-system/components/AppShell'
 import { Heading } from '@/design-system/components/Text'
 import { TopBar } from '@/design-system/components/TopBar'
+import { PRODUCT_NAME } from '@/lib/project'
 
 export interface ScreenProps {
   /** The page's name: the tab's title, and the heading unless a trail takes its place. */
@@ -16,7 +17,7 @@ export interface ScreenProps {
 /** One screen in the shell's page: its top bar, then the scrolling content. */
 export function Screen({ title, trail, actions, children }: ScreenProps) {
   useEffect(() => {
-    document.title = `${title} · Middleware Manager`
+    document.title = `${title} · ${PRODUCT_NAME}`
   }, [title])
 
   return (

@@ -3,12 +3,14 @@
 import { readFileSync, readdirSync } from 'node:fs'
 import { join, relative } from 'node:path'
 
-import { checkSource, colourRules } from './ui-rules.mjs'
+import { checkBrandTokens, checkSource, colourRules } from './ui-rules.mjs'
 
 const ROOT = new URL('..', import.meta.url).pathname
 const SRC = join(ROOT, 'src')
 const ENTRY = join(SRC, 'main.tsx')
 const STYLESHEET = join(SRC, 'index.css')
+const BRAND = join(SRC, 'brand.css')
+const ENTRY_CSS = '@import "./design-system/styles/theme.css";\n@import "./brand.css";'
 const rules = colourRules(readFileSync(join(SRC, 'design-system/styles/theme.css'), 'utf8'))
 
 function walk(dir) {
@@ -23,13 +25,14 @@ const all = walk(SRC)
 const sources = all.filter((p) => /\.tsx?$/.test(p) && !/\.test\.tsx?$/.test(p) && !p.endsWith('.d.ts'))
 const hits = sources.flatMap((p) => checkSource(relative(ROOT, p), readFileSync(p, 'utf8'), rules, { entry: p === ENTRY }))
 
-for (const css of all.filter((p) => p.endsWith('.css') && p !== STYLESHEET)) {
+for (const css of all.filter((p) => p.endsWith('.css') && p !== STYLESHEET && p !== BRAND)) {
   hits.push(`${relative(ROOT, css)}:1  extra stylesheet, style through the design system instead`)
 }
 const entryCss = readFileSync(STYLESHEET, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').trim()
-if (entryCss !== '@import "./design-system/styles/theme.css";') {
-  hits.push('src/index.css:1  the stylesheet may only import the design system theme')
+if (entryCss !== ENTRY_CSS) {
+  hits.push('src/index.css:1  the stylesheet may only import the design system theme and the brand colours')
 }
+hits.push(...checkBrandTokens(relative(ROOT, BRAND), readFileSync(BRAND, 'utf8')))
 
 if (hits.length > 0) {
   console.error('The UI must be styled through the design system only:')

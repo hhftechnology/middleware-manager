@@ -31,7 +31,7 @@ describe('Dashboard', () => {
       },
     })
     await findTitle('Dashboard')
-    expect(document.title).toBe('Dashboard · Middleware Manager')
+    expect(document.title).toBe('Dashboard · middleware-manager')
     expect(await screen.findByText('Pangolin')).toBeInTheDocument()
     expect(screen.getByText('pangolin · http://pangolin:3001/api/v1')).toBeInTheDocument()
 
@@ -120,5 +120,17 @@ describe('Dashboard', () => {
     })
     await user.click(within(await block('Traefik')).getByRole('button', { name: 'Try again' }))
     expect(await screen.findByRole('img', { name: 'HTTP routers: 1 in all, 1 fine, 0 with warnings, 0 with errors' })).toBeInTheDocument()
+  })
+
+  it('links to the project outside the app', async () => {
+    renderApp('/')
+    const project = await block('Project')
+    expect(within(project).getByText('middleware-manager')).toBeInTheDocument()
+    const links = within(within(project).getByRole('list', { name: 'Project links' })).getAllByRole('link')
+    expect(links.map((link) => [link.textContent, link.getAttribute('href'), link.getAttribute('target'), link.getAttribute('rel')])).toEqual([
+      ['Documentation(opens in new tab)', 'https://forum.hhf.technology/c/docs/middleware-manager-docs/111', '_blank', 'noopener noreferrer'],
+      ['Source on GitHub(opens in new tab)', 'https://github.com/hhftechnology/middleware-manager', '_blank', 'noopener noreferrer'],
+      ['Community forum(opens in new tab)', 'https://forum.hhf.technology', '_blank', 'noopener noreferrer'],
+    ])
   })
 })

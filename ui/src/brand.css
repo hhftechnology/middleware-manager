@@ -1,0 +1,22 @@
+/*
+ * The brand's two colours, as tokens beside the design system's own.
+ * Light keeps the logo's red and navy. Dark lifts both so they keep their
+ * contrast on the dark canvas: red 6.1:1 and navy 7.9:1 on neutral-950,
+ * red 5.4:1 and navy 7.0:1 on neutral-900. Red marks the brand only, never
+ * an error, which keeps the feedback tokens.
+ * Only these three blocks may appear here; scripts/ui-rules.mjs holds the shape.
+ */
+@theme inline {
+  --color-brand-red: var(--brand-red);
+  --color-brand-navy: var(--brand-navy);
+}
+
+:root {
+  --brand-red: #d41813;
+  --brand-navy: #1c4475;
+}
+
+.dark {
+  --brand-red: #f25c55;
+  --brand-navy: #7fa6e0;
+}

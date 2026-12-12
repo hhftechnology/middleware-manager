@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
 
-import { checkSource, checkString, colourRules, MAX_LINES } from './ui-rules.mjs'
+import { checkBrandTokens, checkSource, checkString, colourRules, MAX_LINES } from './ui-rules.mjs'
 
 const rules = colourRules(readFileSync(new URL('../src/design-system/styles/theme.css', import.meta.url), 'utf8'))
 const tsx = (body) => checkSource('x.tsx', body, rules)
@@ -83,4 +83,28 @@ test('file length limit', () => {
   const long = 'export {}\n'.repeat(MAX_LINES)
   assert.deepEqual(checkSource('x.ts', long, rules), [`x.ts:1  file has ${MAX_LINES + 1} lines, the limit is ${MAX_LINES}`])
   assert.deepEqual(checkSource('x.ts', 'export {}\n'.repeat(MAX_LINES - 1), rules), [])
+})
+
+test('the brand stylesheet holds colour tokens only', async (t) => {
+  const theme = '@theme inline { --color-brand-red: var(--brand-red); }'
+  const light = ':root { --brand-red: #d41813; }'
+  const dark = '.dark { --brand-red: #f25c55; }'
+  const brand = (...blocks) => checkBrandTokens('brand.css', blocks.join('\n'))
+  const cases = [
+    ['the shipped file passes', [readFileSync(new URL('../src/brand.css', import.meta.url), 'utf8')], []],
+    ['tokens with comments pass', ['/* note */', theme, light, dark], []],
+    ['a rule for an element', [theme, light, dark, 'body { color: red; }'], ['brand.css  block body is not allowed, only @theme inline, :root, .dark']],
+    ['a block twice', [theme, light, light, dark], ['brand.css  block :root appears twice']],
+    ['a missing dark block', [theme, light], ['brand.css  block .dark is missing', 'brand.css  brand-red has no value under .dark']],
+    ['a colour with no dark value', [theme, light, '.dark { }'], ['brand.css  brand-red has no value under .dark']],
+    ['a value that is not a colour', [theme, ':root { --brand-red: var(--danger); }', dark], ['brand.css  --brand-red in :root has the value var(--danger)']],
+    ['a theme entry for another name', ['@theme inline { --color-brand-red: var(--brand-navy); }', light, dark], ['brand.css  --color-brand-red in @theme inline has the value var(--brand-navy)']],
+    ['a token outside the brand', [theme, ':root { --brand-red: #d41813; --surface: #fff; }', dark], ['brand.css  :root may not declare --surface: #fff']],
+    ['a property, not a token', [theme, light, '.dark { --brand-red: #f25c55; color: red; }'], ['brand.css  .dark may not declare color: red']],
+    ['a colour only in light', [theme, ':root { --brand-red: #d41813; --brand-navy: #1c4475; }', dark], ['brand.css  brand-navy under :root is not a theme colour']],
+    ['an at-rule outside the blocks', ['@import "x.css";', theme, light, dark], ['brand.css  text outside the blocks: @import "x.css";']],
+  ]
+  for (const [name, input, want] of cases) {
+    await t.test(name, () => assert.deepEqual(brand(...input), want))
+  }
 })

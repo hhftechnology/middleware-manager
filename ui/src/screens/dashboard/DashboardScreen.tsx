@@ -12,6 +12,7 @@ import { MetricCard, MetricGrid } from '@/design-system/components/Metric'
 
 import { ProxyWarnings } from '../shared/ProxyWarnings'
 import { ConnectionBlock } from './ConnectionBlock'
+import { ProjectBlock } from './ProjectBlock'
 import { EntrypointsBlock, TraefikOverviewBlocks } from './TraefikBlocks'
 
 function count(value: number | undefined): string {
@@ -49,6 +50,7 @@ export function DashboardScreen() {
         <ConnectionBlock sources={sources} />
         <EntrypointsBlock entrypoints={entrypoints} />
         <TraefikOverviewBlocks overview={overview} />
+        <ProjectBlock />
       </div>
     </Screen>
   )

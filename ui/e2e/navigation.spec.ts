@@ -77,3 +77,36 @@ test('an unknown address says so and leads back', async ({ page }) => {
   await expect(page.getByRole('heading', { level: 1, name: 'Dashboard' })).toBeVisible()
   await expect(page).toHaveURL(/\/$/)
 })
+
+test('the brand leads the rail, collapses to its mark, and its icons are served', async ({ page, request }) => {
+  await open(page, '/', 'Dashboard')
+  await expect(page).toHaveTitle('Dashboard · middleware-manager')
+  const nav = page.getByRole('navigation', { name: 'Main' })
+  await expect(nav.getByText('middleware-manager', { exact: true })).toBeVisible()
+  const docs = nav.getByRole('link', { name: 'Documentation (opens in new tab)' })
+  await expect(docs).toHaveAttribute('target', '_blank')
+  await expect(docs).toHaveAttribute('rel', 'noopener noreferrer')
+  await checkScreen(page)
+
+  await nav.getByRole('button', { name: 'Collapse' }).click()
+  await expect(nav.getByText('middleware-manager', { exact: true })).toHaveCount(0)
+  await expect(nav.getByRole('link', { name: 'middleware-manager dashboard' })).toBeVisible()
+  await expect(docs).toBeVisible()
+  await checkScreen(page)
+
+  const assets: [string, RegExp][] = [
+    ['/favicon.svg', /image\/svg\+xml/],
+    ['/logo.svg', /image\/svg\+xml/],
+    ['/apple-touch-icon.png', /image\/png/],
+    ['/icon-192.png', /image\/png/],
+    ['/icon-512.png', /image\/png/],
+    ['/manifest.json', /application\/json/],
+  ]
+  for (const [path, type] of assets) {
+    const response = await request.get(path)
+    expect(response.status(), path).toBe(200)
+    expect(response.headers()['content-type'], path).toMatch(type)
+  }
+  const manifest = await (await request.get('/manifest.json')).json()
+  expect(manifest.name).toBe('middleware-manager')
+})

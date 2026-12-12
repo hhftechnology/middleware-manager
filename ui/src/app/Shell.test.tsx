@@ -1,4 +1,4 @@
-import { screen } from '@testing-library/react'
+import { screen, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 
 import { findTitle, renderApp } from '@/test/render'
@@ -34,6 +34,33 @@ describe('Shell', () => {
     renderApp('/')
     await findTitle('Dashboard')
     expect(document.documentElement).toHaveClass('dark')
+  })
+
+  it('shows the brand beside the open rail and only the mark once it collapses', async () => {
+    const { user } = renderApp('/')
+    await findTitle('Dashboard')
+    const rail = screen.getAllByRole('navigation', { name: 'Main' })[0] as HTMLElement
+    expect(within(rail).getByText('middleware-manager')).toBeInTheDocument()
+    expect(within(rail).getByRole('link', { name: 'middleware-manager dashboard' })).toHaveAttribute('href', '/')
+    await user.click(within(rail).getByRole('button', { name: 'Collapse' }))
+    expect(within(rail).queryByText('middleware-manager')).not.toBeInTheDocument()
+    expect(within(rail).getByRole('link', { name: 'middleware-manager dashboard' })).toBeInTheDocument()
+    await user.click(within(rail).getByRole('button', { name: 'Expand' }))
+    expect(within(rail).getByText('middleware-manager')).toBeInTheDocument()
+  })
+
+  it.each([
+    ['Documentation', 'https://forum.hhf.technology/c/docs/middleware-manager-docs/111'],
+    ['Source on GitHub', 'https://github.com/hhftechnology/middleware-manager'],
+    ['Community forum', 'https://forum.hhf.technology'],
+  ])('links to %s in a new tab from the rail', async (label, href) => {
+    renderApp('/')
+    await findTitle('Dashboard')
+    const rail = screen.getAllByRole('navigation', { name: 'Main' })[0] as HTMLElement
+    const link = within(rail).getByRole('link', { name: `${label} (opens in new tab)` })
+    expect(link).toHaveAttribute('href', href)
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer')
   })
 
   it('has a page for an unknown address', async () => {

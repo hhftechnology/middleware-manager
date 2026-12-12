@@ -1,13 +1,15 @@
-import type { ReactNode } from 'react'
-import { Moon, Sun } from 'lucide-react'
+import { useState, type ReactNode } from 'react'
+import { ArrowUpRight, Moon, Sun } from 'lucide-react'
 import { Link as RouterLink, Outlet, useLocation } from 'react-router'
 
 import { AppShell } from '@/design-system/components/AppShell'
+import { Icon } from '@/design-system/components/Icon'
 import { MobileNav, NavItem, SideNav } from '@/design-system/components/Nav'
 import { Toast } from '@/design-system/components/Toast'
+import { PROJECT_LINKS } from '@/lib/project'
 import { otherTheme } from '@/lib/theme'
 
-import { HomeLogo } from './HomeLogo'
+import { BrandName, HomeLogo } from './HomeLogo'
 import { isCurrent, NAV_ROUTES } from './routes'
 import { useDocumentTheme } from './useDocumentTheme'
 
@@ -19,6 +21,7 @@ import { useDocumentTheme } from './useDocumentTheme'
 export function Shell() {
   const { pathname } = useLocation()
   const [theme, setTheme] = useDocumentTheme()
+  const [collapsed, setCollapsed] = useState(false)
 
   const sections = (
     <SideNav.Section>
@@ -31,6 +34,30 @@ export function Shell() {
           selected={isCurrent(route.path, pathname)}
         >
           {route.label}
+        </NavItem>
+      ))}
+    </SideNav.Section>
+  )
+
+  // A link that leaves the app says so the way the design system's Link does:
+  // an arrow, and "(opens in new tab)" in its name.
+  const project = (
+    <SideNav.Section header="Project">
+      {PROJECT_LINKS.map((link) => (
+        <NavItem
+          key={link.href}
+          size="small"
+          href={link.href}
+          render={(props) => (
+            <a {...props} target="_blank" rel="noopener noreferrer">
+              {props.children}
+            </a>
+          )}
+          aria-label={`${link.label} (opens in new tab)`}
+          startIcon={link.icon}
+          end={<Icon icon={ArrowUpRight} size="small" />}
+        >
+          {link.label}
         </NavItem>
       ))}
     </SideNav.Section>
@@ -52,7 +79,15 @@ export function Shell() {
   return (
     <>
       <AppShell mode="contained">
-        <SideNav aria-label="Main" logo={<HomeLogo />} utilities={themeItem(false)}>
+        <SideNav
+          aria-label="Main"
+          logo={<HomeLogo />}
+          collapsed={collapsed}
+          onCollapsedChange={setCollapsed}
+          top={collapsed ? undefined : <BrandName />}
+          bottom={project}
+          utilities={themeItem(false)}
+        >
           {sections}
         </SideNav>
         <AppShell.Page className="@container/page">
@@ -60,6 +95,7 @@ export function Shell() {
         </AppShell.Page>
         <MobileNav aria-label="Main" logo={<HomeLogo />} utilities={themeItem(true)}>
           {sections}
+          {project}
         </MobileNav>
       </AppShell>
       <Toast.Viewport />

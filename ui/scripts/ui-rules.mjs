@@ -97,6 +97,57 @@ function isString(node) {
   )
 }
 
+/** The selectors the brand stylesheet may hold, each once. */
+const BRAND_BLOCKS = ['@theme inline', ':root', '.dark']
+
+/**
+ * Checks the brand stylesheet. It may only name the brand's colours: a theme
+ * entry `--color-brand-x: var(--brand-x)` for each, a light value under
+ * `:root` and a dark value under `.dark`, every value a colour literal. Any
+ * other rule, selector or declaration is a way around the design system.
+ */
+export function checkBrandTokens(name, css) {
+  const hits = []
+  const at = (message) => hits.push(`${name}  ${message}`)
+  const body = css.replace(/\/\*[\s\S]*?\*\//g, '')
+  const blocks = new Map()
+  const rest = body.replace(/([^{};]*)\{([^{}]*)\}/g, (_, selector, inner) => {
+    const key = selector.trim()
+    if (!BRAND_BLOCKS.includes(key)) at(`block ${key} is not allowed, only ${BRAND_BLOCKS.join(', ')}`)
+    else if (blocks.has(key)) at(`block ${key} appears twice`)
+    else blocks.set(key, inner)
+    return ''
+  })
+  if (rest.trim() !== '') at(`text outside the blocks: ${rest.trim().split('\n')[0]}`)
+
+  const names = {}
+  for (const key of BRAND_BLOCKS) {
+    names[key] = new Set()
+    if (!blocks.has(key)) {
+      at(`block ${key} is missing`)
+      continue
+    }
+    for (const decl of blocks.get(key).split(';').map((d) => d.trim()).filter(Boolean)) {
+      const colon = decl.indexOf(':')
+      const prop = decl.slice(0, colon).trim()
+      const value = decl.slice(colon + 1).trim()
+      const brand = key === '@theme inline' ? /^--color-brand-([a-z]+)$/.exec(prop) : /^--brand-([a-z]+)$/.exec(prop)
+      if (colon < 0 || !brand) {
+        at(`${key} may not declare ${decl}`)
+        continue
+      }
+      const ok = key === '@theme inline' ? value === `var(--brand-${brand[1]})` : colourLiteral.test(value)
+      if (!ok) at(`${prop} in ${key} has the value ${value}`)
+      names[key].add(brand[1])
+    }
+  }
+  for (const key of BRAND_BLOCKS.slice(1)) {
+    for (const colour of names['@theme inline']) if (!names[key].has(colour)) at(`brand-${colour} has no value under ${key}`)
+    for (const colour of names[key]) if (!names['@theme inline'].has(colour)) at(`brand-${colour} under ${key} is not a theme colour`)
+  }
+  return hits
+}
+
 /**
  * Checks one source file. `name` is the path shown in messages; `entry` is
  * true for the one file allowed to import the stylesheet.
