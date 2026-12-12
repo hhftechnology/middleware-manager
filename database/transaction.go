@@ -49,6 +49,12 @@ func (db *DB) withTx(ctx context.Context, fn TxFn) error {
 	}
 
 	if err := tx.Commit(); err != nil {
+		// When the context ends, database/sql rolls the transaction back on
+		// a goroutine of its own. If that rollback wins the race, Commit only
+		// says the transaction is done, so report why it ended instead.
+		if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, sql.ErrTxDone) {
+			err = ctxErr
+		}
 		log.Printf("Error committing transaction: %v", err)
 		return fmt.Errorf("commit failed: %w", err)
 	}

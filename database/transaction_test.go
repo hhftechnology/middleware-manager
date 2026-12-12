@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -122,6 +123,34 @@ func TestWithTimeoutTransaction(t *testing.T) {
 	})
 
 	t.Run("work whose context ends first is never committed", func(t *testing.T) {
+		// The bubble lets the test wait until database/sql has rolled the
+		// transaction back on its own goroutine, which is the ordering that
+		// used to surface as "transaction has already been committed or
+		// rolled back" in place of the caller's error.
+		synctest.Test(t, func(t *testing.T) {
+			db := newItemsDB(t)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			err := db.WithTimeoutTransaction(ctx, time.Minute, func(tx *sql.Tx) error {
+				if err := insertItem(tx); err != nil {
+					return err
+				}
+				// The caller gives up while the work is still running; the
+				// work then finishes and reports success.
+				cancel()
+				synctest.Wait()
+				return nil
+			})
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("err = %v, want context.Canceled", err)
+			}
+			if got := itemCount(t, db); got != 0 {
+				t.Errorf("items = %d, want 0: the transaction committed after its caller gave up", got)
+			}
+		})
+	})
+
+	t.Run("work whose context ends just before the commit is never committed", func(t *testing.T) {
 		db := newItemsDB(t)
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
@@ -129,8 +158,6 @@ func TestWithTimeoutTransaction(t *testing.T) {
 			if err := insertItem(tx); err != nil {
 				return err
 			}
-			// The caller gives up while the work is still running; the work
-			// then finishes and reports success.
 			cancel()
 			return nil
 		})
