@@ -2,10 +2,13 @@ package services
 
 import (
 	"database/sql"
+	"encoding/json"
+	"os"
 	"path/filepath"
 	"testing"
 
 	"github.com/hhftechnology/middleware-manager/database"
+	"github.com/hhftechnology/middleware-manager/models"
 )
 
 // newTestDB takes a testing.TB so a fuzz target can use it as well as a test.
@@ -34,6 +37,25 @@ func newTestConfigManager(t testing.TB) *ConfigManager {
 	cm, err := NewConfigManager(cfgPath)
 	if err != nil {
 		t.Fatalf("failed to create config manager: %v", err)
+	}
+	return cm
+}
+
+// newConfigManagerWith returns a config manager loaded from exactly cfg,
+// rather than the defaults, which always include a Traefik source.
+func newConfigManagerWith(t testing.TB, cfg models.SystemConfig) *ConfigManager {
+	t.Helper()
+	cfgPath := filepath.Join(t.TempDir(), "config.json")
+	data, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatalf("marshal config: %v", err)
+	}
+	if err := os.WriteFile(cfgPath, data, 0o600); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	cm, err := NewConfigManager(cfgPath)
+	if err != nil {
+		t.Fatalf("load config: %v", err)
 	}
 	return cm
 }

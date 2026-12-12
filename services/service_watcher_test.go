@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -360,12 +362,21 @@ func TestServiceWatcher_RefreshFetcher(t *testing.T) {
 	}
 }
 
-// TestServiceWatcher_StartStop tests start/stop lifecycle
+// TestServiceWatcher_StartStop tests start/stop lifecycle. It waits on the
+// first request Start makes, not on a sleep, so it cannot race the goroutine.
 func TestServiceWatcher_StartStop(t *testing.T) {
 	db := newTestDB(t)
 	cm := newTestConfigManager(t)
 
+	// Constructing the watcher also talks to the data source, so only requests
+	// made after armed is set count as Start's initial check.
+	var armed atomic.Bool
+	fetched := make(chan struct{})
+	var fetchOnce sync.Once
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if armed.Load() {
+			fetchOnce.Do(func() { close(fetched) })
+		}
 		json.NewEncoder(w).Encode(models.PangolinTraefikConfig{})
 	}))
 	defer server.Close()
@@ -377,21 +388,32 @@ func TestServiceWatcher_StartStop(t *testing.T) {
 		t.Fatalf("NewServiceWatcher() error = %v", err)
 	}
 
-	// Start in goroutine
-	go watcher.Start(100 * time.Millisecond)
+	// The ticker never fires within the test, so the initial check is the
+	// only armed request.
+	returned := make(chan struct{})
+	armed.Store(true)
+	go func() {
+		defer close(returned)
+		watcher.Start(time.Hour)
+	}()
 
-	// Wait a bit for it to start
-	time.Sleep(50 * time.Millisecond)
+	select {
+	case <-fetched:
+	case <-time.After(30 * time.Second):
+		t.Fatal("Start() did not reach its initial service check")
+	}
 
 	if !watcher.Running() {
 		t.Error("watcher should be running after Start()")
 	}
 
-	// Stop it
 	watcher.Stop()
 
-	// Wait for stop to complete
-	time.Sleep(50 * time.Millisecond)
+	select {
+	case <-returned:
+	case <-time.After(30 * time.Second):
+		t.Fatal("Start() did not return after Stop()")
+	}
 
 	if watcher.Running() {
 		t.Error("watcher should not be running after Stop()")
@@ -457,7 +479,6 @@ func TestServiceWatcher_UpdateOrCreateService(t *testing.T) {
 
 // TestServiceWatcher_DisablesRemovedServices tests marking removed services as disabled
 func TestServiceWatcher_DisablesRemovedServices(t *testing.T) {
-	t.Skip("skipping pending service watcher updates")
 	db := newTestDB(t)
 	cm := newTestConfigManager(t)
 

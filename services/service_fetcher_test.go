@@ -3,10 +3,14 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/hhftechnology/middleware-manager/models"
 )
@@ -428,23 +432,23 @@ func TestTraefikServiceFetcher_FetchServices_SkipsInternal(t *testing.T) {
 
 // TestTraefikServiceFetcher_ContextCancellation tests context handling
 func TestTraefikServiceFetcher_ContextCancellation(t *testing.T) {
+	var reached atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(5 * time.Second)
-		json.NewEncoder(w).Encode([]models.TraefikService{})
+		reached.Add(1)
+		<-r.Context().Done()
 	}))
 	defer server.Close()
 
-	config := models.DataSourceConfig{
-		URL: server.URL,
-	}
-	fetcher := NewTraefikServiceFetcher(config)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
+	fetcher := NewTraefikServiceFetcher(models.DataSourceConfig{URL: server.URL})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
 
 	_, err := fetcher.FetchServices(ctx)
-	if err == nil {
-		t.Log("Expected error due to context timeout, but got success")
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("error = %v, want context.Canceled", err)
+	}
+	if n := reached.Load(); n != 0 {
+		t.Errorf("server reached %d times after the caller gave up, want 0", n)
 	}
 }
 
@@ -640,38 +644,57 @@ func TestProcessTraefikService(t *testing.T) {
 	}
 }
 
-// TestTraefikServiceFetcher_FallbackURLs tests fallback URL handling
-func TestTraefikServiceFetcher_FallbackURLs(t *testing.T) {
-	// Create a server that will respond successfully
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/http/services":
-			json.NewEncoder(w).Encode([]models.TraefikService{})
-		case "/api/tcp/services":
-			json.NewEncoder(w).Encode([]interface{}{})
-		case "/api/udp/services":
-			json.NewEncoder(w).Encode([]interface{}{})
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
+// hostRecorder answers every request with 503 and records the hosts asked.
+type hostRecorder struct {
+	mu    sync.Mutex
+	hosts map[string]bool
+}
 
-	// Use a bad URL as primary, but the test server URL should work
-	// In a real scenario, this would test fallback behavior
-	config := models.DataSourceConfig{
-		URL: server.URL, // Using the working URL directly for this test
+func (h *hostRecorder) RoundTrip(r *http.Request) (*http.Response, error) {
+	h.mu.Lock()
+	h.hosts[r.URL.Host] = true
+	h.mu.Unlock()
+	return &http.Response{
+		StatusCode: http.StatusServiceUnavailable,
+		Body:       io.NopCloser(strings.NewReader("")),
+		Request:    r,
+	}, nil
+}
+
+// TestTraefikFetchers_StayOnTheConfiguredSource checks that a failing Traefik
+// source is reported as failing, and that no other address is tried in its place.
+func TestTraefikFetchers_StayOnTheConfiguredSource(t *testing.T) {
+	config := models.DataSourceConfig{Type: models.TraefikAPI, URL: "http://edge.test:8080"}
+	tests := []struct {
+		name    string
+		wantErr string
+		fetch   func(*http.Client) error
+	}{
+		{"services", "unexpected status code: 503", func(c *http.Client) error {
+			f := NewTraefikServiceFetcher(config)
+			f.httpClient = c
+			_, err := f.FetchServices(context.Background())
+			return err
+		}},
+		// Both critical endpoints fail; they are named in a fixed order.
+		{"resources", "critical endpoints failed: http_routers: unexpected status code: 503; version: unexpected status code: 503", func(c *http.Client) error {
+			f := NewTraefikFetcher(config)
+			f.httpClient = c
+			_, err := f.FetchResources(context.Background())
+			return err
+		}},
 	}
-	fetcher := NewTraefikServiceFetcher(config)
-
-	ctx := context.Background()
-	services, err := fetcher.FetchServices(ctx)
-	if err != nil {
-		t.Fatalf("FetchServices() error = %v", err)
-	}
-
-	if services == nil {
-		t.Fatal("expected non-nil services")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := &hostRecorder{hosts: map[string]bool{}}
+			err := tt.fetch(&http.Client{Transport: rec})
+			if err == nil || !strings.Contains(err.Error(), config.URL) || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("error = %v, want one naming %s and saying %q", err, config.URL, tt.wantErr)
+			}
+			if len(rec.hosts) != 1 || !rec.hosts["edge.test:8080"] {
+				t.Errorf("hosts asked = %v, want only edge.test:8080", rec.hosts)
+			}
+		})
 	}
 }
 

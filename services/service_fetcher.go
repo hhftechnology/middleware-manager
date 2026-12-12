@@ -194,7 +194,7 @@ func NewTraefikServiceFetcher(config models.DataSourceConfig) *TraefikServiceFet
 	}
 }
 
-// FetchServices fetches services from Traefik API with fallback options
+// FetchServices fetches services from the configured Traefik API
 func (f *TraefikServiceFetcher) FetchServices(ctx context.Context) (*models.ServiceCollection, error) {
 	log.Println("Fetching services from Traefik API...")
 
@@ -205,42 +205,7 @@ func (f *TraefikServiceFetcher) FetchServices(ctx context.Context) (*models.Serv
 		return services, nil
 	}
 
-	// Log the initial error
-	log.Printf("Failed to connect to primary Traefik API URL %s: %v", f.config.URL, err)
-
-	// Try common fallback URLs
-	fallbackURLs := []string{
-		"http://traefik:8080",
-		"http://localhost:8080",
-		"http://127.0.0.1:8080",
-		"http://host.docker.internal:8080",
-	}
-
-	// Don't try the same URL twice
-	if f.config.URL != "" {
-		for i := len(fallbackURLs) - 1; i >= 0; i-- {
-			if fallbackURLs[i] == f.config.URL {
-				fallbackURLs = append(fallbackURLs[:i], fallbackURLs[i+1:]...)
-			}
-		}
-	}
-
-	// Try each fallback URL
-	var lastErr error
-	for _, url := range fallbackURLs {
-		log.Printf("Trying fallback Traefik API URL for services: %s", url)
-		services, err := f.fetchServicesFromURL(ctx, url)
-		if err == nil {
-			// Success with fallback - remember this URL for next time
-			f.suggestURLUpdate(url)
-			return services, nil
-		}
-		lastErr = err
-		log.Printf("Fallback URL %s failed: %v", url, err)
-	}
-
-	// All fallbacks failed
-	return nil, fmt.Errorf("all Traefik API connection attempts failed, last error: %w", lastErr)
+	return nil, fmt.Errorf("failed to fetch services from the Traefik API at %s: %w", f.config.URL, err)
 }
 
 // fetchServicesFromURL fetches services from a specific URL
@@ -748,11 +713,6 @@ func processTraefikService(traefikService models.TraefikService) *models.Service
 		CreatedAt: time.Now(),
 		UpdatedAt: time.Now(),
 	}
-}
-
-// suggestURLUpdate logs a message suggesting the URL should be updated
-func (f *TraefikServiceFetcher) suggestURLUpdate(workingURL string) {
-	log.Printf("IMPORTANT: Consider updating the Traefik API URL to %s in the settings", workingURL)
 }
 
 // isTraefikSystemService checks if a service is a Traefik system service (to be skipped)

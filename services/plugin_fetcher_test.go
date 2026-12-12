@@ -3,10 +3,11 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/hhftechnology/middleware-manager/models"
 )
@@ -112,7 +113,6 @@ func TestPluginFetcher_FetchPlugins_WithBasicAuth(t *testing.T) {
 
 // TestPluginFetcher_FetchPlugins_ServerError tests handling server errors
 func TestPluginFetcher_FetchPlugins_ServerError(t *testing.T) {
-	t.Skip("skipping server error handling test until behavior is updated")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 	}))
@@ -218,24 +218,23 @@ func TestPluginFetcher_InvalidateCache(t *testing.T) {
 
 // TestPluginFetcher_ContextCancellation tests context cancellation
 func TestPluginFetcher_ContextCancellation(t *testing.T) {
+	var reached atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(5 * time.Second) // Simulate slow response
-		json.NewEncoder(w).Encode([]models.TraefikMiddleware{})
+		reached.Add(1)
+		<-r.Context().Done()
 	}))
 	defer server.Close()
 
-	config := models.DataSourceConfig{
-		URL: server.URL,
-	}
-	fetcher := NewPluginFetcher(config)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
+	fetcher := NewPluginFetcher(models.DataSourceConfig{URL: server.URL})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
 
 	_, err := fetcher.FetchPlugins(ctx)
-	// Should error due to context timeout
-	if err == nil {
-		t.Log("Expected error due to context timeout, but got success")
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("error = %v, want context.Canceled", err)
+	}
+	if n := reached.Load(); n != 0 {
+		t.Errorf("server reached %d times after the caller gave up, want 0", n)
 	}
 }
 
@@ -292,7 +291,6 @@ func TestIsPluginMiddleware(t *testing.T) {
 
 // TestExtractPluginName tests plugin name extraction
 func TestExtractPluginName(t *testing.T) {
-	t.Skip("skipping pending plugin naming update")
 	tests := []struct {
 		name     string
 		mw       models.TraefikMiddleware
@@ -320,9 +318,16 @@ func TestExtractPluginName(t *testing.T) {
 		{
 			name: "from name without suffix",
 			mw: models.TraefikMiddleware{
-				Name: "simple-plugin",
+				Name: "simple",
 			},
-			expected: "simple-plugin",
+			expected: "simple",
+		},
+		{
+			name: "strip plugin suffix",
+			mw: models.TraefikMiddleware{
+				Name: "simple-plugin@file",
+			},
+			expected: "simple",
 		},
 		{
 			name: "strip middleware suffix",

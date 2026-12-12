@@ -70,11 +70,12 @@ func (f *PluginFetcher) fetchPluginsInternal(ctx context.Context) ([]models.Plug
 
 	log.Println("Fetching plugins from Traefik API...")
 
-	// Get middlewares to find plugin-based middlewares
+	// The middlewares are where the plugins are found, so without them there
+	// is no answer. Reporting an empty list instead would tell the caller no
+	// plugin is in use, and stop it falling back to the local configuration.
 	middlewares, err := f.fetchMiddlewares(ctx)
 	if err != nil {
-		log.Printf("Warning: Failed to fetch middlewares for plugin detection: %v", err)
-		middlewares = []models.TraefikMiddleware{}
+		return nil, fmt.Errorf("failed to fetch middlewares for plugin detection: %w", err)
 	}
 
 	// Get overview for plugin status

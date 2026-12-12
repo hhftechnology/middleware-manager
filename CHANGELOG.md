@@ -78,6 +78,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The startup cleanup keeps the same copy of a duplicate service or resource on every start. When two copies were equally good, the one kept was whichever the database happened to return first; it is now the one whose id sorts first.
 - A database transaction that runs past its time limit is rolled back. The caller was told it had timed out while the work carried on in the background and could still commit afterwards; the limit is now on the transaction itself.
 - An upgrade from an older database stops with the reason when a schema step fails, instead of starting with columns missing. Copying each resource's id into the new `pangolin_router_id` column could fail with only a warning, after which the column existed but was never filled, so existing resources were no longer recognised. The column and its contents are now added together or not at all, and the copy taken before migrating is left in place.
+- The plugin list falls back to the local static configuration when Traefik cannot be reached. A failed read of Traefik's middlewares was reported as an empty list, which said no plugin was in use and kept the fallback from running.
+- The service watcher disables the services Pangolin no longer has when Pangolin answers with none. It stopped at an empty list and left every one of them active, where the resource watcher disables its resources.
+- A Traefik response that keys its entries by name is read in name order, so the lists built from it are the same on every read.
+- When both critical Traefik endpoints fail, the error names them in the same order every time.
+- The twelve service tests that were skipped run again, and the service tests that waited on a fixed delay now wait on the event itself.
 
 ### Security
 
@@ -91,6 +96,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The middleware duplicate check no longer passes the Traefik connection error to the browser. The warning carried the upstream's address and the network error in full; it now says only that the check could not run, and the reason goes to the log.
 - The mTLS certificates path can no longer be pointed anywhere on the filesystem. It arrived in an unauthenticated request body and was later used to create directories and write the CA certificate, so anyone who could reach the port could have the process write wherever it had permission to. A path is now accepted only inside `MTLS_CERTS_ROOT`, symlinks resolved, and creating a CA and enabling mTLS check the stored path again before writing, so a path saved by an earlier version is not trusted either.
 - Removing a plugin no longer tells the caller where the static configuration file lives. When the file was missing, the 404 carried its full path on the server; the path now goes to the log.
+- The Traefik data source no longer tries other addresses when the configured one fails. The resource and service fetchers fell back to `traefik:8080`, `localhost:8080`, `127.0.0.1:8080` and `host.docker.internal:8080`, which went around the data source address check and could serve data from a Traefik the settings did not name.
 
 - Static file serving resolves every request path against the UI directory and refuses anything outside it, symlink targets included.
 
@@ -107,6 +113,7 @@ Upgrading from 4.x:
 - **A data source may no longer point at `localhost`, `127.0.0.1` or another loopback or link-local address** unless `ALLOW_LOCAL_DATA_SOURCES=true` is set. A deployment that reaches Traefik over the host network needs that variable; one where Traefik and Pangolin are other containers does not.
 - **The mTLS certificates path must sit inside `MTLS_CERTS_ROOT`** (default `/etc/traefik`). A deployment that keeps its certificates elsewhere should set that variable to the directory that holds them; until it does, creating a CA or enabling mTLS answers 400 and writes nothing. The path the API stores and returns is now the cleaned, absolute one.
 - **The Traefik view endpoints answer 502 when Traefik cannot be reached.** `/api/traefik/overview`, `version`, `entrypoints`, `routers`, `services`, `middlewares` and `data` answered 500 with code `internal_error`; they now answer 502 with `upstream_unavailable`, as the configuration endpoint already did. A client that treated any non-2xx answer as a failure needs no change.
+- **The Traefik data source no longer falls back to built-in addresses.** A deployment whose Traefik URL is wrong but that worked through `traefik:8080`, `localhost:8080`, `127.0.0.1:8080` or `host.docker.internal:8080` now reports Traefik as unreachable. Set the Traefik URL to the address that works; an address on this host also needs `ALLOW_LOCAL_DATA_SOURCES=true`.
 - **The error response body has changed.** `code` is now a stable string rather than the status number, `status` carries the number, `details` is gone, and `request_id` names the log line that holds the reason. A client that displayed `details` should show `message` and quote `request_id` in a report. The success bodies of every endpoint are unchanged, the configuration endpoint included.
 
 [5.0.0]: https://github.com/hhftechnology/middleware-manager/compare/v4.5.0...v5.0.0

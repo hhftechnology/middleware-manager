@@ -147,7 +147,6 @@ func TestDuplicateCheckResult(t *testing.T) {
 
 // TestGetTraefikFetcher tests fetcher retrieval from config manager
 func TestGetTraefikFetcher(t *testing.T) {
-	t.Skip("skipping outdated fetcher expectations")
 	t.Run("nil config manager", func(t *testing.T) {
 		detector := &DuplicateDetector{configManager: nil}
 		fetcher := detector.getTraefikFetcher()
@@ -156,15 +155,46 @@ func TestGetTraefikFetcher(t *testing.T) {
 		}
 	})
 
-	t.Run("config manager without traefik source", func(t *testing.T) {
-		cm := newTestConfigManager(t)
-		detector := NewDuplicateDetector(cm)
-		fetcher := detector.getTraefikFetcher()
-		// Without setting up a traefik data source, should return nil
-		if fetcher != nil {
-			t.Error("Expected nil fetcher when no traefik source configured")
-		}
-	})
+	pangolinOnly := map[string]models.DataSourceConfig{
+		"pangolin": {Type: models.PangolinAPI, URL: "http://pangolin:3001/api/v1"},
+	}
+	cases := []struct {
+		name    string
+		cfg     models.SystemConfig
+		wantURL string // "" means no fetcher
+	}{
+		{
+			name:    "the traefik source is used when there is one",
+			cfg:     models.SystemConfig{ActiveDataSource: "pangolin", DataSources: map[string]models.DataSourceConfig{"traefik": {Type: models.TraefikAPI, URL: "http://traefik:8080"}}},
+			wantURL: "http://traefik:8080",
+		},
+		{
+			name:    "an active source of the Traefik type is used when none is named traefik",
+			cfg:     models.SystemConfig{ActiveDataSource: "edge", DataSources: map[string]models.DataSourceConfig{"edge": {Type: models.TraefikAPI, URL: "http://edge:8080"}}},
+			wantURL: "http://edge:8080",
+		},
+		{
+			name: "no Traefik source means no fetcher",
+			cfg:  models.SystemConfig{ActiveDataSource: "pangolin", DataSources: pangolinOnly},
+		},
+		{
+			name: "an active source that does not exist means no fetcher",
+			cfg:  models.SystemConfig{ActiveDataSource: "gone", DataSources: pangolinOnly},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			fetcher := NewDuplicateDetector(newConfigManagerWith(t, tc.cfg)).getTraefikFetcher()
+			switch {
+			case tc.wantURL == "" && fetcher != nil:
+				t.Errorf("fetcher for %q, want none", fetcher.config.URL)
+			case tc.wantURL != "" && fetcher == nil:
+				t.Errorf("no fetcher, want one for %q", tc.wantURL)
+			case tc.wantURL != "" && fetcher.config.URL != tc.wantURL:
+				t.Errorf("fetcher for %q, want %q", fetcher.config.URL, tc.wantURL)
+			}
+		})
+	}
 }
 
 // fakeTraefik answers the Traefik API paths with the given HTTP middlewares and

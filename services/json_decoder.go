@@ -3,6 +3,7 @@ package services
 import (
 	"encoding/json"
 	"fmt"
+	"sort"
 )
 
 // DecodeArrayOrMap decodes JSON data that can be either an array or a map
@@ -26,9 +27,16 @@ func DecodeArrayOrMap[T any](data []byte, setName func(*T, string)) ([]T, error)
 		return nil, fmt.Errorf("failed to parse as array or map: %w", err)
 	}
 
-	// Convert map to slice, setting names from keys
+	// Convert map to slice, setting names from keys. The keys are taken in
+	// order so the same response always yields the same slice.
+	names := make([]string, 0, len(itemsMap))
+	for name := range itemsMap {
+		names = append(names, name)
+	}
+	sort.Strings(names)
 	items = make([]T, 0, len(itemsMap))
-	for name, item := range itemsMap {
+	for _, name := range names {
+		item := itemsMap[name]
 		setName(&item, name)
 		items = append(items, item)
 	}

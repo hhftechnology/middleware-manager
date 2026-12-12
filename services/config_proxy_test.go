@@ -13,7 +13,6 @@ import (
 	"sort"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/hhftechnology/middleware-manager/models"
 )
@@ -161,7 +160,6 @@ func TestConfigGeneratorWritesConfigFile(t *testing.T) {
 	}
 
 	// Subsequent generation with no changes should be a no-op but still succeed.
-	time.Sleep(10 * time.Millisecond)
 	if err := generator.generateConfig(); err != nil {
 		t.Fatalf("second generateConfig failed: %v", err)
 	}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -53,7 +54,7 @@ func NewTraefikFetcher(config models.DataSourceConfig) *TraefikFetcher {
 	}
 }
 
-// FetchResources fetches resources from Traefik API with fallback options
+// FetchResources fetches resources from the configured Traefik API
 // Uses singleflight to prevent duplicate concurrent requests
 func (f *TraefikFetcher) FetchResources(ctx context.Context) (*models.ResourceCollection, error) {
 	// Use singleflight to deduplicate concurrent requests
@@ -105,41 +106,7 @@ func (f *TraefikFetcher) fetchResourcesInternal(ctx context.Context) (*models.Re
 		return resources, nil
 	}
 
-	// Log the initial error
-	log.Printf("Failed to connect to primary Traefik API URL %s: %v", f.config.URL, err)
-
-	// Try common fallback URLs
-	fallbackURLs := []string{
-		"http://traefik:8080",
-		"http://localhost:8080",
-		"http://127.0.0.1:8080",
-		"http://host.docker.internal:8080",
-	}
-
-	// Don't try the same URL twice
-	if f.config.URL != "" {
-		for i := len(fallbackURLs) - 1; i >= 0; i-- {
-			if fallbackURLs[i] == f.config.URL {
-				fallbackURLs = append(fallbackURLs[:i], fallbackURLs[i+1:]...)
-			}
-		}
-	}
-
-	// Try each fallback URL
-	var lastErr error
-	for _, url := range fallbackURLs {
-		log.Printf("Trying fallback Traefik API URL: %s", url)
-		resources, err := f.fetchResourcesFromURL(ctx, url)
-		if err == nil {
-			f.updateLastFetch()
-			f.suggestURLUpdate(url)
-			return resources, nil
-		}
-		lastErr = err
-		log.Printf("Fallback URL %s failed: %v", url, err)
-	}
-
-	return nil, fmt.Errorf("all Traefik API connection attempts failed, last error: %w", lastErr)
+	return nil, fmt.Errorf("failed to fetch resources from the Traefik API at %s: %w", f.config.URL, err)
 }
 
 // fetchFullDataInternal fetches all Traefik data with caching
@@ -215,11 +182,6 @@ func (f *TraefikFetcher) fetchResourcesFromURL(ctx context.Context, baseURL stri
 	for _, router := range fullData.HTTPRouters {
 		// Skip internal routers
 		if router.Provider == "internal" {
-			continue
-		}
-
-		// Skip routers without TLS only if configured to do so
-		if router.TLS.CertResolver == "" && !shouldIncludeNonTLSRouters() {
 			continue
 		}
 
@@ -424,7 +386,7 @@ func (f *TraefikFetcher) fetchAllEndpointsConcurrently(ctx context.Context, base
 
 	// If critical endpoints failed, return error
 	if len(criticalErrors) > 0 {
-		return nil, fmt.Errorf("critical endpoints failed: %s", strings.Join(criticalErrors, "; "))
+		return nil, joinCriticalErrors(criticalErrors)
 	}
 
 	// Log non-critical errors summary
@@ -433,6 +395,13 @@ func (f *TraefikFetcher) fetchAllEndpointsConcurrently(ctx context.Context, base
 	}
 
 	return response, nil
+}
+
+// joinCriticalErrors reports failed critical endpoints in a fixed order, so the
+// same failure always reads the same way whatever order the fetches finished in.
+func joinCriticalErrors(errs []string) error {
+	slices.Sort(errs)
+	return fmt.Errorf("critical endpoints failed: %s", strings.Join(errs, "; "))
 }
 
 // fetch performs an HTTP GET request and returns the response body
@@ -629,16 +598,6 @@ func (f *TraefikFetcher) GetEntrypoints(ctx context.Context) ([]models.TraefikEn
 		return nil, err
 	}
 	return data.Entrypoints, nil
-}
-
-// suggestURLUpdate logs a message suggesting the URL should be updated
-func (f *TraefikFetcher) suggestURLUpdate(workingURL string) {
-	log.Printf("IMPORTANT: Consider updating the Traefik API URL to %s in the settings", workingURL)
-}
-
-// shouldIncludeNonTLSRouters returns whether non-TLS routers should be included
-func shouldIncludeNonTLSRouters() bool {
-	return true
 }
 
 // isTraefikSystemRouter checks if a router is a Traefik system router (to be skipped)

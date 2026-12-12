@@ -6,7 +6,6 @@ import (
 
 // TestDecodeArrayOrMap tests the generic JSON decoder that handles both array and map formats
 func TestDecodeArrayOrMap(t *testing.T) {
-	t.Skip("skipping due to nil handling changes")
 	type TestItem struct {
 		Name  string `json:"name"`
 		Value int    `json:"value"`
@@ -39,23 +38,17 @@ func TestDecodeArrayOrMap(t *testing.T) {
 		},
 		{
 			name:    "map format",
-			data:    `{"key1": {"value": 10}, "key2": {"value": 20}}`,
+			data:    `{"key2": {"value": 20}, "key1": {"value": 10}}`,
 			wantLen: 2,
 			wantErr: false,
 			checkFunc: func(t *testing.T, items []TestItem) {
-				// Map order is not guaranteed, so check both items exist
-				found := make(map[string]bool)
-				for _, item := range items {
-					found[item.Name] = true
-					if item.Name == "key1" && item.Value != 10 {
-						t.Errorf("key1 value = %d, want 10", item.Value)
+				// The same response must always give the same order.
+				want := []TestItem{{Name: "key1", Value: 10}, {Name: "key2", Value: 20}}
+				for i := range want {
+					if items[i] != want[i] {
+						t.Errorf("items = %+v, want %+v", items, want)
+						break
 					}
-					if item.Name == "key2" && item.Value != 20 {
-						t.Errorf("key2 value = %d, want 20", item.Value)
-					}
-				}
-				if !found["key1"] || !found["key2"] {
-					t.Errorf("missing expected keys: found = %v", found)
 				}
 			},
 		},
@@ -77,9 +70,10 @@ func TestDecodeArrayOrMap(t *testing.T) {
 			wantErr: true,
 		},
 		{
+			// Traefik writes an empty list as null.
 			name:    "null value",
 			data:    `null`,
-			wantErr: true,
+			wantLen: 0,
 		},
 	}
 

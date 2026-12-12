@@ -3,10 +3,13 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/hhftechnology/middleware-manager/models"
@@ -38,7 +41,6 @@ func TestNewTraefikFetcher(t *testing.T) {
 
 // TestTraefikFetcher_FetchResources tests fetching resources from mock Traefik API
 func TestTraefikFetcher_FetchResources(t *testing.T) {
-	t.Skip("skipping pending Traefik fetcher behavior alignment")
 	mockRouters := []models.TraefikRouter{
 		{
 			Name:        "test-router",
@@ -67,6 +69,8 @@ func TestTraefikFetcher_FetchResources(t *testing.T) {
 			json.NewEncoder(w).Encode([]interface{}{})
 		case "/api/udp/services":
 			json.NewEncoder(w).Encode([]interface{}{})
+		case "/api/version":
+			w.Write([]byte(`{"Version":"3.3.0"}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -366,44 +370,82 @@ func TestTraefikFetcher_FetchResources_ConnectionRefused(t *testing.T) {
 	}
 }
 
-// TestTraefikFetcher_Singleflight tests that concurrent requests are deduplicated
-func TestTraefikFetcher_Singleflight(t *testing.T) {
-	t.Skip("skipping pending Traefik fetcher behavior alignment")
-	var requestCount atomic.Int32
-	delay := 100 * time.Millisecond
+// blockingTransport answers every request with an empty JSON list once
+// release is closed, and counts the requests that reach it.
+type blockingTransport struct {
+	release  chan struct{}
+	requests atomic.Int32
+}
 
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requestCount.Add(1)
-		time.Sleep(delay) // Simulate slow response
-		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte("[]"))
-	}))
-	defer server.Close()
-
-	config := models.DataSourceConfig{
-		Type: models.TraefikAPI,
-		URL:  server.URL,
+func (b *blockingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	b.requests.Add(1)
+	select {
+	case <-b.release:
+	case <-r.Context().Done():
+		return nil, r.Context().Err()
 	}
-
-	fetcher := NewTraefikFetcher(config)
-	ctx := context.Background()
-
-	// Start multiple concurrent requests
-	done := make(chan struct{}, 3)
-	for i := 0; i < 3; i++ {
-		go func() {
-			fetcher.FetchResources(ctx)
-			done <- struct{}{}
-		}()
+	body := "[]"
+	if r.URL.Path == "/api/version" || r.URL.Path == "/api/overview" {
+		body = "{}"
 	}
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": {"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+		Request:    r,
+	}, nil
+}
 
-	// Wait for all to complete
-	for i := 0; i < 3; i++ {
-		<-done
+// TestTraefikFetcher_ConcurrentCallersShareOneFetch checks that callers who
+// arrive while a fetch is in flight wait for it instead of starting their own.
+func TestTraefikFetcher_ConcurrentCallersShareOneFetch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		transport := &blockingTransport{release: make(chan struct{})}
+		fetcher := NewTraefikFetcher(models.DataSourceConfig{Type: models.TraefikAPI, URL: "http://traefik.test"})
+		fetcher.httpClient = &http.Client{Transport: transport}
+
+		const callers = 3
+		errs := make(chan error, callers)
+		for range callers {
+			go func() {
+				_, err := fetcher.FetchResources(context.Background())
+				errs <- err
+			}()
+		}
+
+		// Every caller is now either inside the one fetch or waiting on it.
+		synctest.Wait()
+		if got := transport.requests.Load(); got != 11 {
+			t.Fatalf("requests while callers wait = %d, want 11 (one fetch)", got)
+		}
+
+		close(transport.release)
+		for range callers {
+			if err := <-errs; err != nil {
+				t.Errorf("FetchResources() error = %v", err)
+			}
+		}
+		if got := transport.requests.Load(); got != 11 {
+			t.Errorf("total requests = %d, want 11", got)
+		}
+	})
+}
+
+func TestJoinCriticalErrors(t *testing.T) {
+	tests := []struct {
+		name string
+		errs []string
+		want string
+	}{
+		{"one", []string{"version: down"}, "critical endpoints failed: version: down"},
+		{"finished out of order", []string{"version: down", "http_routers: down"}, "critical endpoints failed: http_routers: down; version: down"},
+		{"already in order", []string{"http_routers: down", "version: down"}, "critical endpoints failed: http_routers: down; version: down"},
 	}
-
-	// Singleflight should ensure only 1 actual request was made
-	if requestCount.Load() != 1 {
-		t.Errorf("requestCount = %d, want 1 (singleflight should deduplicate)", requestCount.Load())
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := joinCriticalErrors(tt.errs).Error(); got != tt.want {
+				t.Errorf("joinCriticalErrors() = %q, want %q", got, tt.want)
+			}
+		})
 	}
 }

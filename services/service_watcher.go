@@ -157,10 +157,10 @@ func (sw *ServiceWatcher) checkServices() error {
 	// Keep track of services we find
 	foundServices := make(map[string]bool)
 
-	// Check if there are any services
+	// An empty list still runs the pass below, so services the data source no
+	// longer has are disabled, as the resource watcher does for resources.
 	if len(services.Services) == 0 {
 		log.Println("No services found in data source")
-		return nil
 	}
 
 	// Process services
