@@ -1521,3 +1521,56 @@ func TestRouterListsOfEachShape(t *testing.T) {
 		})
 	}
 }
+
+// TestMapToOrderedTLSKeepsEveryDomainShape checks that TLS domains reach the
+// served config whole whatever shape the upstream decoded them into, so a
+// wildcard certificate's main and sans entries are never dropped (#112).
+func TestMapToOrderedTLSKeepsEveryDomainShape(t *testing.T) {
+	tests := []struct {
+		name    string
+		domains interface{}
+		want    string
+	}{
+		{
+			name: "objects in a generic list",
+			domains: []interface{}{
+				map[string]interface{}{"main": "example.com", "sans": []interface{}{"*.example.com"}},
+				map[string]interface{}{"main": "example.org"},
+			},
+			want: `{"domains":[{"main":"example.com","sans":["*.example.com"]},{"main":"example.org"}]}`,
+		},
+		{
+			name: "strings and objects mixed",
+			domains: []interface{}{
+				"plain.example.com",
+				map[string]interface{}{"main": "example.com", "sans": []interface{}{"*.example.com"}},
+			},
+			want: `{"domains":["plain.example.com",{"main":"example.com","sans":["*.example.com"]}]}`,
+		},
+		{
+			name:    "plain strings",
+			domains: []string{"a.example.com", "b.example.com"},
+			want:    `{"domains":["a.example.com","b.example.com"]}`,
+		},
+		{
+			name: "typed list of objects",
+			domains: []map[string]interface{}{
+				{"main": "example.net", "sans": []string{"www.example.net"}},
+			},
+			want: `{"domains":[{"main":"example.net","sans":["www.example.net"]}]}`,
+		},
+		{
+			name:    "empty list",
+			domains: []interface{}{},
+			want:    `{"domains":[]}`,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ordered := (&ConfigProxy{}).mapToOrderedTLS(map[string]interface{}{"domains": tt.domains})
+			if got := jsonOf(t, ordered); got != tt.want {
+				t.Errorf("tls = %s, want %s", got, tt.want)
+			}
+		})
+	}
+}
