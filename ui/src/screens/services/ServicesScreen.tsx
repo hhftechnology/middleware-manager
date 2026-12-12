@@ -28,8 +28,9 @@ const COLUMNS: TableColumn<Service>[] = [
     key: 'type',
     header: 'Type',
     sortValue: (service) => serviceTypeLabel(service.type),
-    renderCell: (service) => serviceTypeLabel(service.type) },
-  { key: 'source_type', header: 'Source', renderCell: serviceSource },
+    renderCell: (service) => serviceTypeLabel(service.type),
+  },
+  { key: 'source_type', header: 'Source', sortValue: serviceSource, renderCell: serviceSource },
 ]
 
 /** The services a resource can send its traffic to instead of the one Pangolin gave it. */

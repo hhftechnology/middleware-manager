@@ -5,17 +5,32 @@ import { makeService } from '@/test/fixtures'
 import { findTitle, renderApp } from '@/test/render'
 
 const fromPangolin = makeService({ id: 'svc-p', name: 'app1-service', source_type: 'pangolin', type: 'loadBalancer' })
+const template = makeService({ id: 'svc-t', name: 'Simple HTTP LoadBalancer', source_type: '' })
 
 describe('Services list', () => {
-  it('tells services made here from those Pangolin keeps', async () => {
-    renderApp('/services', { 'GET /api/services': { body: [makeService(), fromPangolin] } })
+  it('tells services made here and the shipped templates from those Pangolin keeps', async () => {
+    renderApp('/services', { 'GET /api/services': { body: [makeService(), fromPangolin, template] } })
     await findTitle('Services')
     const table = await screen.findByRole('table', { name: 'Services' })
     expect(within(within(table).getByRole('row', { name: /backend/ })).getByText('Made here')).toBeInTheDocument()
     expect(
       within(within(table).getByRole('row', { name: /app1-service/ })).getByText('From Pangolin'),
     ).toBeInTheDocument()
+    expect(
+      within(within(table).getByRole('row', { name: /Simple HTTP LoadBalancer/ })).getByText('Template'),
+    ).toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'New service' })).toHaveAttribute('href', '/services/new')
+  })
+
+  it('sorts by where each service came from, in the words it shows', async () => {
+    const { user } = renderApp('/services', { 'GET /api/services': { body: [template, makeService(), fromPangolin] } })
+    const table = await screen.findByRole('table', { name: 'Services' })
+    await user.click(within(table).getByRole('button', { name: 'Sort by Source' }))
+    const sources = within(table)
+      .getAllByRole('row')
+      .slice(1)
+      .map((row) => within(row).getAllByRole('cell').at(-1)?.textContent)
+    expect(sources).toEqual(['From Pangolin', 'Made here', 'Template'])
   })
 
   it('filters by type and says when nothing matches', async () => {
@@ -38,6 +53,13 @@ describe('Service detail', () => {
     expect(screen.getByText('Load balancer, set by Pangolin')).toBeInTheDocument()
     expect(screen.getByRole('region', { name: 'Configuration of app1-service' })).toHaveTextContent('http://app:80')
     expect(screen.queryByRole('form')).not.toBeInTheDocument()
+  })
+
+  it('opens a shipped template for editing', async () => {
+    renderApp('/services/svc-t', { 'GET /api/services/svc-t': { body: template } })
+    const form = await screen.findByRole('form', { name: 'Service' })
+    expect(within(form).getByRole('button', { name: 'Save service' })).toBeInTheDocument()
+    expect(screen.queryByText(/set by Pangolin/)).not.toBeInTheDocument()
   })
 
   it('creates a service and opens it', async () => {

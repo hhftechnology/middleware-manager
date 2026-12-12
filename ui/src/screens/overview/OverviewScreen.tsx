@@ -38,8 +38,13 @@ export function OverviewScreen() {
         <MetricCard label="Services" value={count(services.data?.length)} />
         <MetricCard label="Plugins installed" value={count(installed)} />
       </MetricGrid>
-      <ConnectionBlock sources={sources} />
-      <TraefikHealthBlock overview={overview} />
+      {/* A ContentBlock is h-full so tiles in a grid row end level. Straight in the
+          page's column, which has a fixed height, that makes each block as tall
+          as the window. In their own column they are as tall as what they hold. */}
+      <div className="flex flex-col gap-4">
+        <ConnectionBlock sources={sources} />
+        <TraefikHealthBlock overview={overview} />
+      </div>
     </Screen>
   )
 }

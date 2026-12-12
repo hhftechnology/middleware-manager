@@ -264,7 +264,8 @@ describe('services', () => {
   it.each([
     { source_type: 'manual', own: true, label: 'Made here' },
     { source_type: 'pangolin', own: false, label: 'From Pangolin' },
-  ])('$source_type', ({ source_type, own, label }) => {
+    { source_type: '', own: true, label: 'Template' },
+  ])('labels a service $label', ({ source_type, own, label }) => {
     const service = makeService({ source_type })
     expect(isOwnService(service)).toBe(own)
     expect(serviceSource(service)).toBe(label)
