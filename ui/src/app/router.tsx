@@ -3,7 +3,7 @@ import { createBrowserRouter, Navigate, type RouteObject } from 'react-router'
 import { MiddlewareEditScreen } from '@/screens/middlewares/MiddlewareEditScreen'
 import { MiddlewaresScreen } from '@/screens/middlewares/MiddlewaresScreen'
 import { NotFoundScreen } from '@/screens/NotFoundScreen'
-import { OverviewScreen } from '@/screens/overview/OverviewScreen'
+import { DashboardScreen } from '@/screens/dashboard/DashboardScreen'
 import { PluginsScreen } from '@/screens/plugins/PluginsScreen'
 import { ResourceScreen } from '@/screens/resource/ResourceScreen'
 import { ResourcesScreen } from '@/screens/resources/ResourcesScreen'
@@ -23,7 +23,7 @@ export const appRoutes: RouteObject[] = [
   {
     element: <Shell />,
     children: [
-      { index: true, element: <OverviewScreen /> },
+      { index: true, element: <DashboardScreen /> },
       { path: 'resources', element: <ResourcesScreen /> },
       { path: 'resources/:id', element: <Navigate to="middlewares" replace /> },
       { path: 'resources/:id/:tab', element: <ResourceScreen /> },

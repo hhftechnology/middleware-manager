@@ -7,7 +7,7 @@ export function NotFoundScreen() {
   return (
     <Screen title="Page not found">
       <Text>There is no page at this address.</Text>
-      <AppLink to="/">Go to the overview</AppLink>
+      <AppLink to="/">Go to the dashboard</AppLink>
     </Screen>
   )
 }

@@ -9,6 +9,9 @@ export const overviewSchema = z.object({
   http: section,
   tcp: section,
   udp: section,
+  features: z
+    .object({ tracing: z.string().optional(), metrics: z.string().optional(), accessLog: z.boolean().optional() })
+    .nullish(),
   providers: z.array(z.string()).nullish(),
 })
 export type TraefikOverview = z.infer<typeof overviewSchema>

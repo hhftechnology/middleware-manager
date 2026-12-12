@@ -2,7 +2,7 @@ import { checkScreen, open, resourceId, test } from './fixtures'
 
 /** Every screen, as a deep link, with the title it should show. */
 const SCREENS: { path: string; title: string | RegExp }[] = [
-  { path: '/', title: 'Overview' },
+  { path: '/', title: 'Dashboard' },
   { path: '/resources', title: 'Resources' },
   { path: '/middlewares', title: 'Middlewares' },
   { path: '/middlewares/new', title: 'New middleware' },

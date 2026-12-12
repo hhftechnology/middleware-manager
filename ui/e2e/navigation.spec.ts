@@ -21,9 +21,9 @@ test('the main menu marks where you are and reaches every screen', async ({ page
     { link: 'Security', title: 'Security', path: /\/security\/[a-z]+$/ },
     { link: 'Traefik', title: 'Traefik live view', path: /\/traefik\/routers$/ },
     { link: 'Settings', title: 'Settings', path: /\/settings$/ },
-    { link: 'Overview', title: 'Overview', path: /\/$/ },
+    { link: 'Dashboard', title: 'Dashboard', path: /\/$/ },
   ]
-  await open(page, '/', 'Overview')
+  await open(page, '/', 'Dashboard')
   const nav = page.getByRole('navigation', { name: 'Main' })
   for (const { link, title, path } of menu) {
     await nav.getByRole('link', { name: link, exact: true }).click()
@@ -34,7 +34,7 @@ test('the main menu marks where you are and reaches every screen', async ({ page
 })
 
 test('the menu and a screen work from the keyboard alone', async ({ page }) => {
-  await open(page, '/', 'Overview')
+  await open(page, '/', 'Dashboard')
   await tabTo(page, 'link', 'Middlewares')
   await page.keyboard.press('Enter')
   await expect(page.getByRole('heading', { level: 1, name: 'Middlewares' })).toBeVisible()
@@ -56,7 +56,7 @@ test('the menu and a screen work from the keyboard alone', async ({ page }) => {
 })
 
 test('the theme switch changes the page and is remembered', async ({ page }) => {
-  await open(page, '/', 'Overview')
+  await open(page, '/', 'Dashboard')
   const html = page.locator('html')
   const startsDark = /\bdark\b/.test((await html.getAttribute('class')) ?? '')
   const nav = page.getByRole('navigation', { name: 'Main' })
@@ -65,7 +65,7 @@ test('the theme switch changes the page and is remembered', async ({ page }) => 
   await checkScreen(page)
 
   await page.reload()
-  await expect(page.getByRole('heading', { level: 1, name: 'Overview' })).toBeVisible()
+  await expect(page.getByRole('heading', { level: 1, name: 'Dashboard' })).toBeVisible()
   await expect(html).toHaveClass(startsDark ? /^(?!.*\bdark\b)/ : /\bdark\b/)
   await expect(nav.getByRole('button', { name: startsDark ? 'Dark mode' : 'Light mode' })).toBeVisible()
 })
@@ -73,7 +73,7 @@ test('the theme switch changes the page and is remembered', async ({ page }) => 
 test('an unknown address says so and leads back', async ({ page }) => {
   await open(page, '/no-such-page', 'Page not found')
   await expect(page.getByText('There is no page at this address.')).toBeVisible()
-  await page.getByRole('link', { name: 'Go to the overview' }).click()
-  await expect(page.getByRole('heading', { level: 1, name: 'Overview' })).toBeVisible()
+  await page.getByRole('link', { name: 'Go to the dashboard' }).click()
+  await expect(page.getByRole('heading', { level: 1, name: 'Dashboard' })).toBeVisible()
   await expect(page).toHaveURL(/\/$/)
 })

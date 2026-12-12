@@ -10,7 +10,7 @@ export function HomeLogo() {
   return (
     <RouterLink
       to="/"
-      aria-label="Middleware Manager overview"
+      aria-label="middleware-manager dashboard"
       className={cn('flex size-10 items-center justify-center rounded-lg text-nav-content-primary', focusRing)}
     >
       <Icon icon={SlidersHorizontal} size="large" />

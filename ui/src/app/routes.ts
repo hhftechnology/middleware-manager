@@ -18,7 +18,7 @@ export interface NavRoute {
 
 /** The rail, in order. Every entry is a screen with its own address. */
 export const NAV_ROUTES: readonly NavRoute[] = [
-  { path: '/', label: 'Overview', icon: LayoutDashboard },
+  { path: '/', label: 'Dashboard', icon: LayoutDashboard },
   { path: '/resources', label: 'Resources', icon: Globe },
   { path: '/middlewares', label: 'Middlewares', icon: Layers },
   { path: '/services', label: 'Services', icon: Server },
@@ -28,7 +28,7 @@ export const NAV_ROUTES: readonly NavRoute[] = [
   { path: '/settings', label: 'Settings', icon: Settings },
 ]
 
-/** Whether a rail entry is the current page: Overview only at the root, the others for their whole subtree. */
+/** Whether a rail entry is the current page: Dashboard only at the root, the others for their whole subtree. */
 export function isCurrent(routePath: string, pathname: string): boolean {
   if (routePath === '/') return pathname === '/'
   return pathname === routePath || pathname.startsWith(`${routePath}/`)

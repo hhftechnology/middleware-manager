@@ -12,25 +12,29 @@ import { MetricCard, MetricGrid } from '@/design-system/components/Metric'
 
 import { ProxyWarnings } from '../shared/ProxyWarnings'
 import { ConnectionBlock } from './ConnectionBlock'
-import { TraefikHealthBlock } from './TraefikHealthBlock'
+import { EntrypointsBlock, TraefikOverviewBlocks } from './TraefikBlocks'
 
 function count(value: number | undefined): string {
   return value === undefined ? '—' : String(value)
 }
 
-/** The first screen: what Middleware Manager is looking after, and whether Traefik is happy with it. */
-export function OverviewScreen() {
+/**
+ * The first screen: what Middleware Manager looks after, then Traefik as its
+ * own dashboard shows it, with every figure read from the manager's API.
+ */
+export function DashboardScreen() {
   const resources = useQuery({ queryKey: keys.resources.list('active'), queryFn: () => resourcesApi.list('active') })
   const middlewares = useQuery({ queryKey: keys.middlewares.all, queryFn: middlewaresApi.list })
   const services = useQuery({ queryKey: keys.services.all, queryFn: servicesApi.list })
   const plugins = useQuery({ queryKey: keys.plugins.installed, queryFn: pluginsApi.list })
   const overview = useQuery({ queryKey: keys.traefik.part('overview'), queryFn: traefikApi.overview })
   const sources = useQuery({ queryKey: keys.datasource.all, queryFn: datasourceApi.list })
+  const entrypoints = useQuery({ queryKey: keys.traefik.part('entrypoints'), queryFn: traefikApi.entrypoints })
 
   const installed = plugins.data?.filter((plugin) => plugin.isInstalled).length
 
   return (
-    <Screen title="Overview">
+    <Screen title="Dashboard">
       <ProxyWarnings />
       <MetricGrid columns={4}>
         <MetricCard label="Active resources" value={count(resources.data?.length)} />
@@ -43,7 +47,8 @@ export function OverviewScreen() {
           as the window. In their own column they are as tall as what they hold. */}
       <div className="flex flex-col gap-4">
         <ConnectionBlock sources={sources} />
-        <TraefikHealthBlock overview={overview} />
+        <EntrypointsBlock entrypoints={entrypoints} />
+        <TraefikOverviewBlocks overview={overview} />
       </div>
     </Screen>
   )

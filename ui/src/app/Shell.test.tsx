@@ -10,7 +10,7 @@ import { ApiError } from '@/api/client'
 describe('Shell', () => {
   it('moves between screens from the rail and marks the current one', async () => {
     const { user, router } = renderApp('/')
-    await findTitle('Overview')
+    await findTitle('Dashboard')
     const nav = screen.getAllByRole('navigation', { name: 'Main' })[0]
     if (!nav) throw new Error('no rail')
     await user.click(screen.getAllByRole('link', { name: 'Settings' })[0] as HTMLElement)
@@ -21,7 +21,7 @@ describe('Shell', () => {
 
   it('switches to dark mode and remembers it', async () => {
     const { user } = renderApp('/')
-    await findTitle('Overview')
+    await findTitle('Dashboard')
     await user.click(screen.getAllByRole('button', { name: 'Dark mode' })[0] as HTMLElement)
     expect(document.documentElement).toHaveClass('dark')
     expect(localStorage.getItem('mm-theme')).toBe('dark')
@@ -32,14 +32,14 @@ describe('Shell', () => {
   it('starts in the saved theme', async () => {
     localStorage.setItem('mm-theme', 'dark')
     renderApp('/')
-    await findTitle('Overview')
+    await findTitle('Dashboard')
     expect(document.documentElement).toHaveClass('dark')
   })
 
   it('has a page for an unknown address', async () => {
     renderApp('/no/such/page')
     await findTitle('Page not found')
-    expect(screen.getByRole('link', { name: 'Go to the overview' })).toHaveAttribute('href', '/')
+    expect(screen.getByRole('link', { name: 'Go to the dashboard' })).toHaveAttribute('href', '/')
   })
 
   it.each([
