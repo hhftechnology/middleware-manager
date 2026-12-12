@@ -1,6 +1,9 @@
 package util
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestTraefikObjectName(t *testing.T) {
 	tests := []struct {
@@ -45,4 +48,41 @@ func TestTraefikObjectNameIsIdempotent(t *testing.T) {
 			t.Errorf("TraefikObjectName(%q) = %q, but applying it again gives %q", in, once, twice)
 		}
 	}
+}
+
+// permittedNameCharacters is written out here rather than taken from the code
+// under test, so a change to what the sanitiser allows shows up as a failure.
+const permittedNameCharacters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789._-"
+
+// FuzzMiddlewareNameSanitise checks the promises TraefikObjectName makes for
+// any input: the result uses only characters Traefik resolves, holds at most
+// one provider separator, has no hyphen at either edge of a segment, and is
+// already in its own final form.
+func FuzzMiddlewareNameSanitise(f *testing.F) {
+	for _, seed := range []string{
+		"rate-limit", "Allow List (internal)", "  -Rate Limit-  ", "chain-internal@file",
+		"My Chain@my file", "my-chain@!!", "café-auth", "!!! ???", "", "a@b@c", "@file", "a--b",
+	} {
+		f.Add(seed)
+	}
+	f.Fuzz(func(t *testing.T, id string) {
+		got := TraefikObjectName(id)
+		if again := TraefikObjectName(got); again != got {
+			t.Fatalf("TraefikObjectName(%q) = %q, which changes again to %q", id, got, again)
+		}
+		if strings.Count(got, "@") > 1 {
+			t.Fatalf("TraefikObjectName(%q) = %q has more than one @", id, got)
+		}
+		for _, segment := range strings.Split(got, "@") {
+			if got != "" && segment == "" {
+				t.Fatalf("TraefikObjectName(%q) = %q has an empty segment", id, got)
+			}
+			if strings.HasPrefix(segment, "-") || strings.HasSuffix(segment, "-") {
+				t.Fatalf("TraefikObjectName(%q) = %q has a segment edged with a hyphen", id, got)
+			}
+			if strings.Trim(segment, permittedNameCharacters) != "" {
+				t.Fatalf("TraefikObjectName(%q) = %q holds a character outside [A-Za-z0-9._-]", id, got)
+			}
+		}
+	})
 }

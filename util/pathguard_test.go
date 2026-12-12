@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -122,4 +123,71 @@ func TestHasExtension(t *testing.T) {
 			t.Errorf("HasExtension(%q) = %v, want %v", tt.path, got, tt.want)
 		}
 	}
+}
+
+// FuzzPathContainment checks ContainedPath from both sides. Whatever it
+// accepts must resolve inside the root, and a plain relative name inside the
+// root must be accepted. An absolute candidate is built by appending the input
+// to the root as a string, which is how a sibling such as root+"-other" is
+// reached.
+func FuzzPathContainment(f *testing.F) {
+	for _, seed := range []struct {
+		candidate string
+		absolute  bool
+	}{
+		{"dynamic.yml", false},
+		{"sub/dir/file.yml", false},
+		{"../outside.yml", false},
+		{"a/../../outside.yml", false},
+		{"/etc/passwd", false},
+		{"/inside.yml", true},
+		{"-sibling/file.yml", true},
+		{"x/../../escape", true},
+		{"/./a/../b", true},
+		{"", false},
+	} {
+		f.Add(seed.candidate, seed.absolute)
+	}
+	root := filepath.Join(f.TempDir(), "conf")
+	if err := os.Mkdir(root, 0o755); err != nil {
+		f.Fatal(err)
+	}
+	resolvedRoot, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Fuzz(func(t *testing.T, candidate string, absolute bool) {
+		if absolute {
+			candidate = root + candidate
+		}
+		got, err := ContainedPath(root, candidate)
+		if err == nil {
+			resolved, rerr := resolveExisting(got)
+			if rerr != nil {
+				t.Fatalf("ContainedPath(%q) = %q, which cannot be resolved: %v", candidate, got, rerr)
+			}
+			rel, rerr := filepath.Rel(resolvedRoot, resolved)
+			if rerr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+				t.Fatalf("ContainedPath(%q) = %q, which lies outside %q", candidate, got, resolvedRoot)
+			}
+			return
+		}
+		if plainLocalName(candidate) {
+			t.Fatalf("ContainedPath(%q) refused a plain name inside the root: %v", candidate, err)
+		}
+	})
+}
+
+// plainLocalName reports whether name is a relative path that stays inside
+// the directory it is joined to and that any filesystem will accept.
+func plainLocalName(name string) bool {
+	if !filepath.IsLocal(name) || strings.TrimSpace(name) == "" || strings.ContainsRune(name, 0) {
+		return false
+	}
+	for _, element := range strings.Split(name, string(filepath.Separator)) {
+		if len(element) > 200 {
+			return false
+		}
+	}
+	return true
 }
