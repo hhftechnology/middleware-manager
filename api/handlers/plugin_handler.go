@@ -572,14 +572,7 @@ func getPluginKey(moduleName string) string {
 		return ""
 	}
 	parts := strings.Split(moduleName, "/")
-	if len(parts) > 0 {
-		lastKeyPart := parts[len(parts)-1]
-		lastKeyPart = strings.Split(lastKeyPart, "@")[0]
-		lastKeyPart = strings.TrimSuffix(lastKeyPart, ".git")
-		lastKeyPart = strings.TrimSuffix(lastKeyPart, "-plugin")
-		return strings.ToLower(lastKeyPart)
-	}
-	key := strings.Split(moduleName, "@")[0]
+	key := strings.Split(parts[len(parts)-1], "@")[0]
 	key = strings.TrimSuffix(key, ".git")
 	key = strings.TrimSuffix(key, "-plugin")
 	return strings.ToLower(key)

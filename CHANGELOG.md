@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Builds target Go 1.27 with `GOTOOLCHAIN=local`, replacing Go 1.24 and the pinned toolchain directive.
 - Continuous integration runs tests, lint and build on Go 1.27.5 instead of Go 1.22.
+- The unreachable-code check no longer counts tests as callers, so a function only a test reaches now fails the build.
 - SQLite is served by a single pure-Go driver, so the binary is static and the image needs no C toolchain or glibc.
 - Every direct dependency is on its latest release, which clears the outstanding security advisories (#116).
 - The built web UI is served by an in-repo handler rather than a third-party one, so an unknown path under `/api` always answers with JSON while every other unknown path serves the application and a deep link survives a reload.
@@ -49,6 +50,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 
 - Around a thousand lines of unreachable code: duplicate database accessors, two sets of transaction helpers, a parallel cleanup manager, the generator's abandoned router and service builders, unused identifier helpers, a service schema step that looked for a file no release has shipped, and a second creation of the external middleware table. Nothing on the Traefik configuration contract was touched.
+- Code only tests could reach: the in-memory cache package, the JSON conversion helpers, the HTTP router, middleware and service wrapper types, a second resource fetcher, the plugin catalogue page parser, two host extraction helpers, a duration-quote cleaner that no handler called, and the running flags the background tasks kept only for tests.
 
 - The `docs/` directory and the Next.js documentation site it built are gone; the README carries the quick start and the environment-variable reference, and maintainer documentation lives in a private repository.
 

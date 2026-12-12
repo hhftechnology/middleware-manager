@@ -13,21 +13,6 @@ type ResourceFetcher interface {
 	FetchResources(ctx context.Context) (*models.ResourceCollection, error)
 }
 
-// DataFetcher defines the extended interface for fetching all Traefik data
-// This interface is implemented by both PangolinFetcher and TraefikFetcher
-type DataFetcher interface {
-	ResourceFetcher
-	GetTraefikMiddlewares(ctx context.Context) ([]models.TraefikMiddleware, error)
-	GetTraefikServices(ctx context.Context) ([]models.TraefikService, error)
-}
-
-// FullDataFetcher defines the complete interface including routers
-// This is used when we need to access all Traefik configuration data
-type FullDataFetcher interface {
-	DataFetcher
-	GetTraefikRouters(ctx context.Context) ([]models.TraefikRouter, error)
-}
-
 // NewResourceFetcher creates the appropriate resource fetcher based on type
 func NewResourceFetcher(config models.DataSourceConfig) (ResourceFetcher, error) {
 	switch config.Type {
@@ -38,45 +23,6 @@ func NewResourceFetcher(config models.DataSourceConfig) (ResourceFetcher, error)
 	default:
 		return nil, fmt.Errorf("unknown data source type: %s", config.Type)
 	}
-}
-
-// NewDataFetcher creates a DataFetcher that can fetch middlewares and services
-func NewDataFetcher(config models.DataSourceConfig) (DataFetcher, error) {
-	switch config.Type {
-	case models.PangolinAPI:
-		return NewPangolinFetcher(config), nil
-	case models.TraefikAPI:
-		return NewTraefikFetcher(config), nil
-	default:
-		return nil, fmt.Errorf("unknown data source type: %s", config.Type)
-	}
-}
-
-// NewFullDataFetcher creates a FullDataFetcher with complete capabilities
-func NewFullDataFetcher(config models.DataSourceConfig) (FullDataFetcher, error) {
-	switch config.Type {
-	case models.PangolinAPI:
-		return NewPangolinFetcher(config), nil
-	case models.TraefikAPI:
-		// TraefikFetcher needs to implement GetTraefikRouters
-		return &traefikFullFetcher{TraefikFetcher: NewTraefikFetcher(config)}, nil
-	default:
-		return nil, fmt.Errorf("unknown data source type: %s", config.Type)
-	}
-}
-
-// traefikFullFetcher wraps TraefikFetcher to implement FullDataFetcher
-type traefikFullFetcher struct {
-	*TraefikFetcher
-}
-
-// GetTraefikRouters returns routers from Traefik API
-func (f *traefikFullFetcher) GetTraefikRouters(ctx context.Context) ([]models.TraefikRouter, error) {
-	apiResponse, err := f.fetchAllEndpointsConcurrently(ctx, f.config.URL)
-	if err != nil {
-		return nil, err
-	}
-	return apiResponse.HTTPRouters, nil
 }
 
 // Helper function to extract host from a Traefik rule
@@ -197,30 +143,6 @@ func cleanupRegexChars(s string) string {
 	}
 
 	return result
-}
-
-// Helper function to extract hostname from HostSNI rule
-func extractHostSNI(rule string) string {
-	hostStart := "HostSNI(`"
-	if start := strings.Index(rule, hostStart); start != -1 {
-		start += len(hostStart)
-		if end := strings.Index(rule[start:], "`)"); end != -1 {
-			return rule[start : start+end]
-		}
-	}
-	return ""
-}
-
-// Helper function to extract hostname pattern from HostSNIRegexp rule
-func extractHostSNIRegexp(rule string) string {
-	hostStart := "HostSNIRegexp(`"
-	if start := strings.Index(rule, hostStart); start != -1 {
-		start += len(hostStart)
-		if end := strings.Index(rule[start:], "`)"); end != -1 {
-			return extractHostFromRegexp(rule[start : start+end])
-		}
-	}
-	return ""
 }
 
 // Helper function to join entrypoints into a comma-separated string

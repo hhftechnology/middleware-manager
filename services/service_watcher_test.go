@@ -59,7 +59,7 @@ func TestNewServiceWatcher(t *testing.T) {
 	if watcher.configManager == nil {
 		t.Error("watcher.configManager is nil")
 	}
-	if watcher.Running() {
+	if taskRunning(watcher.task) {
 		t.Error("the watcher should be false initially")
 	}
 }
@@ -85,7 +85,7 @@ func TestServiceWatcher_Stop(t *testing.T) {
 	// Should not panic when stopping a non-running watcher
 	watcher.Stop()
 
-	if watcher.Running() {
+	if taskRunning(watcher.task) {
 		t.Error("the watcher should be false after Stop()")
 	}
 }
@@ -403,7 +403,7 @@ func TestServiceWatcher_StartStop(t *testing.T) {
 		t.Fatal("Start() did not reach its initial service check")
 	}
 
-	if !watcher.Running() {
+	if !taskRunning(watcher.task) {
 		t.Error("watcher should be running after Start()")
 	}
 
@@ -415,7 +415,7 @@ func TestServiceWatcher_StartStop(t *testing.T) {
 		t.Fatal("Start() did not return after Stop()")
 	}
 
-	if watcher.Running() {
+	if taskRunning(watcher.task) {
 		t.Error("watcher should not be running after Stop()")
 	}
 }

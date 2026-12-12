@@ -377,13 +377,6 @@ func extractVersion(mw models.TraefikMiddleware) string {
 	return ""
 }
 
-// GetCachedPlugins returns cached plugins without fetching
-func (f *PluginFetcher) GetCachedPlugins() []models.PluginResponse {
-	f.cachedPluginsMu.RLock()
-	defer f.cachedPluginsMu.RUnlock()
-	return f.cachedPlugins
-}
-
 // InvalidateCache clears the cached plugins
 func (f *PluginFetcher) InvalidateCache() {
 	f.cachedPluginsMu.Lock()
@@ -462,39 +455,4 @@ func FetchPluginCatalogue(ctx context.Context) ([]CataloguePlugin, error) {
 
 	log.Printf("Fetched %d middleware plugins from Traefik plugin catalogue (total: %d)", len(middlewarePlugins), len(allPlugins))
 	return middlewarePlugins, nil
-}
-
-// parseNextDataPlugins extracts plugin data from Next.js __NEXT_DATA__ script tag
-func parseNextDataPlugins(html string) ([]CataloguePlugin, error) {
-	// Find the __NEXT_DATA__ script tag
-	startMarker := `<script id="__NEXT_DATA__" type="application/json">`
-	endMarker := `</script>`
-
-	startIdx := strings.Index(html, startMarker)
-	if startIdx == -1 {
-		return nil, fmt.Errorf("__NEXT_DATA__ script not found")
-	}
-	startIdx += len(startMarker)
-
-	endIdx := strings.Index(html[startIdx:], endMarker)
-	if endIdx == -1 {
-		return nil, fmt.Errorf("__NEXT_DATA__ script end not found")
-	}
-
-	jsonData := html[startIdx : startIdx+endIdx]
-
-	// Parse the JSON structure
-	var nextData struct {
-		Props struct {
-			PageProps struct {
-				Plugins []CataloguePlugin `json:"plugins"`
-			} `json:"pageProps"`
-		} `json:"props"`
-	}
-
-	if err := json.Unmarshal([]byte(jsonData), &nextData); err != nil {
-		return nil, fmt.Errorf("failed to parse JSON: %w", err)
-	}
-
-	return nextData.Props.PageProps.Plugins, nil
 }

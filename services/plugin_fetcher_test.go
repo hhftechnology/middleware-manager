@@ -170,23 +170,12 @@ func TestPluginFetcher_RateLimiting(t *testing.T) {
 	}
 }
 
-// TestPluginFetcher_GetCachedPlugins tests getting cached plugins
-func TestPluginFetcher_GetCachedPlugins(t *testing.T) {
-	config := models.DataSourceConfig{
-		URL: "http://localhost:8080",
-	}
-	fetcher := NewPluginFetcher(config)
-
-	// Should return nil or empty when no cache
-	cached := fetcher.GetCachedPlugins()
-	if len(cached) > 0 {
-		t.Error("expected nil or empty cache initially")
-	}
-}
-
-// TestPluginFetcher_InvalidateCache tests cache invalidation
+// TestPluginFetcher_InvalidateCache checks that a second fetch is served from
+// the cache and that invalidating it sends the next fetch to Traefik again.
 func TestPluginFetcher_InvalidateCache(t *testing.T) {
+	var requests atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
 		switch r.URL.Path {
 		case "/api/http/middlewares":
 			_ = json.NewEncoder(w).Encode([]models.TraefikMiddleware{})
@@ -196,23 +185,30 @@ func TestPluginFetcher_InvalidateCache(t *testing.T) {
 	}))
 	defer server.Close()
 
-	config := models.DataSourceConfig{
-		URL: server.URL,
-	}
-	fetcher := NewPluginFetcher(config)
-
+	fetcher := NewPluginFetcher(models.DataSourceConfig{URL: server.URL})
 	ctx := context.Background()
 
-	// Fetch to populate cache
-	_, _ = fetcher.FetchPlugins(ctx)
+	if _, err := fetcher.FetchPlugins(ctx); err != nil {
+		t.Fatalf("first fetch: %v", err)
+	}
+	afterFirst := requests.Load()
+	if afterFirst == 0 {
+		t.Fatal("the first fetch asked Traefik nothing")
+	}
 
-	// Invalidate cache
+	if _, err := fetcher.FetchPlugins(ctx); err != nil {
+		t.Fatalf("second fetch: %v", err)
+	}
+	if got := requests.Load(); got != afterFirst {
+		t.Errorf("the second fetch made %d requests, want 0: it should come from the cache", got-afterFirst)
+	}
+
 	fetcher.InvalidateCache()
-
-	// Cache should be empty
-	cached := fetcher.GetCachedPlugins()
-	if len(cached) > 0 {
-		t.Error("expected nil or empty cache after invalidation")
+	if _, err := fetcher.FetchPlugins(ctx); err != nil {
+		t.Fatalf("fetch after invalidating: %v", err)
+	}
+	if got := requests.Load(); got == afterFirst {
+		t.Error("the fetch after invalidating was served from the cache")
 	}
 }
 
@@ -510,31 +506,5 @@ func TestPluginFetcher_BuildPluginResponses(t *testing.T) {
 
 	if !found {
 		t.Error("badger plugin not found in responses")
-	}
-}
-
-// TestParseNextDataPlugins tests parsing Next.js data structure
-func TestParseNextDataPlugins(t *testing.T) {
-	validHTML := `<html><script id="__NEXT_DATA__" type="application/json">{"props":{"pageProps":{"plugins":[{"id":"test","name":"Test Plugin","type":"middleware"}]}}}</script></html>`
-
-	plugins, err := parseNextDataPlugins(validHTML)
-	if err != nil {
-		t.Fatalf("parseNextDataPlugins() error = %v", err)
-	}
-
-	if len(plugins) != 1 {
-		t.Errorf("expected 1 plugin, got %d", len(plugins))
-	}
-
-	if len(plugins) > 0 && plugins[0].Name != "Test Plugin" {
-		t.Errorf("plugin name = %q, want 'Test Plugin'", plugins[0].Name)
-	}
-}
-
-// TestParseNextDataPlugins_InvalidHTML tests parsing invalid HTML
-func TestParseNextDataPlugins_InvalidHTML(t *testing.T) {
-	_, err := parseNextDataPlugins("<html><body>No script here</body></html>")
-	if err == nil {
-		t.Error("parseNextDataPlugins() should error for invalid HTML")
 	}
 }

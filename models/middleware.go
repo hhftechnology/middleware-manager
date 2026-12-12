@@ -1,7 +1,6 @@
 package models
 
 import (
-	"encoding/json"
 	"time"
 )
 
@@ -13,15 +12,6 @@ type Middleware struct {
 	Config    string    `json:"config"`
 	CreatedAt time.Time `json:"created_at"`
 	UpdatedAt time.Time `json:"updated_at"`
-}
-
-// ConfigMap returns the middleware config as a map
-func (m *Middleware) ConfigMap() (map[string]interface{}, error) {
-	var config map[string]interface{}
-	if err := json.Unmarshal([]byte(m.Config), &config); err != nil {
-		return nil, err
-	}
-	return config, nil
 }
 
 // ResourceMiddleware represents the relationship between a resource and a middleware

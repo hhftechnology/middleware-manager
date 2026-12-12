@@ -117,26 +117,11 @@ func (cg *ConfigGenerator) Start(interval time.Duration) {
 	}
 }
 
-// Add this helper function at the top of the file with other utility functions
-func normalizeServiceID(id string) string {
-	// Extract the base name (everything before the first @)
-	baseName := id
-	if idx := strings.Index(id, "@"); idx > 0 {
-		baseName = id[:idx]
-	}
-	return baseName
-}
-
 // Stop stops the config generator
 // Stop asks the generator to stop and waits for the pass it is in, so a
 // half-written configuration file is not left behind by a process exiting.
 func (cg *ConfigGenerator) Stop() {
 	cg.task.halt("config generator")
-}
-
-// Running reports whether the generator's loop is running.
-func (cg *ConfigGenerator) Running() bool {
-	return cg.task.isRunning()
 }
 
 func (cg *ConfigGenerator) generateConfigWithRetry() error {

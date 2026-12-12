@@ -87,9 +87,12 @@ jobs:
       - name: Check for unused identifiers
         run: staticcheck -checks U1000 ./...
 
+      # Tests do not count as callers here: a function only a test reaches is
+      # still one no user can reach. The test helper package is the exception,
+      # since tests are what it is for.
       - name: Check for unreachable code
         run: |
-          output="$(deadcode -test ./...)"
+          output="$(deadcode ./... | grep -v '^internal/testutil/')"
           if [ -n "$output" ]; then
             echo "Unreachable code must be deleted, not left in place:"
             echo "$output"

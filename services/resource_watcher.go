@@ -3,11 +3,9 @@ package services
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -107,11 +105,6 @@ func (rw *ResourceWatcher) refreshFetcher() error {
 // the database is not closed under a write.
 func (rw *ResourceWatcher) Stop() {
 	rw.task.halt("resource watcher")
-}
-
-// Running reports whether the watcher's loop is running.
-func (rw *ResourceWatcher) Running() bool {
-	return rw.task.isRunning()
 }
 
 // checkResources fetches resources from the configured data source and updates the database
@@ -406,111 +399,4 @@ func (rw *ResourceWatcher) createNewResourceWithUUID(resource models.Resource, p
 	}
 
 	return internalID, nil
-}
-
-// fetchTraefikConfig fetches the Traefik configuration from the data source
-func (rw *ResourceWatcher) fetchTraefikConfig(ctx context.Context) (*models.PangolinTraefikConfig, error) {
-	// Get the active data source config
-	dsConfig, err := rw.configManager.GetActiveDataSourceConfig()
-	if err != nil {
-		return nil, fmt.Errorf("failed to get data source config: %w", err)
-	}
-
-	// Build the URL based on data source type
-	var url string
-	if dsConfig.Type == models.PangolinAPI {
-		url = fmt.Sprintf("%s/traefik-config", dsConfig.URL)
-	} else {
-		return nil, fmt.Errorf("unsupported data source type for this operation: %s", dsConfig.Type)
-	}
-
-	// Create a request with context
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
-	}
-
-	// Add basic auth if configured
-	if dsConfig.BasicAuth.Username != "" {
-		req.SetBasicAuth(dsConfig.BasicAuth.Username, dsConfig.BasicAuth.Password)
-	}
-
-	// Make the request
-	resp, err := rw.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("HTTP request failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	// Check status code
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("HTTP request returned status %d", resp.StatusCode)
-	}
-
-	// Read response body with a limit to prevent memory issues
-	body, err := readUpstreamBody(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response body: %w", err)
-	}
-
-	// Parse JSON
-	var config models.PangolinTraefikConfig
-	if err := json.Unmarshal(body, &config); err != nil {
-		return nil, fmt.Errorf("failed to parse JSON: %w", err)
-	}
-
-	// Initialize empty maps if they're nil to prevent nil pointer dereferences
-	if config.HTTP.Routers == nil {
-		config.HTTP.Routers = make(map[string]models.PangolinRouter)
-	}
-	if config.HTTP.Services == nil {
-		config.HTTP.Services = make(map[string]models.PangolinService)
-	}
-
-	return &config, nil
-}
-
-// isSystemRouter checks if a router is a system router (to be skipped)
-func isSystemRouter(routerID string) bool {
-	systemPrefixes := []string{
-		"api@internal",
-		"dashboard@internal",
-		"acme-http@internal",
-		"noop@internal",
-	}
-
-	// Check exact internal system routers
-	for _, prefix := range systemPrefixes {
-		if routerID == prefix {
-			return true
-		}
-	}
-
-	// Allow user routers with these patterns
-	userPatterns := []string{
-		"api-router@file",
-		"next-router@file",
-		"ws-router@file",
-	}
-
-	for _, pattern := range userPatterns {
-		if strings.Contains(routerID, pattern) {
-			return false
-		}
-	}
-
-	// Check other system prefixes
-	otherSystemPrefixes := []string{
-		"api@",
-		"dashboard@",
-		"traefik@",
-	}
-
-	for _, prefix := range otherSystemPrefixes {
-		if strings.HasPrefix(routerID, prefix) {
-			return true
-		}
-	}
-
-	return false
 }

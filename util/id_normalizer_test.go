@@ -5,6 +5,14 @@ import (
 	"testing"
 )
 
+// resetNormalizationCache empties the memo so each case computes its result
+// instead of reading one an earlier case stored.
+func resetNormalizationCache() {
+	cacheMu.Lock()
+	normalizedIDCache = make(map[string]string, maxCacheSize)
+	cacheMu.Unlock()
+}
+
 func TestNormalizeID(t *testing.T) {
 	tests := []struct {
 		input    string
@@ -21,7 +29,7 @@ func TestNormalizeID(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.input, func(t *testing.T) {
-			ClearNormalizationCache()
+			resetNormalizationCache()
 			result := NormalizeID(tt.input)
 			if result != tt.expected {
 				t.Errorf("NormalizeID(%q) = %q, want %q", tt.input, result, tt.expected)
@@ -31,7 +39,7 @@ func TestNormalizeID(t *testing.T) {
 }
 
 func TestNormalizeIDCacheHit(t *testing.T) {
-	ClearNormalizationCache()
+	resetNormalizationCache()
 	first := NormalizeID("test@http")
 	second := NormalizeID("test@http")
 	if first != second {
@@ -40,7 +48,7 @@ func TestNormalizeIDCacheHit(t *testing.T) {
 }
 
 func TestCacheBoundedness(t *testing.T) {
-	ClearNormalizationCache()
+	resetNormalizationCache()
 
 	// Fill cache beyond maxCacheSize
 	for i := 0; i < maxCacheSize+100; i++ {
@@ -57,42 +65,8 @@ func TestCacheBoundedness(t *testing.T) {
 	}
 }
 
-func TestClearNormalizationCache(t *testing.T) {
-	NormalizeID("something@http")
-
-	ClearNormalizationCache()
-
-	cacheMu.RLock()
-	size := len(normalizedIDCache)
-	cacheMu.RUnlock()
-
-	if size != 0 {
-		t.Errorf("cache not empty after clear: %d entries", size)
-	}
-}
-
-func TestGetProviderSuffix(t *testing.T) {
-	tests := []struct {
-		input    string
-		expected string
-	}{
-		{"service@http", "@http"},
-		{"service@docker", "@docker"},
-		{"no-suffix", ""},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.input, func(t *testing.T) {
-			result := GetProviderSuffix(tt.input)
-			if result != tt.expected {
-				t.Errorf("GetProviderSuffix(%q) = %q, want %q", tt.input, result, tt.expected)
-			}
-		})
-	}
-}
-
 func BenchmarkNormalizeIDUnique(b *testing.B) {
-	ClearNormalizationCache()
+	resetNormalizationCache()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
 		NormalizeID(fmt.Sprintf("unique-id-%d@http", i))
@@ -100,7 +74,7 @@ func BenchmarkNormalizeIDUnique(b *testing.B) {
 }
 
 func BenchmarkNormalizeIDRepeated(b *testing.B) {
-	ClearNormalizationCache()
+	resetNormalizationCache()
 	NormalizeID("repeated-id@http")
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {

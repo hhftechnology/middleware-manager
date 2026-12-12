@@ -104,11 +104,6 @@ func (sw *ServiceWatcher) Stop() {
 	sw.task.halt("service watcher")
 }
 
-// Running reports whether the watcher's loop is running.
-func (sw *ServiceWatcher) Running() bool {
-	return sw.task.isRunning()
-}
-
 // checkServices fetches services from the configured data source and updates the database
 // activeSyncedServiceIDs lists the ids of the active services that came from
 // the upstream data source. Only those are tracked for cleanup, so a service

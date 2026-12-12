@@ -19,7 +19,6 @@ on:
       - 'models/**'
       - 'services/**'
       - 'util/**'
-      - 'cache/**'
       - 'internal/**'
       - 'ui/**'
 

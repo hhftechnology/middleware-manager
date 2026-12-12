@@ -15,6 +15,21 @@ const notYet = 100 * time.Millisecond
 
 // loop runs the shape every background task in this package has: claim the
 // task, work until told to stop, and record that it has left.
+
+// taskRunning reports whether a loop has begun and not yet returned, which is
+// what the done channel records.
+func taskRunning(task *backgroundTask) bool {
+	if !task.started.Load() {
+		return false
+	}
+	select {
+	case <-task.done:
+		return false
+	default:
+		return true
+	}
+}
+
 func loop(task *backgroundTask, inPass chan<- struct{}, release <-chan struct{}, left *atomic.Bool) {
 	if !task.begin() {
 		return
@@ -64,7 +79,7 @@ func TestBackgroundTaskHaltWaitsForTheCurrentPass(t *testing.T) {
 	if !left.Load() {
 		t.Error("halt returned before the loop had left")
 	}
-	if task.isRunning() {
+	if taskRunning(task) {
 		t.Error("the task still reports itself as running")
 	}
 }
@@ -159,7 +174,7 @@ func TestBackgroundTaskBeginsOnce(t *testing.T) {
 	if task.begin() {
 		t.Error("begin was allowed after the task finished; a stopped task stays stopped")
 	}
-	if task.isRunning() {
+	if taskRunning(task) {
 		t.Error("a finished task reports itself as running")
 	}
 }

@@ -31,10 +31,7 @@ const taskStopTimeout = 20 * time.Second
 type backgroundTask struct {
 	// started is set by the first begin and never cleared: it says there is a
 	// loop whose exit Stop has to wait for.
-	started atomic.Bool
-	// running is true from begin until the loop returns, which is what an
-	// observer and the tests ask about.
-	running  atomic.Bool
+	started  atomic.Bool
 	stop     chan struct{}
 	done     chan struct{}
 	stopOnce sync.Once
@@ -56,28 +53,18 @@ func newBackgroundTask() *backgroundTask {
 // begin claims the task for one loop. It returns false when the task has
 // already been begun, in which case the caller must not run its loop.
 func (t *backgroundTask) begin() bool {
-	if !t.started.CompareAndSwap(false, true) {
-		return false
-	}
-	t.running.Store(true)
-	return true
+	return t.started.CompareAndSwap(false, true)
 }
 
 // finish records that the loop has returned. A loop defers it, so it runs on
 // every exit path, including the ones that give up before the first pass.
 func (t *backgroundTask) finish() {
-	t.running.Store(false)
 	t.doneOnce.Do(func() { close(t.done) })
 }
 
 // stopping is the channel a loop selects on to learn it should return.
 func (t *backgroundTask) stopping() <-chan struct{} {
 	return t.stop
-}
-
-// isRunning reports whether the loop is between begin and its return.
-func (t *backgroundTask) isRunning() bool {
-	return t.running.Load()
 }
 
 // halt asks the loop to return and waits for it. It is safe to call more than

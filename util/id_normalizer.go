@@ -71,19 +71,3 @@ func normalizeIDInternal(id string) string {
 
 	return baseName
 }
-
-// ClearNormalizationCache clears the ID normalization cache
-// Useful for testing or when IDs change
-func ClearNormalizationCache() {
-	cacheMu.Lock()
-	normalizedIDCache = make(map[string]string, maxCacheSize)
-	cacheMu.Unlock()
-}
-
-// GetProviderSuffix extracts the provider suffix from an ID
-func GetProviderSuffix(id string) string {
-	if idx := strings.Index(id, "@"); idx > 0 {
-		return id[idx:]
-	}
-	return ""
-}

@@ -1,7 +1,6 @@
 package services
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -61,7 +60,7 @@ func TestNewResourceWatcher(t *testing.T) {
 	if watcher.configManager == nil {
 		t.Error("watcher.configManager is nil")
 	}
-	if watcher.Running() {
+	if taskRunning(watcher.task) {
 		t.Error("the watcher should be false initially")
 	}
 	if watcher.httpClient == nil {
@@ -89,7 +88,7 @@ func TestResourceWatcher_Stop(t *testing.T) {
 	// Should not panic when stopping a non-running watcher
 	watcher.Stop()
 
-	if watcher.Running() {
+	if taskRunning(watcher.task) {
 		t.Error("the watcher should be false after Stop()")
 	}
 }
@@ -162,7 +161,7 @@ func TestResourceWatcher_StartStop(t *testing.T) {
 		t.Fatal("Start() did not reach its initial resource check")
 	}
 
-	if !watcher.Running() {
+	if !taskRunning(watcher.task) {
 		t.Error("watcher should be running after Start()")
 	}
 
@@ -174,7 +173,7 @@ func TestResourceWatcher_StartStop(t *testing.T) {
 		t.Fatal("Start() did not return after Stop()")
 	}
 
-	if watcher.Running() {
+	if taskRunning(watcher.task) {
 		t.Error("watcher should not be running after Stop()")
 	}
 }
@@ -273,36 +272,6 @@ func TestResourceWatcher_CheckResources_EmptyResult(t *testing.T) {
 	}
 	if status != "disabled" {
 		t.Errorf("expected status 'disabled', got %q", status)
-	}
-}
-
-// TestIsSystemRouter tests system router detection
-func TestIsSystemRouter(t *testing.T) {
-	tests := []struct {
-		routerID string
-		expected bool
-	}{
-		{"api@internal", true},
-		{"dashboard@internal", true},
-		{"acme-http@internal", true},
-		{"noop@internal", true},
-		{"api@file", true},            // Starts with api@
-		{"dashboard@docker", true},    // Starts with dashboard@
-		{"traefik@file", true},        // Starts with traefik@
-		{"my-router@file", false},     // User router
-		{"web-service@docker", false}, // User router
-		{"api-router@file", false},    // Allowed user pattern
-		{"next-router@file", false},   // Allowed user pattern
-		{"ws-router@file", false},     // Allowed user pattern
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.routerID, func(t *testing.T) {
-			got := isSystemRouter(tt.routerID)
-			if got != tt.expected {
-				t.Errorf("isSystemRouter(%q) = %v, want %v", tt.routerID, got, tt.expected)
-			}
-		})
 	}
 }
 
@@ -505,84 +474,6 @@ func TestResourceWatcher_DisablesRemovedResources(t *testing.T) {
 	}
 	if status != "disabled" {
 		t.Errorf("expected status 'disabled', got %q", status)
-	}
-}
-
-// TestResourceWatcher_FetchTraefikConfig tests fetching Traefik config
-func TestResourceWatcher_FetchTraefikConfig(t *testing.T) {
-	db := newTestDB(t)
-	cm := newTestConfigManager(t)
-
-	var expectedConfig models.PangolinTraefikConfig
-	expectedConfig.HTTP.Routers = map[string]models.PangolinRouter{
-		"test-router": {
-			Rule:    "Host(`test.example.com`)",
-			Service: "test-service",
-		},
-	}
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/traefik-config" {
-			json.NewEncoder(w).Encode(expectedConfig)
-		} else {
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-
-	setActiveDataSource(t, cm, "pangolin", server.URL, "", "")
-
-	watcher, err := NewResourceWatcher(db, cm)
-	if err != nil {
-		t.Fatalf("NewResourceWatcher() error = %v", err)
-	}
-
-	ctx := context.Background()
-	config, err := watcher.fetchTraefikConfig(ctx)
-	if err != nil {
-		t.Fatalf("fetchTraefikConfig() error = %v", err)
-	}
-
-	if config == nil {
-		t.Fatal("fetchTraefikConfig() returned nil")
-	}
-
-	if len(config.HTTP.Routers) != 1 {
-		t.Errorf("expected 1 router, got %d", len(config.HTTP.Routers))
-	}
-
-	if _, exists := config.HTTP.Routers["test-router"]; !exists {
-		t.Error("expected 'test-router' in routers")
-	}
-}
-
-// TestResourceWatcher_FetchTraefikConfig_WithAuth tests auth header
-func TestResourceWatcher_FetchTraefikConfig_WithAuth(t *testing.T) {
-	db := newTestDB(t)
-	cm := newTestConfigManager(t)
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		user, pass, ok := r.BasicAuth()
-		if !ok || user != "admin" || pass != "secret" {
-			http.Error(w, "Unauthorized", http.StatusUnauthorized)
-			return
-		}
-		json.NewEncoder(w).Encode(models.PangolinTraefikConfig{})
-	}))
-	defer server.Close()
-
-	// Update data source with auth
-	setActiveDataSource(t, cm, "pangolin", server.URL, "admin", "secret")
-
-	watcher, err := NewResourceWatcher(db, cm)
-	if err != nil {
-		t.Fatalf("NewResourceWatcher() error = %v", err)
-	}
-
-	ctx := context.Background()
-	_, err = watcher.fetchTraefikConfig(ctx)
-	if err != nil {
-		t.Fatalf("fetchTraefikConfig() with auth error = %v", err)
 	}
 }
 

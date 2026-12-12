@@ -29,7 +29,7 @@ func TestNewConfigGenerator(t *testing.T) {
 	if cg.configManager == nil {
 		t.Error("cg.configManager is nil")
 	}
-	if cg.Running() {
+	if taskRunning(cg.task) {
 		t.Error("the generator should be false initially")
 	}
 }
@@ -45,52 +45,8 @@ func TestConfigGenerator_Stop(t *testing.T) {
 	// Should not panic when stopping a non-running generator
 	cg.Stop()
 
-	if cg.Running() {
+	if taskRunning(cg.task) {
 		t.Error("the generator should be false after Stop()")
-	}
-}
-
-// TestNormalizeServiceID tests service ID normalization
-func TestNormalizeServiceID(t *testing.T) {
-	tests := []struct {
-		name  string
-		input string
-		want  string
-	}{
-		{
-			name:  "with docker suffix",
-			input: "my-service@docker",
-			want:  "my-service",
-		},
-		{
-			name:  "with file suffix",
-			input: "api-service@file",
-			want:  "api-service",
-		},
-		{
-			name:  "without suffix",
-			input: "simple-service",
-			want:  "simple-service",
-		},
-		{
-			name:  "empty string",
-			input: "",
-			want:  "",
-		},
-		{
-			name:  "multiple @ symbols",
-			input: "name@provider@extra",
-			want:  "name",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := normalizeServiceID(tt.input)
-			if got != tt.want {
-				t.Errorf("normalizeServiceID(%q) = %q, want %q", tt.input, got, tt.want)
-			}
-		})
 	}
 }
 
@@ -199,7 +155,7 @@ func TestConfigGenerator_Gate(t *testing.T) {
 			t.Fatal("Start() did not return for a disabled generator")
 		}
 
-		if cg.Running() {
+		if taskRunning(cg.task) {
 			t.Error("Running() = true, want false for a disabled generator")
 		}
 		if _, err := os.Stat(filepath.Join(confDir, "resource-overrides.yml")); !os.IsNotExist(err) {

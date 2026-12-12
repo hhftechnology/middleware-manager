@@ -69,7 +69,7 @@ lint: fmt-check vet
 	@echo "Linting..."
 	golangci-lint run --timeout=10m
 	staticcheck -checks U1000 ./...
-	@out="$$(deadcode -test ./...)"; \
+	@out="$$(deadcode ./... | grep -v '^internal/testutil/')"; \
 	if [ -n "$$out" ]; then echo "Unreachable code:"; echo "$$out"; exit 1; fi
 
 # Install the analysis tools at the versions CI uses.
