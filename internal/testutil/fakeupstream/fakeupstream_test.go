@@ -32,6 +32,7 @@ func TestHandlerServesEachEndpoint(t *testing.T) {
 		{"/api/tcp/middlewares", http.StatusOK},
 		{"/api/udp/routers", http.StatusOK},
 		{"/api/udp/services", http.StatusOK},
+		{CataloguePath, http.StatusOK},
 		{"/api/absent", http.StatusNotFound},
 	}
 	for _, tt := range tests {

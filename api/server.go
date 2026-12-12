@@ -61,6 +61,9 @@ type ServerConfig struct {
 	// MTLSCertsRoot is the directory mTLS certificate files must stay inside.
 	// Empty refuses every certificate write.
 	MTLSCertsRoot string
+	// PluginCatalogueURL is where the plugin catalogue is read. Empty means
+	// the public Traefik catalogue.
+	PluginCatalogueURL string
 }
 
 // NewServer creates a new API server
@@ -98,6 +101,9 @@ func NewServer(dbWrapper *database.DB, config ServerConfig, configManager *servi
 	serviceHandler := handlers.NewServiceHandler(db)
 	// Initialize PluginHandler with ConfigManager for Traefik API access
 	pluginHandler := handlers.NewPluginHandler(db, traefikStaticConfigPath, configManager)
+	if config.PluginCatalogueURL != "" {
+		pluginHandler.SetCatalogueURL(config.PluginCatalogueURL)
+	}
 	// Initialize TraefikHandler for direct Traefik API access
 	traefikHandler := handlers.NewTraefikHandler(db, configManager)
 	// Initialize MTLSHandler for mTLS certificate management

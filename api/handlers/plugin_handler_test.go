@@ -187,8 +187,10 @@ func TestPluginHandler_RemovePlugin_InvalidJSON(t *testing.T) {
 }
 
 // TestPluginHandler_GetPluginUsage pins the usage answer for one plugin: the
-// plugin as Traefik reports it, a refusal for a name that is not allowed or
-// not in use, and an internal failure when the plugins cannot be read.
+// plugin as Traefik reports it, and a refusal for a name that is not allowed
+// or not in use. When the active source cannot report plugins, as a Pangolin
+// source never can, the answer comes from the Traefik static configuration,
+// the same fallback the plugin list uses, so the two never disagree.
 func TestPluginHandler_GetPluginUsage(t *testing.T) {
 	traefik := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/api/http/middlewares" {
@@ -202,6 +204,7 @@ func TestPluginHandler_GetPluginUsage(t *testing.T) {
 	down := httptest.NewServer(http.NotFoundHandler())
 	down.Close()
 
+	const static = "experimental:\n  plugins:\n    rewritebody:\n      moduleName: github.com/example/rewritebody\n      version: v1.2.0\n"
 	handlerFor := func(t *testing.T, source models.DataSourceConfig) *PluginHandler {
 		t.Helper()
 		cm := testutil.NewTestConfigManager(t)
@@ -211,21 +214,28 @@ func TestPluginHandler_GetPluginUsage(t *testing.T) {
 		if err := cm.SetActiveDataSource("current"); err != nil {
 			t.Fatalf("SetActiveDataSource: %v", err)
 		}
-		return NewPluginHandler(testutil.NewTempDB(t).DB, filepath.Join(t.TempDir(), "traefik.yml"), cm)
+		path := filepath.Join(t.TempDir(), "traefik.yml")
+		if err := os.WriteFile(path, []byte(static), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return NewPluginHandler(testutil.NewTempDB(t).DB, path, cm)
 	}
 
+	traefikSource := models.DataSourceConfig{Type: models.TraefikAPI, URL: traefik.URL}
 	tests := []struct {
-		name   string
-		source models.DataSourceConfig
-		plugin string
-		status int
-		code   string
+		name       string
+		source     models.DataSourceConfig
+		plugin     string
+		status     int
+		code       string
+		wantStatus string
 	}{
-		{"a plugin in use", models.DataSourceConfig{Type: models.TraefikAPI, URL: traefik.URL}, "badger", http.StatusOK, ""},
-		{"a plugin not in use", models.DataSourceConfig{Type: models.TraefikAPI, URL: traefik.URL}, "otter", http.StatusNotFound, "not_found"},
-		{"a name the allowlist refuses", models.DataSourceConfig{Type: models.TraefikAPI, URL: traefik.URL}, "bad name", http.StatusBadRequest, "invalid_request"},
-		{"a Traefik that cannot be reached", models.DataSourceConfig{Type: models.TraefikAPI, URL: down.URL}, "badger", http.StatusInternalServerError, "internal_error"},
-		{"an active source that cannot be read", models.DataSourceConfig{URL: traefik.URL}, "badger", http.StatusInternalServerError, "internal_error"},
+		{"a plugin in use", traefikSource, "badger", http.StatusOK, "", "enabled"},
+		{"a plugin not in use", traefikSource, "otter", http.StatusNotFound, "not_found", ""},
+		{"a name the allowlist refuses", traefikSource, "bad name", http.StatusBadRequest, "invalid_request", ""},
+		{"a Pangolin source and an installed plugin", models.DataSourceConfig{Type: models.PangolinAPI, URL: traefik.URL + "/api/v1"}, "rewritebody", http.StatusOK, "", "configured"},
+		{"a Traefik that cannot be reached and an installed plugin", models.DataSourceConfig{Type: models.TraefikAPI, URL: down.URL}, "rewritebody", http.StatusOK, "", "configured"},
+		{"a Traefik that cannot be reached and a plugin not installed", models.DataSourceConfig{Type: models.TraefikAPI, URL: down.URL}, "badger", http.StatusNotFound, "not_found", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -236,8 +246,8 @@ func TestPluginHandler_GetPluginUsage(t *testing.T) {
 				return
 			}
 			got := wantStatus(t, rec, tt.status)
-			if got["name"] != tt.plugin || got["status"] != "enabled" {
-				t.Errorf("usage = %v, want %s enabled", got, tt.plugin)
+			if got["name"] != tt.plugin || got["status"] != tt.wantStatus {
+				t.Errorf("usage = %v, want %s %s", got, tt.plugin, tt.wantStatus)
 			}
 		})
 	}
@@ -485,7 +495,7 @@ func TestGetPluginCatalogue(t *testing.T) {
 				t.Fatalf("write static config: %v", err)
 			}
 			handler := NewPluginHandler(testutil.NewTempDB(t).DB, configPath, testutil.NewTestConfigManager(t))
-			handler.catalogueURL = server.URL
+			handler.SetCatalogueURL(server.URL)
 
 			rec := call(t, handler.GetPluginCatalogue, http.MethodGet, "/api/plugins/catalogue", "", nil)
 			if tt.wantStatus != http.StatusOK {
@@ -507,5 +517,33 @@ func TestGetPluginCatalogue(t *testing.T) {
 				t.Errorf("catalogue = %v, want %v", got, tt.wantInstalled)
 			}
 		})
+	}
+}
+
+// TestPluginHandler_GetPluginsWithoutASource covers a handler that has no
+// source to ask, because no data source configuration could be read. The
+// static configuration is then the whole answer, and its plugins are reported
+// as configured rather than as installed but not loaded, which would claim
+// Traefik had been asked.
+func TestPluginHandler_GetPluginsWithoutASource(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "traefik.yml")
+	static := "experimental:\n  plugins:\n    rewritebody:\n      moduleName: github.com/example/rewritebody\n      version: v1.2.0\n"
+	if err := os.WriteFile(path, []byte(static), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	handler := NewPluginHandler(testutil.NewTempDB(t).DB, path, testutil.NewTestConfigManager(t))
+	handler.pluginFetcher = nil
+	handler.ConfigManager = nil
+
+	rec := call(t, handler.GetPlugins, http.MethodGet, "/api/plugins", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/plugins = %d: %s", rec.Code, rec.Body)
+	}
+	var plugins []models.PluginResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &plugins); err != nil {
+		t.Fatal(err)
+	}
+	if len(plugins) != 1 || plugins[0].Name != "rewritebody" || plugins[0].Status != "configured" || !plugins[0].IsInstalled {
+		t.Errorf("plugins = %+v, want rewritebody configured and installed", plugins)
 	}
 }

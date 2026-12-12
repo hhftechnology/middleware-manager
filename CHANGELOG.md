@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/api/version` reports the commit and build time the binary was stamped with, which the Makefile, the container build and CI now set.
 - `ALLOW_LOCAL_DATA_SOURCES` allows a data source to point at a loopback, link-local or metadata address. It is off by default and is needed only by a deployment where Traefik or Pangolin is reached over the host network.
 - `MTLS_CERTS_ROOT` names the directory mTLS certificate files may be written under. It defaults to `/etc/traefik`, which holds the default certificates path `/etc/traefik/certs`.
+- `PLUGIN_CATALOGUE_URL` names where the plugin catalogue is read, for a mirror or an installation without internet access. It defaults to the public Traefik catalogue.
+- An integration test starts the whole service against a fake Pangolin, Traefik API and plugin catalogue, calls every route in the route table, and checks that a cancelled run stops cleanly. A route added without being called by it fails the build.
+- Benchmarks cover reading Pangolin's configuration, the merged answer Traefik polls, and the file provider configuration, each at 10, 100 and 1000 resources or middlewares (`make bench`).
 
 ### Changed
 
@@ -60,6 +63,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- On a fresh install, `PANGOLIN_API_URL` is used for the Pangolin data source. Before, the first start wrote a placeholder address and then kept it, so a Pangolin reached at any other address was never read until the address was changed in the UI. Once a configuration file exists, the address stored in it still stands.
+- `/api/plugins/{name}/usage` answers from the Traefik static configuration when the active source cannot report plugins, the same fallback the plugin list uses. With the Pangolin source, which is the default, it answered 500 for every plugin.
 - A field the upstream sends is served back whether or not this release has a model for it. Normalising a router's field order rebuilt it from the fields this service knows, so `observability`, `ruleSyntax` and anything a newer Traefik or Pangolin adds were dropped on the way through, a router written as `tls: true` lost its TLS entirely, and a certificate's `domains` list lost every entry because only plain strings were read where Traefik sends objects. Unknown fields now pass through unchanged, including a value whose shape differs from the one expected, and a fuzz target holds the property.
 - Middleware chains built in the UI now reach Traefik intact. A middleware was written out under its display name, so a key with spaces and capitals declared something no reference could resolve, and a chain's members were left out of the configuration entirely because only the middleware assigned to the resource was written. Middlewares are now keyed by their id, sanitised to the characters Traefik accepts, every reference inside a chain is rewritten to match, and an assigned chain is served together with the middlewares it references. A reference carrying a provider suffix such as `chain-internal@file` is left as it stands (#93).
 - The file writer and the configuration endpoint name a middleware the same way, so a deployment that uses both does not see one name in the file and another in the API response.

@@ -1,5 +1,6 @@
 // Package fakeupstream serves what Middleware Manager reads from outside: a
-// Pangolin traefik-config endpoint and the Traefik API. The integration test,
+// Pangolin traefik-config endpoint, the Traefik API and the Traefik plugin
+// catalogue. The integration test,
 // the browser tests and the screenshots all run against it, so they see the
 // same, fixed data.
 //
@@ -20,6 +21,10 @@ var fixtures embed.FS
 // PangolinPath is where the Pangolin fixture is served, below the address a
 // manager is given as PANGOLIN_API_URL.
 const PangolinPath = "/api/v1"
+
+// CataloguePath is where the plugin catalogue fixture is served. A manager is
+// pointed at base+CataloguePath as PLUGIN_CATALOGUE_URL.
+const CataloguePath = "/plugin-catalogue"
 
 // Options changes what the fake answers.
 type Options struct {
@@ -55,6 +60,10 @@ func Handler(opts Options) (http.Handler, error) {
 	if err != nil {
 		return nil, fmt.Errorf("read the traefik fixture: %w", err)
 	}
+	catalogue, err := fixtures.ReadFile("fixtures/catalogue.json")
+	if err != nil {
+		return nil, fmt.Errorf("read the catalogue fixture: %w", err)
+	}
 	var traefik traefikFixture
 	if err := json.Unmarshal(raw, &traefik); err != nil {
 		return nil, fmt.Errorf("decode the traefik fixture: %w", err)
@@ -81,6 +90,7 @@ func Handler(opts Options) (http.Handler, error) {
 		"/api/tcp/middlewares":  traefik.TCPMiddlewares,
 		"/api/udp/routers":      traefik.UDPRouters,
 		"/api/udp/services":     traefik.UDPServices,
+		CataloguePath:           catalogue,
 	} {
 		mux.HandleFunc("GET "+path, func(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, body)

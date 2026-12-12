@@ -41,6 +41,9 @@ type Config struct {
 	ActiveDataSource        string
 	LogLevel                string
 	TraefikStaticConfigPath string
+	// PluginCatalogueURL is where the plugin catalogue is read: the public
+	// Traefik catalogue unless the operator names a mirror.
+	PluginCatalogueURL string
 }
 
 // defaultTraefikAPIURL is used when TRAEFIK_API_URL is unset and no address
@@ -170,6 +173,7 @@ func Run(ctx context.Context, cfg Config, listener net.Listener) error {
 
 		AllowLocalDataSources: cfg.AllowLocalDataSources,
 		MTLSCertsRoot:         cfg.MTLSCertsRoot,
+		PluginCatalogueURL:    cfg.PluginCatalogueURL,
 	}, configManager, cfg.TraefikStaticConfigPath)
 	serverStopped := make(chan error, 1)
 	go func() { serverStopped <- server.Serve(listener) }()
@@ -310,6 +314,7 @@ func LoadConfig(lookup func(string) (string, bool), debug bool) Config {
 		TraefikStaticConfigPath: getEnv("TRAEFIK_STATIC_CONFIG_PATH", "/etc/traefik/traefik.yml"),
 		// The certificates path is set through the API, so the directory it
 		// may name is fixed here, by the operator.
-		MTLSCertsRoot: getEnv("MTLS_CERTS_ROOT", "/etc/traefik"),
+		MTLSCertsRoot:      getEnv("MTLS_CERTS_ROOT", "/etc/traefik"),
+		PluginCatalogueURL: getEnv("PLUGIN_CATALOGUE_URL", services.PluginCatalogueURL),
 	}
 }

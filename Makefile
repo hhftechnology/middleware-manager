@@ -1,4 +1,4 @@
-.PHONY: all build build-ui build-backend run clean docker-build docker-push test cover lint tools fmt fmt-check vet vuln dev dev-ui deps typecheck lint-ui
+.PHONY: all build build-ui build-backend run clean docker-build docker-push test cover lint tools fmt fmt-check vet vuln dev dev-ui deps typecheck lint-ui bench
 
 # Variables
 APP_NAME := middleware-manager
@@ -57,6 +57,10 @@ docker-push: docker-build
 test:
 	@echo "Running tests..."
 	go test -race -covermode=atomic -coverprofile=coverage.out ./...
+
+# Benchmark the configuration path Traefik polls and the file generator.
+bench:
+	go test -run '^$$' -bench 'BenchmarkConfig' -benchmem ./services/
 
 # Show coverage per package.
 cover: test

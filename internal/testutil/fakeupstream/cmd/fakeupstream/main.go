@@ -1,6 +1,6 @@
-// Command fakeupstream serves the fake Pangolin and Traefik API on one
-// address, for the browser tests and for running the UI by hand without a
-// real Pangolin.
+// Command fakeupstream serves the fake Pangolin, Traefik API and plugin
+// catalogue on one address, for the browser tests and for running the UI by
+// hand without a real Pangolin.
 package main
 
 import (

@@ -27,6 +27,9 @@ func TestLoadConfig(t *testing.T) {
 		{
 			name: "defaults",
 			check: func(t *testing.T, cfg Config) {
+				if cfg.PluginCatalogueURL != "https://plugins.traefik.io/api/services/plugins" {
+					t.Errorf("default plugin catalogue = %q, want the public catalogue", cfg.PluginCatalogueURL)
+				}
 				if cfg.Port != "3456" || cfg.DBPath != "/data/middleware.db" || cfg.TraefikAPIURL != "" {
 					t.Errorf("defaults = port %q, db %q, traefik %q", cfg.Port, cfg.DBPath, cfg.TraefikAPIURL)
 				}
@@ -45,8 +48,12 @@ func TestLoadConfig(t *testing.T) {
 				"GENERATE_INTERVAL_SECONDS": "6", "SERVICE_INTERVAL_SECONDS": "7", "ALLOW_CORS": "TRUE",
 				"ALLOW_LOCAL_DATA_SOURCES": "true", "ENABLE_FILE_CONFIG": "true", "DEBUG": "true",
 				"ACTIVE_DATA_SOURCE": "traefik", "MTLS_CERTS_ROOT": "/certs",
+				"PLUGIN_CATALOGUE_URL": "https://mirror.example.com/plugins",
 			},
 			check: func(t *testing.T, cfg Config) {
+				if cfg.PluginCatalogueURL != "https://mirror.example.com/plugins" {
+					t.Errorf("plugin catalogue = %q, want the one set", cfg.PluginCatalogueURL)
+				}
 				if cfg.Port != "9000" || cfg.TraefikAPIURL != "http://t:8080" || cfg.ActiveDataSource != "traefik" || cfg.MTLSCertsRoot != "/certs" {
 					t.Errorf("values not read: %+v", cfg)
 				}

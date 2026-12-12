@@ -42,6 +42,12 @@ type PluginHandler struct {
 	staticConfigRoot string
 }
 
+// SetCatalogueURL points GetPluginCatalogue at url instead of the public
+// Traefik catalogue, for a mirror or an installation without internet access.
+func (h *PluginHandler) SetCatalogueURL(url string) {
+	h.catalogueURL = url
+}
+
 // NewPluginHandler creates a new plugin handler
 func NewPluginHandler(db *sql.DB, traefikStaticConfigPath string, configManager *services.ConfigManager) *PluginHandler {
 	handler := &PluginHandler{
@@ -92,31 +98,32 @@ func (h *PluginHandler) GetPlugins(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 
-	var plugins []models.PluginResponse
+	httpjson.Write(w, http.StatusOK, h.knownPlugins(ctx))
+}
 
-	// Try to fetch from Traefik API
+// knownPlugins is every plugin the active source reports, marked with what
+// the Traefik static configuration installs. A source that cannot report
+// plugins, as a Pangolin source never can, leaves the static configuration as
+// the only answer.
+func (h *PluginHandler) knownPlugins(ctx context.Context) []models.PluginResponse {
+	var plugins []models.PluginResponse
 	if h.pluginFetcher != nil {
 		var err error
 		plugins, err = h.pluginFetcher.FetchPlugins(ctx)
 		if err != nil {
 			log.Printf("Error fetching plugins from Traefik API: %v", err)
-			// Fall back to local config check
 			plugins = h.getPluginsFromLocalConfig()
 		}
 	} else {
-		// No fetcher available, check local config
 		plugins = h.getPluginsFromLocalConfig()
 	}
 
-	// Merge with local config to get installation status
 	localPlugins, err := h.getLocalInstalledPlugins()
 	if err != nil {
 		log.Printf("Warning: Could not read local Traefik config: %v", err)
-	} else {
-		plugins = h.mergeWithLocalConfig(plugins, localPlugins)
+		return plugins
 	}
-
-	httpjson.Write(w, http.StatusOK, plugins)
+	return h.mergeWithLocalConfig(plugins, localPlugins)
 }
 
 // getPluginsFromLocalConfig reads plugins from local Traefik static config
@@ -256,18 +263,11 @@ func (h *PluginHandler) GetPluginUsage(w http.ResponseWriter, r *http.Request) {
 
 	if h.pluginFetcher == nil {
 		if err := h.RefreshPluginFetcher(); err != nil {
-			ResponseWithError(w, r, http.StatusInternalServerError, "Failed to initialize plugin fetcher")
-			return
+			log.Printf("Warning: Failed to refresh plugin fetcher: %v", err)
 		}
 	}
 
-	plugins, err := h.pluginFetcher.FetchPlugins(ctx)
-	if err != nil {
-		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "The installed plugins could not be read.", err)
-		return
-	}
-
-	for _, plugin := range plugins {
+	for _, plugin := range h.knownPlugins(ctx) {
 		if plugin.Name == pluginName {
 			httpjson.Write(w, http.StatusOK, map[string]interface{}{
 				"name":       plugin.Name,

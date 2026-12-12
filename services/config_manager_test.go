@@ -320,3 +320,46 @@ func TestConfigManagerDataSourceLookup(t *testing.T) {
 		t.Errorf("GetDataSource(missing) error = %v, want not configured", err)
 	}
 }
+
+// TestEnsureDefaultDataSourcesPangolinURL covers where the Pangolin address
+// comes from. On a fresh install the configured PANGOLIN_API_URL is the only
+// address there is, so it is used. Once a config file exists, the address
+// stored in it stands, because it may have been changed in the UI since.
+func TestEnsureDefaultDataSourcesPangolinURL(t *testing.T) {
+	tests := []struct {
+		name   string
+		stored string
+		want   string
+	}{
+		{name: "fresh install takes the configured address", want: "http://pangolin.internal:3001/api/v1"},
+		{name: "stored address stands", stored: `{"active_data_source":"pangolin","data_sources":{"pangolin":{"type":"pangolin","url":"http://kept.example/api/v1"}}}`, want: "http://kept.example/api/v1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.json")
+			if tt.stored != "" {
+				if err := os.WriteFile(path, []byte(tt.stored), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cm, err := NewConfigManager(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := cm.EnsureDefaultDataSources("http://pangolin.internal:3001/api/v1", ""); err != nil {
+				t.Fatalf("EnsureDefaultDataSources() error = %v", err)
+			}
+			if got := cm.GetDataSources()["pangolin"].URL; got != tt.want {
+				t.Errorf("pangolin url = %q, want %q", got, tt.want)
+			}
+
+			reloaded, err := NewConfigManager(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := reloaded.GetDataSources()["pangolin"].URL; got != tt.want {
+				t.Errorf("pangolin url after a restart = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}

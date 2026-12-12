@@ -21,6 +21,10 @@ type ConfigManager struct {
 	configPath string
 	config     models.SystemConfig
 	mu         sync.RWMutex
+	// created is true when this process wrote the config file because there
+	// was none, so its data source addresses are placeholders and the
+	// configured ones should replace them.
+	created bool
 }
 
 // NewConfigManager creates a new config manager
@@ -58,7 +62,7 @@ func (cm *ConfigManager) loadConfig() error {
 			},
 		}
 
-		// Save default config
+		cm.created = true
 		return cm.saveConfig()
 	}
 
@@ -84,6 +88,13 @@ func (cm *ConfigManager) EnsureDefaultDataSources(pangolinURL, traefikURL string
 	// Ensure data sources map exists
 	if cm.config.DataSources == nil {
 		cm.config.DataSources = make(map[string]models.DataSourceConfig)
+	}
+
+	// On a fresh install the stored Pangolin address is a placeholder, and
+	// the configured one is what the operator asked for.
+	if pConfig, exists := cm.config.DataSources["pangolin"]; exists && cm.created && pangolinURL != "" {
+		pConfig.URL = pangolinURL
+		cm.config.DataSources["pangolin"] = pConfig
 	}
 
 	// Add default Pangolin data source if not present
@@ -348,47 +359,4 @@ func carryForwardSecrets(incoming, existing models.DataSourceConfig) models.Data
 		incoming.BearerToken = existing.BearerToken
 	}
 	return incoming
-}
-
-// testDataSourceConnection tests the connection to a data source
-func (cm *ConfigManager) testDataSourceConnection(ctx context.Context, config models.DataSourceConfig) error {
-	client := HTTPClientWithTimeout(5 * time.Second)
-
-	var url string
-	switch config.Type {
-	case models.PangolinAPI:
-		// Use the same health-check endpoint as API handler; Pangolin does not expose /status
-		url = config.URL + "/traefik-config"
-	case models.TraefikAPI:
-		url = config.URL + "/api/version"
-	default:
-		return fmt.Errorf("unsupported data source type: %s", config.Type)
-	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
-	}
-
-	applyDataSourceCredentials(req, config)
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("connection test failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode >= 400 {
-		return fmt.Errorf("connection test failed with status code: %d", resp.StatusCode)
-	}
-
-	return nil
-}
-
-// TestDataSourceConnection is a public method to test a connection
-func (cm *ConfigManager) TestDataSourceConnection(config models.DataSourceConfig) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	return cm.testDataSourceConnection(ctx, config)
 }

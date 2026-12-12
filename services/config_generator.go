@@ -200,7 +200,6 @@ func (cg *ConfigGenerator) generateConfig() error {
 		// Keep this - user wants to know when config actually changes
 		log.Printf("Generated new Traefik configuration at %s", filepath.Join(cg.confDir, "resource-overrides.yml"))
 	} else {
-		// REPLACE: log.Println("Configuration unchanged, skipping file write")
 		if shouldLog() {
 			log.Println("Configuration unchanged, skipping file write")
 		}
