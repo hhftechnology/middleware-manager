@@ -24,8 +24,20 @@ type DefaultTemplates struct {
 	Middlewares []DefaultMiddleware `yaml:"middlewares"`
 }
 
-// LoadDefaultTemplates loads the default middleware templates
+// LoadDefaultTemplates loads the default middleware templates, then repairs
+// any shipped template still stored in a form that cannot work. The repair
+// runs last so that a row just inserted from a templates file an earlier
+// release wrote into the configuration directory is repaired too.
 func LoadDefaultTemplates(db *database.DB) error {
+	if err := loadTemplateFile(db); err != nil {
+		return err
+	}
+	return repairShippedTemplates(db)
+}
+
+// loadTemplateFile inserts each template from templates.yaml that is neither
+// stored nor deleted by the operator.
+func loadTemplateFile(db *database.DB) error {
 	// Determine the path to the templates file
 	templatesFile := "config/templates.yaml"
 

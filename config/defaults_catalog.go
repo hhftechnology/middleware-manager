@@ -314,7 +314,7 @@ func defaultTemplateMiddlewares() []DefaultMiddleware {
 			Config: map[string]interface{}{
 				"middlewares": []string{
 					"rate-limit",
-					"ip-whitelist",
+					"ip-allowlist",
 				},
 			},
 		},

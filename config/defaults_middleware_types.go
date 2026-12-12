@@ -1,7 +1,6 @@
 package config
 
 import (
-	"fmt"
 	"strings"
 )
 
@@ -44,22 +43,16 @@ func processHeadersMiddleware(config *map[string]interface{}) {
 	*config = preserveTraefikValues(*config).(map[string]interface{})
 }
 
-// processChainingMiddleware handles chain middleware special processing
+// processChainingMiddleware handles chain middleware special processing.
+//
+// The references are kept as written. They used to be given an "@file"
+// suffix, which pointed every chain at the file provider; that provider holds
+// none of this service's middlewares unless ENABLE_FILE_CONFIG is on, so
+// Traefik dropped the chain and each router it was assigned to (#93). A
+// reference without a provider resolves within whichever provider serves the
+// chain, and the configuration endpoint and the file writer both rewrite it to
+// the member's object name.
 func processChainingMiddleware(config *map[string]interface{}) {
-	if middlewares, ok := (*config)["middlewares"].([]interface{}); ok {
-		for i, middleware := range middlewares {
-			if middlewareStr, ok := middleware.(string); ok {
-				// If this is not already a fully qualified middleware reference
-				if !strings.Contains(middlewareStr, "@") {
-					// Assume it's from our file provider
-					middlewares[i] = fmt.Sprintf("%s@file", middlewareStr)
-				}
-			}
-		}
-		(*config)["middlewares"] = middlewares
-	}
-
-	// Process other chain configuration values
 	*config = preserveTraefikValues(*config).(map[string]interface{})
 }
 

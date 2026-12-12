@@ -342,6 +342,6 @@ middlewares:
     type: chain
     config:
       middlewares:
-        - "mcp-cors-headers@file"
-        - "mcp-redirect-regex@file"
-        - "mcp-auth@file"
+        - "mcp-cors-headers"
+        - "mcp-redirect-regex"
+        - "mcp-auth"
