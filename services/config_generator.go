@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/hhftechnology/middleware-manager/database"
@@ -22,9 +21,7 @@ type ConfigGenerator struct {
 	db            *database.DB
 	confDir       string
 	configManager *ConfigManager
-	stopChan      chan struct{}
-	isRunning     bool
-	mutex         sync.Mutex
+	task          *backgroundTask
 	lastConfig    []byte
 	// enabled records whether this process is meant to write
 	// resource-overrides.yml at all. It is passed in rather than read from the
@@ -75,8 +72,7 @@ func NewConfigGenerator(db *database.DB, confDir string, configManager *ConfigMa
 		db:            db,
 		confDir:       confDir,
 		configManager: configManager,
-		stopChan:      make(chan struct{}),
-		isRunning:     false,
+		task:          newBackgroundTask(),
 		lastConfig:    nil,
 		enabled:       enabled,
 	}
@@ -89,13 +85,10 @@ func (cg *ConfigGenerator) Start(interval time.Duration) {
 		return
 	}
 
-	cg.mutex.Lock()
-	if cg.isRunning {
-		cg.mutex.Unlock()
+	if !cg.task.begin() {
 		return
 	}
-	cg.isRunning = true
-	cg.mutex.Unlock()
+	defer cg.task.finish()
 
 	log.Printf("Config generator started, checking every %v", interval)
 
@@ -117,7 +110,7 @@ func (cg *ConfigGenerator) Start(interval time.Duration) {
 			if err := cg.generateConfigWithRetry(); err != nil { // Use retry version
 				log.Printf("Config generation failed: %v", err)
 			}
-		case <-cg.stopChan:
+		case <-cg.task.stopping():
 			log.Println("Config generator stopped")
 			return
 		}
@@ -135,15 +128,15 @@ func normalizeServiceID(id string) string {
 }
 
 // Stop stops the config generator
+// Stop asks the generator to stop and waits for the pass it is in, so a
+// half-written configuration file is not left behind by a process exiting.
 func (cg *ConfigGenerator) Stop() {
-	cg.mutex.Lock()
-	defer cg.mutex.Unlock()
+	cg.task.halt("config generator")
+}
 
-	if !cg.isRunning {
-		return
-	}
-	close(cg.stopChan)
-	cg.isRunning = false
+// Running reports whether the generator's loop is running.
+func (cg *ConfigGenerator) Running() bool {
+	return cg.task.isRunning()
 }
 
 func (cg *ConfigGenerator) generateConfigWithRetry() error {

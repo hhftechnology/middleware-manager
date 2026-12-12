@@ -3,13 +3,13 @@ package api
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"fmt"
 	"log"
 	"log/slog"
+	"net"
 	"net/http"
-	"os"
-	"os/signal"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/gin-contrib/cors"
@@ -337,63 +337,46 @@ func isAPIPath(p string) bool {
 	return p == "/api" || strings.HasPrefix(p, "/api/")
 }
 
-// Start starts the API server with graceful shutdown
+// Start serves until the listener stops, and returns whatever ended it. A
+// shutdown asked for through Stop is not an error.
+//
+// It does not watch for signals. It used to, while main watched for them too,
+// so a SIGTERM started two shutdowns: the server stopped itself and then main
+// stopped it again, and the order of everything else — the watchers, the
+// generator, the database — was decided by whichever won. One owner of the
+// process's shutdown is the only version of this that can be reasoned about.
 func (s *Server) Start() error {
-	// Channel to listen for errors coming from the listener.
-	serverErrors := make(chan error, 1)
-
-	// Start the server
-	go func() {
-		log.Printf("API server listening on %s", s.srv.Addr)
-		serverErrors <- s.srv.ListenAndServe()
-	}()
-
-	// Channel to listen for an interrupt or terminate signal from the OS.
-	shutdown := make(chan os.Signal, 1)
-	signal.Notify(shutdown, os.Interrupt, syscall.SIGTERM)
-
-	// Blocking select waiting for either a server error or a signal.
-	select {
-	case err := <-serverErrors:
-		// Non-nil error from ListenAndServe.
-		return err
-
-	case <-shutdown:
-		log.Println("Shutdown signal received")
-
-		// Give outstanding requests a deadline for completion.
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-
-		// Asking listener to shut down and shed load.
-		if err := s.srv.Shutdown(ctx); err != nil {
-			// Error from closing listeners, or context timeout.
-			log.Printf("Graceful shutdown failed: %v", err)
-			if err := s.srv.Close(); err != nil {
-				log.Printf("Error during forced shutdown: %v", err)
-			}
-			return err
-		}
-
-		log.Println("API server stopped gracefully")
+	listener, err := net.Listen("tcp", s.srv.Addr)
+	if err != nil {
+		return fmt.Errorf("the api server could not listen on %s: %w", s.srv.Addr, err)
 	}
+	return s.serve(listener)
+}
 
+// serve runs the server on a listener. Start opens one from the configured
+// address; a test opens its own, which is how the drain below is exercised
+// without guessing a free port.
+func (s *Server) serve(listener net.Listener) error {
+	slog.Info("api server listening", slog.String("address", listener.Addr().String()))
+
+	if err := s.srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return err
+	}
 	return nil
 }
 
-// Stop gracefully stops the API server
-func (s *Server) Stop() {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-
+// Stop stops accepting connections and waits for the requests already in
+// flight, until ctx's deadline. A request still running then is cut off: the
+// alternative is a process that will not exit.
+func (s *Server) Stop(ctx context.Context) error {
 	if err := s.srv.Shutdown(ctx); err != nil {
-		log.Printf("Failed to gracefully shutdown server: %v", err)
-		if err := s.srv.Close(); err != nil {
-			log.Printf("Error during forced shutdown: %v", err)
+		if closeErr := s.srv.Close(); closeErr != nil {
+			return fmt.Errorf("the server would not shut down: %w, and would not close: %w", err, closeErr)
 		}
-	} else {
-		log.Println("API server stopped gracefully")
+		return fmt.Errorf("the server would not shut down and was closed: %w", err)
 	}
+	slog.Info("api server stopped")
+	return nil
 }
 
 // minimalLogger returns a Gin middleware for minimal request logging

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/hhftechnology/middleware-manager/database"
@@ -21,8 +20,7 @@ type ServiceWatcher struct {
 	db            *database.DB
 	fetcher       ServiceFetcher
 	configManager *ConfigManager
-	stopChan      chan struct{}
-	isRunning     atomic.Bool
+	task          *backgroundTask
 }
 
 // NewServiceWatcher creates a new service watcher
@@ -43,17 +41,16 @@ func NewServiceWatcher(db *database.DB, configManager *ConfigManager) (*ServiceW
 		db:            db,
 		fetcher:       fetcher,
 		configManager: configManager,
-		stopChan:      make(chan struct{}),
+		task:          newBackgroundTask(),
 	}, nil
 }
 
 // Start begins watching for services
 func (sw *ServiceWatcher) Start(interval time.Duration) {
-	if sw.isRunning.Load() {
+	if !sw.task.begin() {
 		return
 	}
-
-	sw.isRunning.Store(true)
+	defer sw.task.finish()
 	log.Printf("Service watcher started, checking every %v", interval)
 
 	ticker := time.NewTicker(interval)
@@ -75,7 +72,7 @@ func (sw *ServiceWatcher) Start(interval time.Duration) {
 			if err := sw.checkServices(); err != nil {
 				log.Printf("Service check failed: %v", err)
 			}
-		case <-sw.stopChan:
+		case <-sw.task.stopping():
 			log.Println("Service watcher stopped")
 			return
 		}
@@ -100,14 +97,16 @@ func (sw *ServiceWatcher) refreshFetcher() error {
 	return nil
 }
 
-// Stop stops the service watcher
+// Stop asks the watcher to stop and waits for its current pass to finish. The
+// test-then-set it used to do could close the same channel twice, which is a
+// panic, if two goroutines stopped it at once.
 func (sw *ServiceWatcher) Stop() {
-	if !sw.isRunning.Load() {
-		return
-	}
+	sw.task.halt("service watcher")
+}
 
-	close(sw.stopChan)
-	sw.isRunning.Store(false)
+// Running reports whether the watcher's loop is running.
+func (sw *ServiceWatcher) Running() bool {
+	return sw.task.isRunning()
 }
 
 // checkServices fetches services from the configured data source and updates the database

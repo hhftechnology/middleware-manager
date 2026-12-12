@@ -9,7 +9,6 @@ import (
 	"log"
 	"net/http"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -23,8 +22,7 @@ type ResourceWatcher struct {
 	db            *database.DB
 	fetcher       ResourceFetcher
 	configManager *ConfigManager
-	stopChan      chan struct{}
-	isRunning     atomic.Bool
+	task          *backgroundTask
 	httpClient    *http.Client
 }
 
@@ -49,16 +47,17 @@ func NewResourceWatcher(db *database.DB, configManager *ConfigManager) (*Resourc
 		db:            db,
 		fetcher:       fetcher,
 		configManager: configManager,
-		stopChan:      make(chan struct{}),
+		task:          newBackgroundTask(),
 		httpClient:    httpClient,
 	}, nil
 }
 
 // Start begins watching for resources
 func (rw *ResourceWatcher) Start(interval time.Duration) {
-	if !rw.isRunning.CompareAndSwap(false, true) {
+	if !rw.task.begin() {
 		return
 	}
+	defer rw.task.finish()
 	log.Printf("Resource watcher started, checking every %v", interval)
 
 	ticker := time.NewTicker(interval)
@@ -80,7 +79,7 @@ func (rw *ResourceWatcher) Start(interval time.Duration) {
 			if err := rw.checkResources(); err != nil {
 				log.Printf("Resource check failed: %v", err)
 			}
-		case <-rw.stopChan:
+		case <-rw.task.stopping():
 			log.Println("Resource watcher stopped")
 			return
 		}
@@ -105,13 +104,15 @@ func (rw *ResourceWatcher) refreshFetcher() error {
 	return nil
 }
 
-// Stop stops the resource watcher
+// Stop asks the watcher to stop and waits for its current pass to finish, so
+// the database is not closed under a write.
 func (rw *ResourceWatcher) Stop() {
-	if !rw.isRunning.CompareAndSwap(true, false) {
-		return
-	}
+	rw.task.halt("resource watcher")
+}
 
-	close(rw.stopChan)
+// Running reports whether the watcher's loop is running.
+func (rw *ResourceWatcher) Running() bool {
+	return rw.task.isRunning()
 }
 
 // checkResources fetches resources from the configured data source and updates the database

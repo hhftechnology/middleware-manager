@@ -29,8 +29,8 @@ func TestNewConfigGenerator(t *testing.T) {
 	if cg.configManager == nil {
 		t.Error("cg.configManager is nil")
 	}
-	if cg.isRunning {
-		t.Error("cg.isRunning should be false initially")
+	if cg.Running() {
+		t.Error("the generator should be false initially")
 	}
 }
 
@@ -45,8 +45,8 @@ func TestConfigGenerator_Stop(t *testing.T) {
 	// Should not panic when stopping a non-running generator
 	cg.Stop()
 
-	if cg.isRunning {
-		t.Error("cg.isRunning should be false after Stop()")
+	if cg.Running() {
+		t.Error("the generator should be false after Stop()")
 	}
 }
 
@@ -199,8 +199,8 @@ func TestConfigGenerator_Gate(t *testing.T) {
 			t.Fatal("Start() did not return for a disabled generator")
 		}
 
-		if cg.isRunning {
-			t.Error("isRunning = true, want false for a disabled generator")
+		if cg.Running() {
+			t.Error("Running() = true, want false for a disabled generator")
 		}
 		if _, err := os.Stat(filepath.Join(confDir, "resource-overrides.yml")); !os.IsNotExist(err) {
 			t.Errorf("os.Stat(resource-overrides.yml) error = %v, want a not-exist error for a disabled generator", err)

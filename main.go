@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"log"
 	"log/slog"
@@ -70,6 +71,10 @@ func DiscoverTraefikAPI() (string, error) {
 	}
 	return "", nil
 }
+
+// shutdownTimeout is how long requests already in flight are given once the
+// listener stops accepting.
+const shutdownTimeout = 15 * time.Second
 
 // fatal reports why the process cannot start and stops it.
 //
@@ -164,8 +169,6 @@ func main() {
 		log.Printf("Warning: ACTIVE_DATA_SOURCE=%q was not applied: %v", cfg.ActiveDataSource, err)
 	}
 
-	stopChan := make(chan struct{})
-
 	resourceWatcher, err := services.NewResourceWatcher(db, configManager)
 	if err != nil {
 		fatal("the resource watcher could not be started", err)
@@ -190,11 +193,9 @@ func main() {
 	}
 
 	server := api.NewServer(db, serverConfig, configManager, cfg.TraefikStaticConfigPath)
+	serverStopped := make(chan error, 1)
 	go func() {
-		if err := server.Start(); err != nil {
-			log.Printf("Server error: %v", err)
-			close(stopChan)
-		}
+		serverStopped <- server.Start()
 	}()
 
 	signalChan := make(chan os.Signal, 1)
@@ -210,19 +211,31 @@ func main() {
 
 	select {
 	case <-signalChan:
-		log.Println("Received shutdown signal")
-	case <-stopChan:
-		log.Println("Received stop signal from server")
+		slog.Info("shutdown signal received")
+	case err := <-serverStopped:
+		if err != nil {
+			slog.Error("the api server stopped", slog.String("error", err.Error()))
+		}
 	}
 
-	log.Println("Shutting down...")
+	// The order is the whole point. The listener goes first, so nothing new
+	// arrives and what is in flight is given time to finish. Then the
+	// background loops, each of which waits for the pass it is in rather than
+	// just being told to stop. Only then does the deferred Close take the
+	// database down, by which point nothing is using it.
+	shutdownCtx, cancelShutdown := context.WithTimeout(context.Background(), shutdownTimeout)
+	defer cancelShutdown()
+
+	if err := server.Stop(shutdownCtx); err != nil {
+		slog.Error("the api server did not stop cleanly", slog.String("error", err.Error()))
+	}
 	resourceWatcher.Stop()
 	if serviceWatcher != nil {
 		serviceWatcher.Stop()
 	}
 	configGenerator.Stop()
-	server.Stop()
-	log.Println("Middleware Manager stopped")
+
+	slog.Info("middleware manager stopped")
 }
 
 func loadConfiguration(debug bool) Configuration {

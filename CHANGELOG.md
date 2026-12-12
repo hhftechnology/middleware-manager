@@ -38,6 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Logging is structured and goes through one handler. Every line carries a timestamp, a level and named fields, including the lines written with the standard library's logger, and a failure that stops startup is reported at error level rather than alongside ordinary output.
 - `LOG_LEVEL` is read. It was documented and never consulted, so a deployment that set `warn` or `debug` saw no difference; `debug`, `info`, `warn` and `error` now take effect, `DEBUG=true` still means debug whatever it says, and an unrecognised value is reported instead of being treated as `info` in silence.
 - A failed request is logged with its request id, method, path, status, duration and client address, so the line can be matched to the error body the caller holds.
+- Shutdown has one owner and one order. The listener stops accepting and the requests already in flight are given fifteen seconds, then each background loop is stopped and waited for, and only then is the database closed.
 
 ### Removed
 
@@ -62,6 +63,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The `services` test package compiles again, so `go test ./...` reports its coverage and `golangci-lint` reports its findings instead of a single typecheck error.
 - The resource watcher's start/stop test synchronises on the watcher's own upstream request rather than on a fixed delay, so it no longer passes or fails by timing.
+- Stopping the service no longer cuts a background pass short. The resource watcher, the service watcher and the file generator each signalled their loop and returned immediately, so the process could close the database while a pass was still fetching from the data source and writing to it, and the generator could leave a half-written configuration file behind. Each now waits for the pass it is in, up to twenty seconds, and reports the task by name if it does not come back.
+- Two parts of the process no longer answer the same signal. The API server installed its own handler for SIGTERM while the entrypoint installed another, so a shutdown ran twice and the order the watchers, the generator and the database were stopped in depended on which won.
+- Stopping a watcher twice at once can no longer panic. The service watcher tested a flag and then closed its channel, which closes the same channel twice if two goroutines arrive together.
 
 ### Security
 

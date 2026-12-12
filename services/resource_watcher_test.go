@@ -61,8 +61,8 @@ func TestNewResourceWatcher(t *testing.T) {
 	if watcher.configManager == nil {
 		t.Error("watcher.configManager is nil")
 	}
-	if watcher.isRunning.Load() {
-		t.Error("watcher.isRunning should be false initially")
+	if watcher.Running() {
+		t.Error("the watcher should be false initially")
 	}
 	if watcher.httpClient == nil {
 		t.Error("watcher.httpClient is nil")
@@ -89,8 +89,8 @@ func TestResourceWatcher_Stop(t *testing.T) {
 	// Should not panic when stopping a non-running watcher
 	watcher.Stop()
 
-	if watcher.isRunning.Load() {
-		t.Error("watcher.isRunning should be false after Stop()")
+	if watcher.Running() {
+		t.Error("the watcher should be false after Stop()")
 	}
 }
 
@@ -125,7 +125,7 @@ func TestResourceWatcher_StartStop(t *testing.T) {
 
 	// fetched is closed by the first upstream request made after armed is set,
 	// which is Start's initial checkResources call — strictly after the
-	// CompareAndSwap that sets isRunning. Arming matters because constructing
+	// begin() that claims the task. Arming matters because constructing
 	// the watcher also talks to the data source, and that earlier request must
 	// not be mistaken for the one Start makes. Synchronising on this instead of
 	// on a sleep means the assertions below cannot race the goroutine.
@@ -162,7 +162,7 @@ func TestResourceWatcher_StartStop(t *testing.T) {
 		t.Fatal("Start() did not reach its initial resource check")
 	}
 
-	if !watcher.isRunning.Load() {
+	if !watcher.Running() {
 		t.Error("watcher should be running after Start()")
 	}
 
@@ -174,7 +174,7 @@ func TestResourceWatcher_StartStop(t *testing.T) {
 		t.Fatal("Start() did not return after Stop()")
 	}
 
-	if watcher.isRunning.Load() {
+	if watcher.Running() {
 		t.Error("watcher should not be running after Stop()")
 	}
 }
