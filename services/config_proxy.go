@@ -229,7 +229,7 @@ func (cp *ConfigProxy) GetMergedConfig(ctx context.Context) (*ProxiedTraefikConf
 	cp.cacheMutex.RUnlock()
 
 	// Build the base config OUTSIDE the lock to avoid blocking readers
-	config, err := cp.baseConfig(ctx)
+	config, owned, err := cp.baseConfig(ctx)
 	if err != nil {
 		// Return stale cache on error if available
 		if staleCache != nil {
@@ -240,8 +240,17 @@ func (cp *ConfigProxy) GetMergedConfig(ctx context.Context) (*ProxiedTraefikConf
 	}
 
 	// Merge MW-manager additions (no lock needed, operates on local config)
-	if err := cp.mergeMiddlewareManagerConfig(config); err != nil {
+	var built map[string][]byte
+	if owned != nil {
+		if built, err = snapshotRouters(config, owned); err != nil {
+			return nil, err
+		}
+	}
+	if err := cp.mergeMiddlewareManagerConfig(config, owned); err != nil {
 		return nil, fmt.Errorf("failed to merge MW-manager config: %w", err)
+	}
+	if err := dropUnchangedRouters(config, built); err != nil {
+		return nil, err
 	}
 
 	// Remove empty protocol sections so Traefik doesn't reject blank configs
@@ -270,36 +279,36 @@ func (cp *ConfigProxy) InvalidateCache() {
 }
 
 // baseConfig returns the configuration the middleware-manager additions are
-// merged into.
+// merged into, and, in standalone-Traefik mode, which router of it each
+// resource owns. owned is nil in Pangolin mode.
 //
 // Which upstream owns that base is a property of the active data source, not of
 // the request. With Pangolin active the base is Pangolin's own configuration.
 // With standalone Traefik active there is no upstream to ask: Traefik is the
-// party polling this endpoint, and its routers and services come from its own
-// providers, so the base is empty and the response carries only what this
-// service defines. Asking Pangolin either way is what made every poll of a
-// standalone install answer 500 once Pangolin was absent.
-func (cp *ConfigProxy) baseConfig(ctx context.Context) (*ProxiedTraefikConfig, error) {
-	if cp.activeSourceIsTraefik() {
-		config := &ProxiedTraefikConfig{}
-		cp.initializeConfigMaps(config)
-		return config, nil
+// party polling this endpoint, and its routers come from its own providers, so
+// the base holds only this service's copies of the routers its resources
+// change (see standaloneBaseConfig). Asking Pangolin either way is what made
+// every poll of a standalone install answer 500 once Pangolin was absent.
+func (cp *ConfigProxy) baseConfig(ctx context.Context) (*ProxiedTraefikConfig, map[string]string, error) {
+	if ds, ok := cp.activeTraefikSource(); ok {
+		return cp.standaloneBaseConfig(ctx, ds)
 	}
-	return cp.fetchPangolinConfig(ctx)
+	config, err := cp.fetchPangolinConfig(ctx)
+	return config, nil, err
 }
 
-// activeSourceIsTraefik reports whether the operator has put this instance in
-// standalone-Traefik mode. An unreadable setting is treated as Pangolin,
-// because that is the mode whose upstream failure is visible: it returns an
-// error the caller can act on, where silently serving an empty configuration
-// would take every router offline.
-func (cp *ConfigProxy) activeSourceIsTraefik() bool {
+// activeTraefikSource returns the active data source when the operator has put
+// this instance in standalone-Traefik mode. An unreadable setting is treated
+// as Pangolin, because that is the mode whose upstream failure is visible: it
+// returns an error the caller can act on, where silently serving a
+// configuration without Pangolin's routers would take every router offline.
+func (cp *ConfigProxy) activeTraefikSource() (models.DataSourceConfig, bool) {
 	dsConfig, err := cp.activeDataSourceConfig()
 	if err != nil {
 		log.Printf("Warning: could not read the active data source, treating it as Pangolin: %v", err)
-		return false
+		return models.DataSourceConfig{}, false
 	}
-	return dsConfig.Type == models.TraefikAPI
+	return dsConfig, dsConfig.Type == models.TraefikAPI
 }
 
 // activeDataSourceConfig reads the active data source, if there is a config
@@ -451,10 +460,12 @@ func (cp *ConfigProxy) pruneEmptySections(config *ProxiedTraefikConfig) {
 //
 // Routers and services in the base configuration belong to whoever produced
 // it. In Pangolin mode they are Pangolin's and are amended, never replaced. In
-// standalone-Traefik mode the base is empty, because Traefik's own providers
-// own its routers: the response then carries only the definitions above, which
-// a router elsewhere references by name with the `@http` provider suffix.
-func (cp *ConfigProxy) mergeMiddlewareManagerConfig(config *ProxiedTraefikConfig) error {
+// standalone-Traefik mode (owned is not nil) the base holds this service's
+// copies of the routers its resources change, and owned names each resource's
+// copy. Every middleware and every service created here is served then, not
+// only the assigned ones, because a router of Traefik's own may reference any
+// of them by name with the `@http` provider suffix.
+func (cp *ConfigProxy) mergeMiddlewareManagerConfig(config *ProxiedTraefikConfig, owned map[string]string) error {
 	// Load resources and their middleware assignments
 	resources, err := cp.fetchResourceData()
 	if err != nil {
@@ -505,6 +516,12 @@ func (cp *ConfigProxy) mergeMiddlewareManagerConfig(config *ProxiedTraefikConfig
 		cp.applyTLSHardeningOptions(config)
 	}
 
+	if owned != nil {
+		if err := cp.addStandaloneDefinitions(assignedMiddlewareIDs, assignedServiceIDs); err != nil {
+			return err
+		}
+	}
+
 	// Only add MW-manager middlewares that are assigned to resources/routers
 	if len(assignedMiddlewareIDs) > 0 {
 		if err := cp.applyMiddlewares(config, assignedMiddlewareIDs); err != nil {
@@ -524,7 +541,7 @@ func (cp *ConfigProxy) mergeMiddlewareManagerConfig(config *ProxiedTraefikConfig
 
 	// Apply resource-specific overrides (middleware attachments, priorities, headers, mtls, security)
 	if len(resources) > 0 {
-		if err := cp.applyResourceOverrides(config, resources, mtlsCfg, securityCfg); err != nil {
+		if err := cp.applyResourceOverrides(config, resources, mtlsCfg, securityCfg, owned); err != nil {
 			return fmt.Errorf("failed to apply resource overrides: %w", err)
 		}
 	}
@@ -532,6 +549,37 @@ func (cp *ConfigProxy) mergeMiddlewareManagerConfig(config *ProxiedTraefikConfig
 	// Sanitize mtlswhitelist requestHeaders to ensure map type (Traefik plugin is strict)
 	cp.sanitizeMTLSWhitelist(config)
 
+	return nil
+}
+
+// addStandaloneDefinitions adds to the wanted sets every middleware and every
+// service created in this service, for standalone mode. Services the service
+// watcher recorded from the upstream are left out: they are Traefik's own, and
+// serving them again under this provider would only shadow them.
+func (cp *ConfigProxy) addStandaloneDefinitions(middlewareIDs, serviceIDs map[string]struct{}) error {
+	records, _, err := loadMiddlewareRecords(cp.db)
+	if err != nil {
+		return err
+	}
+	for _, rec := range records {
+		middlewareIDs[rec.ID] = struct{}{}
+	}
+
+	rows, err := cp.db.Query("SELECT id FROM services WHERE source_type = 'manual'")
+	if err != nil {
+		return fmt.Errorf("failed to list the services created here: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return fmt.Errorf("failed to read a service id: %w", err)
+		}
+		serviceIDs[id] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("failed to list the services created here: %w", err)
+	}
 	return nil
 }
 
@@ -617,11 +665,31 @@ func (cp *ConfigProxy) applyServices(config *ProxiedTraefikConfig, allowedIDs ma
 	return rows.Err()
 }
 
-// applyResourceOverrides applies middleware assignments and other overrides to routers
-func (cp *ConfigProxy) applyResourceOverrides(config *ProxiedTraefikConfig, resources []*resourceData, mtlsCfg *mtlsConfigData, securityCfg *securityConfigData) error {
+// applyResourceOverrides applies middleware assignments and other overrides to
+// routers. owned, in standalone mode, names the router this service built for
+// a resource; that router's priority was set when it was built.
+func (cp *ConfigProxy) applyResourceOverrides(config *ProxiedTraefikConfig, resources []*resourceData, mtlsCfg *mtlsConfigData, securityCfg *securityConfigData, owned map[string]string) error {
 	for _, resource := range resources {
+		var routerKey string
+		var router map[string]interface{}
+		ownRouter := false
+		if name, ok := owned[resource.ID]; ok {
+			if r, ok := config.HTTP.Routers[name].(map[string]interface{}); ok {
+				routerKey, router, ownRouter = name, r, true
+			}
+		}
+
+		// In standalone mode a resource's only router is the one built for
+		// it. Looking further, by host, would find another resource's copy
+		// and put this resource's settings on it.
+		if owned != nil && !ownRouter {
+			continue
+		}
+
 		// First try to find router by pangolin_router_id (direct match)
-		routerKey, router := cp.findRouterByPangolinID(config.HTTP.Routers, resource.PangolinRouterID)
+		if routerKey == "" {
+			routerKey, router = cp.findRouterByPangolinID(config.HTTP.Routers, resource.PangolinRouterID)
+		}
 
 		// Fall back to host matching if no direct match found
 		if routerKey == "" {
@@ -747,7 +815,7 @@ func (cp *ConfigProxy) applyResourceOverrides(config *ProxiedTraefikConfig, reso
 		}
 
 		// Update priority if customized
-		if resource.RouterPriority != 100 {
+		if resource.RouterPriority != 100 && !ownRouter {
 			router["priority"] = resource.RouterPriority
 		}
 

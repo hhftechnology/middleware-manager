@@ -9,6 +9,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -185,6 +187,64 @@ func TestRunServesAndStops(t *testing.T) {
 	if resp, err := http.Get(base + "/health"); err == nil {
 		resp.Body.Close()
 		t.Error("the server still answers after Run returned")
+	}
+}
+
+// TestRunStandaloneWithPangolinDown boots the whole service with the Traefik
+// source active and Pangolin unreachable, as on a host with no Pangolin at
+// all (issue #107). Traefik reads its configuration from this service, so the
+// endpoint answers with JSON and the service never asks Pangolin.
+func TestRunStandaloneWithPangolinDown(t *testing.T) {
+	handler, err := fakeupstream.Handler(fakeupstream.Options{PangolinDown: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pangolinHits atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, fakeupstream.PangolinPath+"/") {
+			pangolinHits.Add(1)
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	defer upstream.Close()
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := "http://" + listener.Addr().String()
+	cfg := testConfig(t, upstream.URL)
+	cfg.ActiveDataSource = "traefik"
+
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan error, 1)
+	go func() { stopped <- Run(ctx, cfg, listener) }()
+
+	for _, path := range []string{"/api/traefik-config", "/api/v1/traefik-config"} {
+		resp, err := http.Get(base + path)
+		if err != nil {
+			t.Fatalf("GET %s: %v", path, err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Errorf("GET %s with Pangolin down = %d: %s", path, resp.StatusCode, body)
+			continue
+		}
+		var config struct {
+			HTTP map[string]json.RawMessage `json:"http"`
+		}
+		if err := json.Unmarshal(body, &config); err != nil || config.HTTP == nil {
+			t.Errorf("GET %s answered %s, want a configuration with an http section", path, body)
+		}
+	}
+
+	cancel()
+	if err := <-stopped; err != nil {
+		t.Fatalf("Run() after cancel = %v, want nil", err)
+	}
+	if got := pangolinHits.Load(); got != 0 {
+		t.Errorf("Pangolin was asked %d times with the Traefik source active", got)
 	}
 }
 

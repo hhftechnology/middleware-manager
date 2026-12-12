@@ -1,0 +1,293 @@
+package services
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"log"
+	"sort"
+	"strings"
+
+	"github.com/hhftechnology/middleware-manager/models"
+	"github.com/hhftechnology/middleware-manager/util"
+)
+
+// In standalone-Traefik mode the routers belong to Traefik's own providers
+// (Docker labels, files), and this service cannot change them. To put a
+// resource's middlewares, service and TLS settings in front of its traffic it
+// serves a copy of the router, under its own name and one priority step above
+// the original, with those changes made. Traefik then sends the host's traffic
+// to the copy, and the original stays as it was, so removing the copy hands
+// the traffic straight back.
+
+// standaloneRouterSuffix ends the name of every router this service serves in
+// standalone mode. It is the suffix the file generator of earlier releases gave
+// the routers it wrote for the same purpose.
+const standaloneRouterSuffix = "-auth"
+
+// standaloneRouterName is the name this service gives its copy of the router
+// Traefik runs as routerName. The provider is dropped, because the copy is
+// served by this service's own provider, and the rest is reduced to what
+// Traefik accepts in a name.
+func standaloneRouterName(routerName string) string {
+	name := util.TraefikObjectName(util.NormalizeID(routerName))
+	if name == "" {
+		return ""
+	}
+	return name + standaloneRouterSuffix
+}
+
+// standaloneRouterNames lists, by their full names, the routers among these
+// that are copies this service served: routers of the http provider named as
+// the copy of another router in the list would be.
+func standaloneRouterNames(routers []models.TraefikRouter) map[string]struct{} {
+	copies := make(map[string]struct{})
+	for _, router := range routers {
+		if router.Provider == httpProviderName {
+			continue
+		}
+		if name := standaloneRouterName(router.Name); name != "" {
+			copies[name+"@"+httpProviderName] = struct{}{}
+		}
+	}
+	own := make(map[string]struct{})
+	for _, router := range routers {
+		if _, ok := copies[router.Name]; ok && router.Provider == httpProviderName {
+			own[router.Name] = struct{}{}
+		}
+	}
+	return own
+}
+
+// httpProviderName is the name Traefik gives its HTTP provider, the one that
+// polls this service.
+const httpProviderName = "http"
+
+// runningOnlyRouterFields are what the Traefik API reports about a router that
+// is state, not configuration. A copy carries none of them.
+var runningOnlyRouterFields = []string{"name", "provider", "status", "using", "error"}
+
+// standaloneRouter builds this service's copy of a router Traefik is running.
+//
+// Every field of the original is kept, including ones this service has no
+// model for, so the copy routes exactly as the original does. The names it
+// refers to are qualified with the original's provider: served from the http
+// provider, an unqualified "auth" would mean a middleware of this service's,
+// not the Docker middleware the original uses. Dropping one of the original's
+// own middlewares would take, say, its authentication off the host.
+//
+// The copy outranks the original by one priority step, or takes the
+// resource's own priority when that is higher. A lower resource priority
+// cannot put the copy below the original, because then nothing this service
+// adds would reach the traffic.
+func standaloneRouter(running map[string]interface{}, resourcePriority int) (map[string]interface{}, error) {
+	raw, err := json.Marshal(running)
+	if err != nil {
+		return nil, fmt.Errorf("failed to copy the running router: %w", err)
+	}
+	var router map[string]interface{}
+	if err := json.Unmarshal(raw, &router); err != nil {
+		return nil, fmt.Errorf("failed to copy the running router: %w", err)
+	}
+
+	provider, _ := router["provider"].(string)
+	for _, field := range runningOnlyRouterFields {
+		delete(router, field)
+	}
+
+	if service, ok := router["service"].(string); ok {
+		router["service"] = qualifyName(service, provider)
+	}
+	if middlewares, ok := router["middlewares"].([]interface{}); ok {
+		for i, mw := range middlewares {
+			if name, ok := mw.(string); ok {
+				middlewares[i] = qualifyName(name, provider)
+			}
+		}
+	}
+	if tls, ok := router["tls"].(map[string]interface{}); ok {
+		if options, ok := tls["options"].(string); ok {
+			tls["options"] = qualifyName(options, provider)
+		}
+	}
+
+	router["priority"] = standalonePriority(running, resourcePriority)
+	return router, nil
+}
+
+// qualifyName gives name the provider it belongs to, unless it already names
+// one or there is none to give.
+func qualifyName(name, provider string) string {
+	if name == "" || provider == "" || strings.Contains(name, "@") {
+		return name
+	}
+	return name + "@" + provider
+}
+
+// standalonePriority is the priority of the copy of running. Traefik gives a
+// router with no priority of its own the length of its rule, so that is the
+// original's priority when the API reports none.
+func standalonePriority(running map[string]interface{}, resourcePriority int) int {
+	original := 0
+	if p, ok := running["priority"].(float64); ok {
+		original = int(p)
+	}
+	if original <= 0 {
+		rule, _ := running["rule"].(string)
+		original = len(rule)
+	}
+	if resourcePriority > original+1 {
+		return resourcePriority
+	}
+	return original + 1
+}
+
+// resourceChangesItsRouter reports whether a resource has anything for its
+// router: a middleware, a service, headers or a TLS setting. A resource with
+// none needs no copy, so its host is left to the original router alone.
+func resourceChangesItsRouter(resource *resourceData) bool {
+	switch {
+	case len(resource.Middlewares) > 0, len(resource.ExternalMiddlewares) > 0:
+		return true
+	case resource.CustomServiceID.Valid && resource.CustomServiceID.String != "":
+		return true
+	case resource.CustomHeaders != "" && resource.CustomHeaders != "{}" && resource.CustomHeaders != "null":
+		return true
+	default:
+		return resource.MTLSEnabled || resource.TLSHardeningEnabled || resource.SecureHeadersEnabled
+	}
+}
+
+// standaloneBaseConfig is the base configuration in standalone-Traefik mode:
+// a copy of the running router of each resource that changes its router, and
+// nothing else. owned maps each such resource's id to the name of its copy.
+//
+// Traefik's API is read only when some resource needs a copy. When it cannot
+// be read, the error is returned rather than a configuration without the
+// copies, because serving that would take a resource's middlewares, its
+// authentication among them, off its host; the caller serves the last good
+// configuration instead, and Traefik keeps the one it has.
+func (cp *ConfigProxy) standaloneBaseConfig(ctx context.Context, ds models.DataSourceConfig) (*ProxiedTraefikConfig, map[string]string, error) {
+	config := &ProxiedTraefikConfig{}
+	cp.initializeConfigMaps(config)
+	owned := make(map[string]string)
+
+	resources, err := cp.fetchResourceData()
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to read the resources: %w", err)
+	}
+	var wanting []*resourceData
+	for _, resource := range resources {
+		if resourceChangesItsRouter(resource) {
+			wanting = append(wanting, resource)
+		}
+	}
+	if len(wanting) == 0 {
+		return config, owned, nil
+	}
+
+	running, err := runningRoutersByID(ctx, ds)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	for _, resource := range wanting {
+		key, router := cp.findRouterByPangolinID(running, resource.PangolinRouterID)
+		if key == "" {
+			key, router = cp.findMatchingRouter(running, resource.Host)
+		}
+		if key == "" {
+			log.Printf("Warning: no running router serves resource %s (router %s, host %s); its settings are not applied", resource.ID, resource.PangolinRouterID, resource.Host)
+			continue
+		}
+		name := standaloneRouterName(key)
+		if name == "" {
+			continue
+		}
+		if _, exists := config.HTTP.Routers[name]; !exists {
+			copied, err := standaloneRouter(router, resource.RouterPriority)
+			if err != nil {
+				return nil, nil, err
+			}
+			config.HTTP.Routers[name] = copied
+		}
+		owned[resource.ID] = name
+	}
+	return config, owned, nil
+}
+
+// runningRoutersByID reads the routers Traefik is running and keys them by
+// the id a resource stores for its router, the name without its provider.
+// Traefik's internal routers and this service's own copies are left out. When
+// two providers run routers of the same name, the first by full name is kept,
+// so the choice is the same on every poll.
+func runningRoutersByID(ctx context.Context, ds models.DataSourceConfig) (map[string]interface{}, error) {
+	routers, err := NewTraefikFetcher(ds).RunningHTTPRouters(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	typed := make([]models.TraefikRouter, 0, len(routers))
+	for _, router := range routers {
+		name, _ := router["name"].(string)
+		provider, _ := router["provider"].(string)
+		typed = append(typed, models.TraefikRouter{Name: name, Provider: provider})
+	}
+	own := standaloneRouterNames(typed)
+
+	sort.SliceStable(routers, func(i, j int) bool {
+		a, _ := routers[i]["name"].(string)
+		b, _ := routers[j]["name"].(string)
+		return a < b
+	})
+	byID := make(map[string]interface{}, len(routers))
+	for _, router := range routers {
+		name, _ := router["name"].(string)
+		provider, _ := router["provider"].(string)
+		if name == "" || provider == "internal" {
+			continue
+		}
+		if _, ok := own[name]; ok {
+			continue
+		}
+		id := util.NormalizeID(name)
+		if _, taken := byID[id]; taken {
+			continue
+		}
+		byID[id] = router
+	}
+	return byID, nil
+}
+
+// dropUnchangedRouters removes each copy the merge left as it was built: a
+// resource whose settings came to nothing, such as secure headers with the
+// global switch off, has no reason to stand in front of the original.
+func dropUnchangedRouters(config *ProxiedTraefikConfig, built map[string][]byte) error {
+	for name, before := range built {
+		after, err := json.Marshal(config.HTTP.Routers[name])
+		if err != nil {
+			return fmt.Errorf("failed to compare router %s: %w", name, err)
+		}
+		if string(after) == string(before) {
+			delete(config.HTTP.Routers, name)
+		}
+	}
+	return nil
+}
+
+// snapshotRouters records the routers named in owned as they are now, for
+// dropUnchangedRouters to compare against.
+func snapshotRouters(config *ProxiedTraefikConfig, owned map[string]string) (map[string][]byte, error) {
+	built := make(map[string][]byte, len(owned))
+	for _, name := range owned {
+		if _, done := built[name]; done {
+			continue
+		}
+		raw, err := json.Marshal(config.HTTP.Routers[name])
+		if err != nil {
+			return nil, fmt.Errorf("failed to record router %s: %w", name, err)
+		}
+		built[name] = raw
+	}
+	return built, nil
+}

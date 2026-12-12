@@ -572,6 +572,7 @@ func TestTraefikFetcherGettersReportAFailedRead(t *testing.T) {
 		{"udp routers", func() error { _, err := f.GetUDPRouters(ctx); return err }},
 		{"udp services", func() error { _, err := f.GetUDPServices(ctx); return err }},
 		{"entrypoints", func() error { _, err := f.GetEntrypoints(ctx); return err }},
+		{"running routers", func() error { _, err := f.RunningHTTPRouters(ctx); return err }},
 		{"overview", func() error { _, err := f.GetOverview(ctx); return err }},
 		{"version", func() error { _, err := f.GetVersion(ctx); return err }},
 	}
@@ -581,5 +582,67 @@ func TestTraefikFetcherGettersReportAFailedRead(t *testing.T) {
 				t.Fatal("error = nil, want the failed read reported")
 			}
 		})
+	}
+}
+
+// TestTraefikFetcherSkipsItsOwnRouterCopies covers the copies this service
+// serves in standalone mode: Traefik reports them back under the http
+// provider, and read as resources they would match the original resource by
+// host and move it onto the copy on every sync. A router of the operator's
+// own that only looks like a copy is still a resource.
+func TestTraefikFetcherSkipsItsOwnRouterCopies(t *testing.T) {
+	routers := `[
+	 {"name":"whoami@docker","rule":"Host(` + "`app.example.com`" + `)","service":"whoami","provider":"docker","status":"enabled"},
+	 {"name":"whoami-auth@http","rule":"Host(` + "`app.example.com`" + `)","service":"whoami@docker","provider":"http","status":"enabled"},
+	 {"name":"blog-auth@http","rule":"Host(` + "`blog.example.com`" + `)","service":"blog@http","provider":"http","status":"enabled"}
+	]`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/http/routers":
+			_, _ = w.Write([]byte(routers))
+		default:
+			_, _ = w.Write([]byte(`[]`))
+		}
+	}))
+	t.Cleanup(server.Close)
+	f := NewTraefikFetcher(models.DataSourceConfig{Type: models.TraefikAPI, URL: server.URL})
+
+	resources, err := f.FetchResources(context.Background())
+	if err != nil {
+		t.Fatalf("FetchResources() = %v", err)
+	}
+	got := make([]string, 0, len(resources.Resources))
+	for _, r := range resources.Resources {
+		got = append(got, r.ID)
+	}
+	slices.Sort(got)
+	if want := []string{"blog-auth@http", "whoami@docker"}; !slices.Equal(got, want) {
+		t.Errorf("resources = %v, want %v", got, want)
+	}
+
+	running, err := f.RunningHTTPRouters(context.Background())
+	if err != nil {
+		t.Fatalf("RunningHTTPRouters() = %v", err)
+	}
+	if len(running) != 3 || running[1]["observability"] != nil || running[0]["name"] != "whoami@docker" {
+		t.Errorf("RunningHTTPRouters() = %v, want the three routers as reported", running)
+	}
+}
+
+// TestRunningHTTPRoutersReadsAMap covers a Traefik API that answers with an
+// object keyed by router name: the key becomes the router's name.
+func TestRunningHTTPRoutersReadsAMap(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"whoami@docker":{"rule":"Host(` + "`a.example.com`" + `)"}}`))
+	}))
+	t.Cleanup(server.Close)
+	f := NewTraefikFetcher(models.DataSourceConfig{Type: models.TraefikAPI, URL: server.URL + "/"})
+
+	running, err := f.RunningHTTPRouters(context.Background())
+	if err != nil {
+		t.Fatalf("RunningHTTPRouters() = %v", err)
+	}
+	if len(running) != 1 || running[0]["name"] != "whoami@docker" {
+		t.Errorf("RunningHTTPRouters() = %v, want the router named by its key", running)
 	}
 }

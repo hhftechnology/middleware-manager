@@ -179,9 +179,18 @@ func (f *TraefikFetcher) fetchResourcesFromURL(ctx context.Context, baseURL stri
 		}
 	}
 
+	ownRouters := standaloneRouterNames(fullData.HTTPRouters)
 	for _, router := range fullData.HTTPRouters {
 		// Skip internal routers
 		if router.Provider == "internal" {
+			continue
+		}
+
+		// Skip the routers this service defines itself in standalone mode.
+		// Each copies a router listed here and names its host, so taking it
+		// in as a resource would match the original by host and swap the
+		// resource between the two on every pass.
+		if _, own := ownRouters[router.Name]; own {
 			continue
 		}
 
@@ -517,6 +526,33 @@ func (f *TraefikFetcher) GetTraefikMiddlewares(ctx context.Context) ([]models.Tr
 		return nil, err
 	}
 	return data.HTTPMiddlewares, nil
+}
+
+// RunningHTTPRouters returns the HTTP routers Traefik is running, each exactly
+// as the API reports it. The config proxy copies a router from this list in
+// standalone mode, and a typed decode would drop every field the model does not
+// name, such as ruleSyntax or observability, from the copy.
+//
+// It reads Traefik directly rather than through the cache FetchFullData keeps,
+// because the copy has to be of the router as it is now: a rule or a
+// middleware changed since the last fetch would otherwise be served stale.
+func (f *TraefikFetcher) RunningHTTPRouters(ctx context.Context) ([]map[string]interface{}, error) {
+	body, err := f.fetch(ctx, strings.TrimSuffix(f.config.URL, "/")+"/api/http/routers")
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the running routers from the Traefik API: %w", err)
+	}
+	routers, err := DecodeArrayOrMap(body, func(router *map[string]interface{}, name string) {
+		if *router == nil {
+			*router = map[string]interface{}{}
+		}
+		if _, ok := (*router)["name"]; !ok {
+			(*router)["name"] = name
+		}
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to decode the running routers from the Traefik API: %w", err)
+	}
+	return routers, nil
 }
 
 // GetTraefikRouters returns all routers (HTTP, TCP, UDP can be filtered)
