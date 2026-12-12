@@ -59,6 +59,7 @@ func TestPluginHandler_InstallPlugin(t *testing.T) {
 		wantKey     string
 		wantVersion string
 		keepKey     string
+		goneKey     string
 	}{
 		{
 			name:        "into a file that does not exist yet",
@@ -74,6 +75,23 @@ func TestPluginHandler_InstallPlugin(t *testing.T) {
 			wantStatus: http.StatusOK,
 			wantKey:    "bouncer",
 			keepKey:    "other",
+		},
+		{
+			name:        "the CrowdSec bouncer under the key the shipped Crowdsec template names",
+			body:        `{"moduleName":"github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin","version":"v1.8.4"}`,
+			wantStatus:  http.StatusOK,
+			wantKey:     "crowdsec",
+			wantVersion: "v1.8.4",
+			goneKey:     "crowdsec-bouncer-traefik",
+		},
+		{
+			name:        "a module already configured under a key of its own keeps that key",
+			existing:    "experimental:\n  plugins:\n    geo:\n      moduleName: github.com/PascalMinder/geoblock\n      version: v0.2.0\n      settings:\n        envs: [A]\n",
+			body:        `{"moduleName":"github.com/PascalMinder/geoblock","version":"v0.3.9"}`,
+			wantStatus:  http.StatusOK,
+			wantKey:     "geo",
+			wantVersion: "v0.3.9",
+			goneKey:     "geoblock",
 		},
 		{name: "a module name with no last segment", body: `{"moduleName":"github.com/example/"}`, wantStatus: http.StatusBadRequest, wantCode: "invalid_request"},
 		{name: "an experimental section that is not a map", existing: "experimental: on\n", body: `{"moduleName":"example.com/x"}`, wantStatus: http.StatusInternalServerError, wantCode: "internal_error"},
@@ -115,6 +133,16 @@ func TestPluginHandler_InstallPlugin(t *testing.T) {
 			if tt.wantVersion == "" && hasVersion {
 				t.Errorf("a version was written when none was given: %v", version)
 			}
+			if tt.goneKey != "" {
+				if _, ok := pluginEntry(config, tt.goneKey); ok {
+					t.Errorf("a second entry %q was added for a module already configured: %v", tt.goneKey, config)
+				}
+			}
+			if tt.wantKey == "geo" {
+				if settings, _ := entry["settings"].(map[string]interface{}); settings == nil {
+					t.Errorf("the settings of the existing entry were lost: %v", entry)
+				}
+			}
 			if tt.keepKey != "" {
 				if _, ok := pluginEntry(config, tt.keepKey); !ok {
 					t.Errorf("the existing plugin %q was lost", tt.keepKey)
@@ -144,9 +172,11 @@ func TestPluginHandler_RemovePlugin(t *testing.T) {
 		wantStatus       int
 		wantCode         string
 		wantExperimental bool
+		removedKey       string
 	}{
 		{name: "one of two leaves the other", existing: twoPlugins, body: `{"moduleName":"github.com/example/geoblock"}`, wantStatus: http.StatusOK, wantExperimental: true},
 		{name: "the last one takes the empty sections with it", existing: onePlugin, body: `{"moduleName":"github.com/example/geoblock"}`, wantStatus: http.StatusOK},
+		{name: "a plugin configured under a key of its own", existing: "experimental:\n  plugins:\n    geo:\n      moduleName: github.com/example/geoblock\n    other:\n      moduleName: example.com/other\n", body: `{"moduleName":"github.com/example/geoblock"}`, wantStatus: http.StatusOK, wantExperimental: true, removedKey: "geo"},
 		{name: "a plugin that is not there", existing: onePlugin, body: `{"moduleName":"example.com/absent"}`, wantStatus: http.StatusNotFound, wantCode: "not_found"},
 		{name: "a file that is not there", body: `{"moduleName":"github.com/example/geoblock"}`, wantStatus: http.StatusNotFound, wantCode: "not_found"},
 		{name: "a file that is not yaml", existing: "experimental: [\n", body: `{"moduleName":"example.com/x"}`, wantStatus: http.StatusInternalServerError, wantCode: "internal_error"},
@@ -168,7 +198,11 @@ func TestPluginHandler_RemovePlugin(t *testing.T) {
 
 			wantStatus(t, rec, tt.wantStatus)
 			config := readStaticConfig(t, path)
-			if _, ok := pluginEntry(config, "geoblock"); ok {
+			removed := tt.removedKey
+			if removed == "" {
+				removed = "geoblock"
+			}
+			if _, ok := pluginEntry(config, removed); ok {
 				t.Error("the removed plugin is still configured")
 			}
 			if _, has := config["experimental"]; has != tt.wantExperimental {
@@ -231,6 +265,8 @@ func TestPluginHandler_GetPluginsFromTheLocalFile(t *testing.T) {
 func TestGetPluginKey(t *testing.T) {
 	tests := []struct{ module, want string }{
 		{"github.com/example/geoblock", "geoblock"},
+		{"github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin", "crowdsec"},
+		{"github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin@v1.8.4", "crowdsec"},
 		{"github.com/example/Bouncer-plugin", "bouncer"},
 		{"github.com/example/thing.git", "thing"},
 		{"github.com/example/thing@v1.2.0", "thing"},

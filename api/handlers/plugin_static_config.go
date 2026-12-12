@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -138,15 +139,56 @@ func (h *PluginHandler) writeTraefikStaticConfig(filePath string, config map[str
 	return nil
 }
 
+// shippedPluginKeys holds the key a plugin is installed under where the
+// shipped middleware templates name it differently from the last segment of
+// its module. The Crowdsec template names its plugin crowdsec, as Pangolin's
+// installer does, so the bouncer has to be installed under that key for the
+// template to reach it.
+var shippedPluginKeys = map[string]string{
+	"github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin": "crowdsec",
+}
+
+// moduleOf returns a module name without the version some sources append.
+func moduleOf(moduleName string) string {
+	return strings.Split(moduleName, "@")[0]
+}
+
+// getPluginKey returns the key a new install of moduleName is written under.
 func getPluginKey(moduleName string) string {
 	if moduleName == "" {
 		return ""
 	}
+	if key, ok := shippedPluginKeys[moduleOf(moduleName)]; ok {
+		return key
+	}
 	parts := strings.Split(moduleName, "/")
-	key := strings.Split(parts[len(parts)-1], "@")[0]
+	key := moduleOf(parts[len(parts)-1])
 	key = strings.TrimSuffix(key, ".git")
 	key = strings.TrimSuffix(key, "-plugin")
 	return strings.ToLower(key)
+}
+
+// configuredPluginKey returns the key under which plugins already loads
+// moduleName, whatever that key is, so a plugin added by hand or by
+// Pangolin's installer is found under its own key. When more than one key
+// loads the module, the first in sorted order is returned.
+func configuredPluginKey(plugins map[string]interface{}, moduleName string) (string, bool) {
+	want := moduleOf(moduleName)
+	keys := make([]string, 0, len(plugins))
+	for key := range plugins {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	for _, key := range keys {
+		entry, ok := plugins[key].(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if name, _ := entry["moduleName"].(string); strings.EqualFold(moduleOf(name), want) {
+			return key, true
+		}
+	}
+	return "", false
 }
 
 func copyFile(src, dst string) error {

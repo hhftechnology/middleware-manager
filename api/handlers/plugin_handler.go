@@ -268,6 +268,22 @@ func (h *PluginHandler) getLocalInstalledPlugins() (map[string]map[string]interf
 	return installedPlugins, nil
 }
 
+// configuredAs reports whether the static configuration loads moduleName,
+// under its own module name or, for an entry that names none, under the key
+// a new install would use.
+func configuredAs(installed map[string]map[string]interface{}, moduleName string) bool {
+	plugins := make(map[string]interface{}, len(installed))
+	for key, entry := range installed {
+		plugins[key] = entry
+	}
+	if _, found := configuredPluginKey(plugins, moduleName); found {
+		return true
+	}
+	entry, found := installed[getPluginKey(moduleName)]
+	named, _ := entry["moduleName"].(string)
+	return found && named == ""
+}
+
 // GetPluginUsage returns usage information for a specific plugin
 func (h *PluginHandler) GetPluginUsage(w http.ResponseWriter, r *http.Request) {
 	pluginName, ok := validParam(w, r, "name", "The plugin name")
@@ -329,9 +345,7 @@ func (h *PluginHandler) GetPluginCatalogue(w http.ResponseWriter, r *http.Reques
 			"isInstalled":   false,
 		}
 
-		// Check if plugin is installed by looking up the module name in local plugins
-		pluginKey := getPluginKey(plugin.Import)
-		if _, installed := installedPlugins[pluginKey]; installed {
+		if configuredAs(installedPlugins, plugin.Import) {
 			entry["isInstalled"] = true
 		}
 

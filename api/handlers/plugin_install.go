@@ -62,15 +62,22 @@ func (h *PluginHandler) InstallPlugin(w http.ResponseWriter, r *http.Request) {
 		experimentalSection["plugins"] = pluginsConfig
 	}
 
-	pluginKey := getPluginKey(body.ModuleName)
+	// A module that is already configured is updated where it stands, so
+	// its key, which middlewares name, and its other settings are kept.
+	pluginKey, configured := configuredPluginKey(pluginsConfig, body.ModuleName)
+	if !configured {
+		pluginKey = getPluginKey(body.ModuleName)
+	}
 	if pluginKey == "" {
 		ResponseWithError(w, r, http.StatusBadRequest, "Invalid plugin module name, could not derive a configuration key.")
 		return
 	}
 
-	pluginEntry := map[string]interface{}{
-		"moduleName": body.ModuleName,
+	pluginEntry, _ := pluginsConfig[pluginKey].(map[string]interface{})
+	if !configured {
+		pluginEntry = map[string]interface{}{}
 	}
+	pluginEntry["moduleName"] = body.ModuleName
 	if body.Version != "" {
 		pluginEntry["version"] = body.Version
 	}
@@ -132,6 +139,9 @@ func (h *PluginHandler) RemovePlugin(w http.ResponseWriter, r *http.Request) {
 
 	if experimentalSection, ok := traefikStaticConfig["experimental"].(map[string]interface{}); ok {
 		if pluginsConfig, ok := experimentalSection["plugins"].(map[string]interface{}); ok {
+			if key, found := configuredPluginKey(pluginsConfig, body.ModuleName); found {
+				pluginKey = key
+			}
 			if _, exists := pluginsConfig[pluginKey]; exists {
 				delete(pluginsConfig, pluginKey)
 				pluginRemoved = true

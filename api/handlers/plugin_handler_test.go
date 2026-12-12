@@ -464,7 +464,11 @@ func TestGetPluginCatalogue(t *testing.T) {
 	catalogue := `[
 		{"id":"1","name":"Rewrite","type":"middleware","import":"github.com/acme/rewrite-plugin","latestVersion":"v1.2.0","stars":7},
 		{"id":"2","name":"Badger","type":"middleware","import":"github.com/acme/badger","latestVersion":"v0.3.0"},
-		{"id":"3","name":"Docker Provider","type":"provider","import":"github.com/acme/docker-provider"}
+		{"id":"3","name":"Docker Provider","type":"provider","import":"github.com/acme/docker-provider"},
+		{"id":"4","name":"Bouncer","type":"middleware","import":"github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin"},
+		{"id":"5","name":"Geo","type":"middleware","import":"github.com/acme/geo"},
+		{"id":"6","name":"Bare","type":"middleware","import":"github.com/acme/bare"},
+		{"id":"7","name":"Lookalike","type":"middleware","import":"github.com/other/rewrite-plugin"}
 	]`
 	tests := []struct {
 		name          string
@@ -474,7 +478,7 @@ func TestGetPluginCatalogue(t *testing.T) {
 		wantInstalled map[string]bool
 	}{
 		{name: "middleware plugins, installed ones marked", status: http.StatusOK, body: catalogue,
-			wantStatus: http.StatusOK, wantInstalled: map[string]bool{"Rewrite": true, "Badger": false}},
+			wantStatus: http.StatusOK, wantInstalled: map[string]bool{"Rewrite": true, "Badger": false, "Bouncer": true, "Geo": true, "Bare": true, "Lookalike": false}},
 		{name: "a catalogue that refuses", status: http.StatusServiceUnavailable, body: `{}`, wantStatus: http.StatusInternalServerError},
 		{name: "a catalogue that is not JSON", status: http.StatusOK, body: `<html>`, wantStatus: http.StatusInternalServerError},
 	}
@@ -490,7 +494,14 @@ func TestGetPluginCatalogue(t *testing.T) {
 			t.Cleanup(server.Close)
 
 			configPath := filepath.Join(t.TempDir(), "traefik.yml")
-			static := "experimental:\n  plugins:\n    rewrite:\n      moduleName: github.com/acme/rewrite-plugin\n      version: v1.2.0\n"
+			// The bouncer is installed under the key Pangolin's installer gives
+			// it, geo under a key of its operator's choosing, and bare under its
+			// own key with no module name. Lookalike shares rewrite's key but is
+			// another module.
+			static := "experimental:\n  plugins:\n    rewrite:\n      moduleName: github.com/acme/rewrite-plugin\n      version: v1.2.0\n" +
+				"    crowdsec:\n      moduleName: github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin\n" +
+				"    mygeo:\n      moduleName: github.com/acme/geo\n" +
+				"    bare: {}\n"
 			if err := os.WriteFile(configPath, []byte(static), 0o600); err != nil {
 				t.Fatalf("write static config: %v", err)
 			}
