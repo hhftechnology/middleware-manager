@@ -1,0 +1,239 @@
+package services
+
+import (
+	"encoding/json"
+	"fmt"
+	"log"
+
+	"github.com/hhftechnology/middleware-manager/models"
+)
+
+// mergeMiddlewareManagerConfig merges this service's own additions into the
+// base configuration: the middlewares and services a resource is assigned,
+// the TLS options mTLS and TLS hardening need, and the per-router overrides.
+//
+// Routers and services in the base configuration belong to whoever produced
+// it. In Pangolin mode they are Pangolin's and are amended, never replaced. In
+// standalone-Traefik mode (owned is not nil) the base holds this service's
+// copies of the routers its resources change, and owned names each resource's
+// copy. Every middleware and every service created here is served then, not
+// only the assigned ones, because a router of Traefik's own may reference any
+// of them by name with the `@http` provider suffix.
+func (cp *ConfigProxy) mergeMiddlewareManagerConfig(config *ProxiedTraefikConfig, owned map[string]string) error {
+	// Load resources and their middleware assignments
+	resources, err := cp.fetchResourceData()
+	if err != nil {
+		return fmt.Errorf("failed to fetch resources: %w", err)
+	}
+
+	// Load global security config
+	securityCfg, err := cp.loadSecurityConfig()
+	if err != nil {
+		log.Printf("Warning: failed to load security config: %v", err)
+		securityCfg = nil
+	}
+
+	assignedMiddlewareIDs := make(map[string]struct{})
+	assignedServiceIDs := make(map[string]struct{})
+	hasMTLSResources := false
+	hasTLSHardeningResources := false
+
+	for _, res := range resources {
+		if res.MTLSEnabled {
+			hasMTLSResources = true
+		}
+		if res.TLSHardeningEnabled && !res.MTLSEnabled {
+			hasTLSHardeningResources = true
+		}
+		for _, mw := range res.Middlewares {
+			assignedMiddlewareIDs[mw.ID] = struct{}{}
+		}
+		if res.CustomServiceID.Valid && res.CustomServiceID.String != "" {
+			assignedServiceIDs[res.CustomServiceID.String] = struct{}{}
+		}
+	}
+
+	var mtlsCfg *mtlsConfigData
+	if hasMTLSResources {
+		cfg, err := cp.loadGlobalMTLSConfig()
+		if err != nil {
+			return fmt.Errorf("failed to load global mTLS config: %w", err)
+		}
+		mtlsCfg = cfg
+		if mtlsCfg != nil {
+			cp.applyTLSOptions(config, mtlsCfg)
+		}
+	}
+
+	// Apply TLS hardening options if any resource has it enabled (and not mTLS)
+	if hasTLSHardeningResources {
+		cp.applyTLSHardeningOptions(config)
+	}
+
+	if owned != nil {
+		if err := cp.addStandaloneDefinitions(assignedMiddlewareIDs, assignedServiceIDs); err != nil {
+			return err
+		}
+	}
+
+	// Only add MW-manager middlewares that are assigned to resources/routers
+	if len(assignedMiddlewareIDs) > 0 {
+		if err := cp.applyMiddlewares(config, assignedMiddlewareIDs); err != nil {
+			return fmt.Errorf("failed to apply middlewares: %w", err)
+		}
+	}
+
+	// Add the definitions of the services those resources point at. Without
+	// this, applyResourceOverrides sets a router's service to a custom service
+	// id whose definition is nowhere in the config, and Traefik drops the
+	// router for referencing a service it does not know.
+	if len(assignedServiceIDs) > 0 {
+		if err := cp.applyServices(config, assignedServiceIDs); err != nil {
+			return fmt.Errorf("failed to apply services: %w", err)
+		}
+	}
+
+	// Apply resource-specific overrides (middleware attachments, priorities, headers, mtls, security)
+	if len(resources) > 0 {
+		if err := cp.applyResourceOverrides(config, resources, mtlsCfg, securityCfg, owned); err != nil {
+			return fmt.Errorf("failed to apply resource overrides: %w", err)
+		}
+	}
+
+	// Sanitize mtlswhitelist requestHeaders to ensure map type (Traefik plugin is strict)
+	cp.sanitizeMTLSWhitelist(config)
+
+	return nil
+}
+
+// addStandaloneDefinitions adds to the wanted sets every middleware and every
+// service created in this service, for standalone mode. Services the service
+// watcher recorded from the upstream are left out: they are Traefik's own, and
+// serving them again under this provider would only shadow them.
+func (cp *ConfigProxy) addStandaloneDefinitions(middlewareIDs, serviceIDs map[string]struct{}) error {
+	records, _, err := loadMiddlewareRecords(cp.db)
+	if err != nil {
+		return err
+	}
+	for _, rec := range records {
+		middlewareIDs[rec.ID] = struct{}{}
+	}
+
+	rows, err := cp.db.Query("SELECT id FROM services WHERE source_type = 'manual'")
+	if err != nil {
+		return fmt.Errorf("failed to list the services created here: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return fmt.Errorf("failed to read a service id: %w", err)
+		}
+		serviceIDs[id] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("failed to list the services created here: %w", err)
+	}
+	return nil
+}
+
+// applyMiddlewares adds custom middlewares from the database
+func (cp *ConfigProxy) applyMiddlewares(config *ProxiedTraefikConfig, allowedIDs map[string]struct{}) error {
+	records, index, err := loadMiddlewareRecords(cp.db)
+	if err != nil {
+		return err
+	}
+
+	// A chain is served with the middlewares it references, which are not
+	// themselves assigned to the resource.
+	wanted := withChainMembers(records, index, allowedIDs)
+
+	for _, rec := range records {
+		if _, ok := wanted[rec.ID]; !ok {
+			continue
+		}
+
+		config.HTTP.Middlewares[rec.ObjectName] = middlewareEntryFor(rec, index)
+
+		if shouldLog() {
+			log.Printf("Added middleware %s [%s] (%s) to config as %q", rec.Name, rec.ID, rec.Type, rec.ObjectName)
+		}
+	}
+
+	return nil
+}
+
+// applyServices adds the custom services in allowedIDs to the config.
+//
+// Only the services a resource actually points at are added, for the same
+// reason applyMiddlewares restricts itself to assigned middlewares: the
+// services table also holds entries discovered from the upstream provider, and
+// writing all of them back would overwrite the upstream definition of any
+// service whose id collides.
+func (cp *ConfigProxy) applyServices(config *ProxiedTraefikConfig, allowedIDs map[string]struct{}) error {
+	rows, err := cp.db.Query("SELECT id, name, type, config FROM services")
+	if err != nil {
+		return fmt.Errorf("failed to fetch services: %w", err)
+	}
+	defer rows.Close()
+
+	for rows.Next() {
+		var id, name, typ, configStr string
+		if err := rows.Scan(&id, &name, &typ, &configStr); err != nil {
+			log.Printf("Failed to scan service: %v", err)
+			continue
+		}
+
+		if _, ok := allowedIDs[id]; !ok {
+			continue
+		}
+
+		var serviceConfig map[string]interface{}
+		if err := json.Unmarshal([]byte(configStr), &serviceConfig); err != nil {
+			log.Printf("Failed to parse service config for %s: %v", name, err)
+			continue
+		}
+
+		// Use the centralized processing logic from models package
+		serviceConfig = models.ProcessServiceConfig(typ, serviceConfig)
+
+		// Determine protocol based on service type and config
+		protocol := cp.determineServiceProtocol(typ, serviceConfig)
+
+		serviceEntry := map[string]interface{}{typ: serviceConfig}
+
+		switch protocol {
+		case "http":
+			config.HTTP.Services[id] = serviceEntry
+		case "tcp":
+			config.TCP.Services[id] = serviceEntry
+		case "udp":
+			config.UDP.Services[id] = serviceEntry
+		}
+
+		if shouldLog() {
+			log.Printf("Added service %s (%s, %s) to config", id, typ, protocol)
+		}
+	}
+
+	return rows.Err()
+}
+
+// determineServiceProtocol determines which protocol section a service belongs to
+func (cp *ConfigProxy) determineServiceProtocol(serviceType string, config map[string]interface{}) string {
+	if serviceType == string(models.LoadBalancerType) {
+		if servers, ok := config["servers"].([]interface{}); ok {
+			for _, s := range servers {
+				if serverMap, ok := s.(map[string]interface{}); ok {
+					if _, hasAddress := serverMap["address"]; hasAddress {
+						return "tcp"
+					}
+					if _, hasURL := serverMap["url"]; hasURL {
+						return "http"
+					}
+				}
+			}
+		}
+	}
+	return "http"
+}

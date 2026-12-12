@@ -5,22 +5,18 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"io"
 	"log"
 	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/hhftechnology/middleware-manager/internal/httpjson"
 
 	"github.com/hhftechnology/middleware-manager/models"
 	"github.com/hhftechnology/middleware-manager/services"
-	"github.com/hhftechnology/middleware-manager/util"
-	"gopkg.in/yaml.v3"
 )
 
 // PluginHandler handles plugin-related requests
@@ -45,12 +41,6 @@ type PluginHandler struct {
 	// directory, and removes the arbitrary write.
 	staticConfigRoot string
 }
-
-// staticConfigExtensions are the formats Traefik reads a static configuration
-// from. Containment alone would still allow a caller to overwrite any file in
-// the configured directory, so the name has to look like a configuration file
-// as well.
-var staticConfigExtensions = []string{".yml", ".yaml", ".toml"}
 
 // NewPluginHandler creates a new plugin handler
 func NewPluginHandler(db *sql.DB, traefikStaticConfigPath string, configManager *services.ConfigManager) *PluginHandler {
@@ -254,238 +244,6 @@ func (h *PluginHandler) getLocalInstalledPlugins() (map[string]map[string]interf
 	return installedPlugins, nil
 }
 
-// InstallPluginBody defines the expected request body for installing a plugin
-type InstallPluginBody struct {
-	ModuleName string `json:"moduleName" binding:"required"`
-	Version    string `json:"version,omitempty"`
-}
-
-// InstallPlugin adds a plugin to the Traefik static configuration
-func (h *PluginHandler) InstallPlugin(w http.ResponseWriter, r *http.Request) {
-	var body InstallPluginBody
-	if err := httpjson.Decode(r, &body); err != nil {
-		ResponseWithErrorFor(w, r, http.StatusBadRequest, "The request body is not valid.", err)
-		return
-	}
-
-	if h.TraefikStaticConfigPath == "" {
-		ResponseWithError(w, r, http.StatusInternalServerError, "Traefik static configuration file path is not configured. Please set it in settings.")
-		return
-	}
-
-	cleanPath := filepath.Clean(h.TraefikStaticConfigPath)
-
-	traefikStaticConfig, err := h.readTraefikStaticConfig(cleanPath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			traefikStaticConfig = make(map[string]interface{})
-			LogInfo(fmt.Sprintf("Traefik static config file not found at %s, will create a new one.", cleanPath))
-		} else {
-			LogError(fmt.Sprintf("reading traefik static config file %s", cleanPath), err)
-			ResponseWithError(w, r, http.StatusInternalServerError, "Failed to read Traefik static configuration file.")
-			return
-		}
-	}
-
-	experimentalSection, ok := traefikStaticConfig["experimental"].(map[string]interface{})
-	if !ok {
-		if traefikStaticConfig["experimental"] != nil {
-			ResponseWithError(w, r, http.StatusInternalServerError, "Traefik static configuration 'experimental' section has an unexpected format.")
-			return
-		}
-		experimentalSection = make(map[string]interface{})
-		traefikStaticConfig["experimental"] = experimentalSection
-	}
-
-	pluginsConfig, ok := experimentalSection["plugins"].(map[string]interface{})
-	if !ok {
-		if experimentalSection["plugins"] != nil {
-			ResponseWithError(w, r, http.StatusInternalServerError, "Traefik static configuration 'plugins' section has an unexpected format.")
-			return
-		}
-		pluginsConfig = make(map[string]interface{})
-		experimentalSection["plugins"] = pluginsConfig
-	}
-
-	pluginKey := getPluginKey(body.ModuleName)
-	if pluginKey == "" {
-		ResponseWithError(w, r, http.StatusBadRequest, "Invalid plugin module name, could not derive a configuration key.")
-		return
-	}
-
-	pluginEntry := map[string]interface{}{
-		"moduleName": body.ModuleName,
-	}
-	if body.Version != "" {
-		pluginEntry["version"] = body.Version
-	}
-	pluginsConfig[pluginKey] = pluginEntry
-
-	if err := h.writeTraefikStaticConfig(cleanPath, traefikStaticConfig); err != nil {
-		LogError("writing traefik static config", err)
-		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "The Traefik static configuration could not be written.", err)
-		return
-	}
-
-	// Invalidate plugin cache
-	if h.pluginFetcher != nil {
-		h.pluginFetcher.InvalidateCache()
-	}
-
-	log.Printf("Successfully configured plugin '%s' (key: '%s') in %s", body.ModuleName, pluginKey, cleanPath)
-	httpjson.Write(w, http.StatusOK, map[string]interface{}{
-		"message":    fmt.Sprintf("Plugin %s configured. A Traefik restart is required to load the plugin.", body.ModuleName),
-		"pluginKey":  pluginKey,
-		"moduleName": body.ModuleName,
-		"version":    body.Version,
-	})
-}
-
-// RemovePluginBody defines the expected request body for removing a plugin
-type RemovePluginBody struct {
-	ModuleName string `json:"moduleName" binding:"required"`
-}
-
-// RemovePlugin removes a plugin from the Traefik static configuration
-func (h *PluginHandler) RemovePlugin(w http.ResponseWriter, r *http.Request) {
-	var body RemovePluginBody
-	if err := httpjson.Decode(r, &body); err != nil {
-		ResponseWithErrorFor(w, r, http.StatusBadRequest, "The request body is not valid.", err)
-		return
-	}
-
-	if h.TraefikStaticConfigPath == "" {
-		ResponseWithError(w, r, http.StatusInternalServerError, "Traefik static configuration file path is not configured.")
-		return
-	}
-
-	cleanPath := filepath.Clean(h.TraefikStaticConfigPath)
-
-	traefikStaticConfig, err := h.readTraefikStaticConfig(cleanPath)
-	if err != nil {
-		if os.IsNotExist(err) {
-			// The path is the server's own, so it goes to the log, not to
-			// the caller.
-			ResponseWithErrorFor(w, r, http.StatusNotFound, "The Traefik static configuration file was not found.", err)
-		} else {
-			LogError(fmt.Sprintf("reading traefik static config file %s for removal", cleanPath), err)
-			ResponseWithError(w, r, http.StatusInternalServerError, "Failed to read Traefik static configuration file.")
-		}
-		return
-	}
-
-	pluginKey := getPluginKey(body.ModuleName)
-	pluginRemoved := false
-
-	if experimentalSection, ok := traefikStaticConfig["experimental"].(map[string]interface{}); ok {
-		if pluginsConfig, ok := experimentalSection["plugins"].(map[string]interface{}); ok {
-			if _, exists := pluginsConfig[pluginKey]; exists {
-				delete(pluginsConfig, pluginKey)
-				pluginRemoved = true
-
-				if len(pluginsConfig) == 0 {
-					delete(experimentalSection, "plugins")
-				}
-				if len(experimentalSection) == 0 {
-					delete(traefikStaticConfig, "experimental")
-				}
-			}
-		}
-	}
-
-	if !pluginRemoved {
-		LogInfo(fmt.Sprintf("Plugin '%s' (key: '%s') not found in Traefik static configuration.", body.ModuleName, pluginKey))
-		ResponseWithError(w, r, http.StatusNotFound, fmt.Sprintf("Plugin '%s' not found in configuration.", body.ModuleName))
-		return
-	}
-
-	if err := h.writeTraefikStaticConfig(cleanPath, traefikStaticConfig); err != nil {
-		LogError("writing traefik static config after removal", err)
-		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "The Traefik static configuration could not be written.", err)
-		return
-	}
-
-	// Invalidate plugin cache
-	if h.pluginFetcher != nil {
-		h.pluginFetcher.InvalidateCache()
-	}
-
-	log.Printf("Successfully removed plugin '%s' (key: '%s') from %s", body.ModuleName, pluginKey, cleanPath)
-	httpjson.Write(w, http.StatusOK, map[string]interface{}{
-		"message":    fmt.Sprintf("Plugin %s removed. A Traefik restart is required for changes to take effect.", body.ModuleName),
-		"pluginKey":  pluginKey,
-		"moduleName": body.ModuleName,
-	})
-}
-
-// GetTraefikStaticConfigPath returns the current Traefik static config path
-func (h *PluginHandler) GetTraefikStaticConfigPath(w http.ResponseWriter, r *http.Request) {
-	if h.TraefikStaticConfigPath == "" {
-		httpjson.Write(w, http.StatusOK, map[string]interface{}{
-			"path":    "",
-			"message": "Traefik static config path is not currently set.",
-		})
-		return
-	}
-	httpjson.Write(w, http.StatusOK, map[string]interface{}{"path": h.TraefikStaticConfigPath})
-}
-
-// UpdatePathBody defines the request body for updating config path
-type UpdatePathBody struct {
-	Path string `json:"path" binding:"required"`
-}
-
-// UpdateTraefikStaticConfigPath updates the Traefik static config path
-func (h *PluginHandler) UpdateTraefikStaticConfigPath(w http.ResponseWriter, r *http.Request) {
-	var body UpdatePathBody
-	if err := httpjson.Decode(r, &body); err != nil {
-		ResponseWithErrorFor(w, r, http.StatusBadRequest, "The request body is not valid.", err)
-		return
-	}
-
-	cleanPath, err := h.resolveStaticConfigPath(body.Path)
-	if err != nil {
-		// The reason is deliberately not echoed: it would tell an unauthenticated
-		// caller where the configured directory is and which paths exist.
-		log.Printf("Rejected static config path %q: %v", body.Path, err)
-		ResponseWithError(w, r, http.StatusBadRequest, "Invalid configuration path provided.")
-		return
-	}
-
-	oldPath := h.TraefikStaticConfigPath
-	h.TraefikStaticConfigPath = cleanPath
-	log.Printf("Traefik static config path updated from '%s' to: '%s'", oldPath, cleanPath)
-
-	httpjson.Write(w, http.StatusOK, map[string]interface{}{
-		"message": "Traefik static config path updated.",
-		"path":    cleanPath,
-	})
-}
-
-// staticConfigRootFor returns the directory a configured static configuration
-// path lives in, which becomes the only directory the handler will use. An
-// empty configured path leaves the root empty, and every path check then fails
-// closed: with nothing configured there is no directory a caller may write in.
-func staticConfigRootFor(configuredPath string) string {
-	if strings.TrimSpace(configuredPath) == "" {
-		return ""
-	}
-	return filepath.Dir(filepath.Clean(configuredPath))
-}
-
-// resolveStaticConfigPath accepts a caller's path only if it names a
-// configuration file inside the configured directory.
-func (h *PluginHandler) resolveStaticConfigPath(candidate string) (string, error) {
-	resolved, err := util.ContainedPath(h.staticConfigRoot, candidate)
-	if err != nil {
-		return "", err
-	}
-	if !util.HasExtension(resolved, staticConfigExtensions...) {
-		return "", fmt.Errorf("%q is not a static configuration file", filepath.Base(resolved))
-	}
-	return resolved, nil
-}
-
 // GetPluginUsage returns usage information for a specific plugin
 func (h *PluginHandler) GetPluginUsage(w http.ResponseWriter, r *http.Request) {
 	pluginName, ok := validParam(w, r, "name", "The plugin name")
@@ -524,89 +282,7 @@ func (h *PluginHandler) GetPluginUsage(w http.ResponseWriter, r *http.Request) {
 	ResponseWithError(w, r, http.StatusNotFound, fmt.Sprintf("Plugin '%s' not found", pluginName))
 }
 
-// Helper functions
-
-func (h *PluginHandler) readTraefikStaticConfig(filePath string) (map[string]interface{}, error) {
-	yamlFile, err := os.ReadFile(filePath)
-	if err != nil {
-		return nil, err
-	}
-
-	var config map[string]interface{}
-	if err := yaml.Unmarshal(yamlFile, &config); err != nil {
-		return nil, fmt.Errorf("failed to parse Traefik static configuration: %w", err)
-	}
-	return config, nil
-}
-
-func (h *PluginHandler) writeTraefikStaticConfig(filePath string, config map[string]interface{}) error {
-	// Checked again at the write itself, not only where the path was accepted.
-	// Every caller passes h.TraefikStaticConfigPath, which the update endpoint
-	// already confines, but this is the function that does the writing and a
-	// future caller may not have gone through that endpoint.
-	if _, err := h.resolveStaticConfigPath(filePath); err != nil {
-		return fmt.Errorf("refusing to write outside the configured directory: %w", err)
-	}
-
-	updatedYaml, err := yaml.Marshal(config)
-	if err != nil {
-		return fmt.Errorf("failed to prepare updated Traefik configuration: %w", err)
-	}
-
-	// Create backup
-	backupPath := filePath + ".bak." + time.Now().Format("20060102150405")
-	if err := copyFile(filePath, backupPath); err != nil {
-		LogInfo(fmt.Sprintf("Warning: Could not create backup: %v", err))
-	} else {
-		LogInfo(fmt.Sprintf("Created backup at %s", backupPath))
-	}
-
-	// Write to temp file first
-	tempFile := filePath + ".tmp"
-	if err := os.WriteFile(tempFile, updatedYaml, 0644); err != nil {
-		_ = os.Remove(tempFile)
-		return fmt.Errorf("failed to write configuration: %w", err)
-	}
-
-	// Atomic rename
-	if err := os.Rename(tempFile, filePath); err != nil {
-		return fmt.Errorf("failed to finalize configuration: %w", err)
-	}
-
-	return nil
-}
-
-func getPluginKey(moduleName string) string {
-	if moduleName == "" {
-		return ""
-	}
-	parts := strings.Split(moduleName, "/")
-	key := strings.Split(parts[len(parts)-1], "@")[0]
-	key = strings.TrimSuffix(key, ".git")
-	key = strings.TrimSuffix(key, "-plugin")
-	return strings.ToLower(key)
-}
-
-func copyFile(src, dst string) error {
-	sourceFile, err := os.Open(src)
-	if err != nil {
-		return fmt.Errorf("could not open source file %s: %w", src, err)
-	}
-	defer sourceFile.Close()
-
-	destinationFile, err := os.Create(dst)
-	if err != nil {
-		return fmt.Errorf("could not create destination file %s: %w", dst, err)
-	}
-	defer destinationFile.Close()
-
-	_, err = io.Copy(destinationFile, sourceFile)
-	if err != nil {
-		return fmt.Errorf("could not copy content: %w", err)
-	}
-	return destinationFile.Sync()
-}
-
+// LogInfo writes an informational line to the log.
 func LogInfo(message string) {
 	log.Println("INFO:", message)
 }

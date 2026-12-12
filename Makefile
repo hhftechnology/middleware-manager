@@ -71,6 +71,8 @@ lint: fmt-check vet
 	staticcheck -checks U1000 ./...
 	@out="$$(deadcode ./... | grep -v '^internal/testutil/')"; \
 	if [ -n "$$out" ]; then echo "Unreachable code:"; echo "$$out"; exit 1; fi
+	@long="$$(find . -name '*.go' ! -name '*_test.go' -not -path './vendor/*' -not -path './ui/*' -exec awk 'END { if (NR > 400) print FILENAME": "NR" lines" }' {} \;)"; \
+	if [ -n "$$long" ]; then echo "Files over 400 lines:"; echo "$$long"; exit 1; fi
 
 # Install the analysis tools at the versions CI uses.
 tools:

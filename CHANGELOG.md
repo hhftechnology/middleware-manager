@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Builds target Go 1.27 with `GOTOOLCHAIN=local`, replacing Go 1.24 and the pinned toolchain directive.
 - Continuous integration runs tests, lint and build on Go 1.27.5 instead of Go 1.22.
 - The unreachable-code check no longer counts tests as callers, so a function only a test reaches now fails the build.
+- No Go source file outside the tests is longer than 400 lines, and `make lint` fails on one that is. The configuration proxy, the resource, service and plugin handlers, the default templates, the database migrations and the fetchers are split into files by responsibility, with no change in behaviour.
 - SQLite is served by a single pure-Go driver, so the binary is static and the image needs no C toolchain or glibc.
 - Every direct dependency is on its latest release, which clears the outstanding security advisories (#116).
 - The HTTP server runs on the standard library's router instead of gin and gin-contrib/cors. Routes, bodies, statuses and the error envelope are unchanged. A path with a trailing slash, such as `/api/middlewares/`, is no longer redirected to the path without it and answers 404 like any other unknown API path. A handler that panics now answers with the error envelope rather than an empty 500, and the request log names the connecting address instead of trusting a forwarding header any caller can set.
