@@ -3,6 +3,7 @@ import { useState } from 'react'
 import { keys } from '@/api/keys'
 import { mtlsApi, type NewClient } from '@/api/mtls'
 import { ChangeError } from '@/components/ChangeError'
+import { FieldRow } from '@/components/FieldRow'
 import { Button } from '@/design-system/components/Button'
 import { Checkbox } from '@/design-system/components/Checkbox'
 import { Field } from '@/design-system/components/Field'
@@ -40,7 +41,7 @@ export function NewClientForm() {
       }}
     >
       <ChangeError error={create.error} />
-      <Form.Row>
+      <FieldRow>
         <Field name="client-name" label="Name" description="Who or what it is for, such as Laptop.">
           <Input value={draft.name} onValueChange={set('name')} required />
         </Field>
@@ -51,7 +52,7 @@ export function NewClientForm() {
             onValueChange={(v) => set('validity_days')(v ?? TWO_YEARS)}
           />
         </Field>
-      </Form.Row>
+      </FieldRow>
       <Field
         name="client-password"
         label="File password"

@@ -4,6 +4,7 @@ import { KeyRound } from 'lucide-react'
 import { keys } from '@/api/keys'
 import { resourcesApi, type MTLSWhitelistInput, type Resource } from '@/api/resources'
 import { ChangeError } from '@/components/ChangeError'
+import { FieldRow } from '@/components/FieldRow'
 import { useProblems, type Problems } from '@/components/useProblems'
 import { Button } from '@/design-system/components/Button'
 import { ContentBlock } from '@/design-system/components/ContentBlock'
@@ -136,7 +137,7 @@ export function MTLSRulesForm({ resource, locked }: { resource: Resource; locked
               disabled={locked}
             />
           </Field>
-          <Form.Row>
+          <FieldRow>
             <Field name="mtls-reject-message" label="Message when refused">
               <Input value={draft.rejectMessage} onValueChange={set('rejectMessage')} disabled={locked} />
             </Field>
@@ -149,7 +150,7 @@ export function MTLSRulesForm({ resource, locked }: { resource: Resource; locked
                 disabled={locked}
               />
             </Field>
-          </Form.Row>
+          </FieldRow>
           <Field
             name="mtls-refresh"
             label="Refresh interval"

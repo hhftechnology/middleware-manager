@@ -1,4 +1,6 @@
-import { confirmed, choose, expect, open, test, unique } from './fixtures'
+import { checkScreen, confirmed, choose, expect, open, test, unique } from './fixtures'
+
+import { MIDDLEWARE_TYPES } from '../src/lib/middlewareTypes'
 
 test('make a middleware, fix what the form flags, rename it and delete it', async ({ page }) => {
   const name = unique('E2E strip')
@@ -19,6 +21,7 @@ test('make a middleware, fix what the form flags, rename it and delete it', asyn
 
   await expect(page.getByRole('heading', { level: 1, name })).toBeVisible()
   await expect(page).toHaveURL(/\/middlewares\/[^/]+$/)
+  await checkScreen(page)
 
   const edit = page.getByRole('form', { name: 'Middleware' })
   await edit.getByRole('textbox', { name: 'Name' }).fill(`${name} renamed`)
@@ -58,4 +61,16 @@ test('a bad configuration is named and can be fixed and sent again', async ({ pa
   await page.getByRole('button', { name: 'Delete' }).click()
   await page.getByRole('alertdialog').getByRole('button', { name: 'Delete middleware' }).click()
   await expect(page).toHaveURL(/\/middlewares$/)
+})
+
+test('every type of middleware lays out its form in line', async ({ page }) => {
+  // One accessibility scan for each type, so this needs more than the usual time.
+  test.setTimeout(120_000)
+  await open(page, '/middlewares/new', 'New middleware')
+  const form = page.getByRole('form', { name: 'New middleware' })
+  for (const type of Object.values(MIDDLEWARE_TYPES)) {
+    await choose(form, page, 'Type', type.label)
+    await expect(page.getByRole('listbox')).toBeHidden()
+    await checkScreen(page)
+  }
 })

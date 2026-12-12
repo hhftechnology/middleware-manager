@@ -52,6 +52,8 @@ test('source structure', async (t) => {
     ['class in attribute', 'export const A = () => <div className="text-red-500" />', ['x.tsx:1  primitive utility text-red-500']],
     ['rendered text ignored', 'export const A = () => <p>{"text-red-500"}</p>', []],
     ['comment ignored', '// bg-stone-100 is banned\nexport {}', []],
+    ['fields side by side by hand', 'export const A = () => <Form.Row><b /></Form.Row>', ['x.tsx:1  Form.Row used directly, use FieldRow so the controls line up']],
+    ['facts listed by hand', 'export const A = () => <dl><dt /></dl>', ['x.tsx:1  definition list built by hand, use FactList so the values line up']],
   ]
   for (const [name, input, want] of cases) {
     await t.test(name, () => assert.deepEqual(tsx(input), want))
@@ -70,6 +72,11 @@ test('the entry may load font faces, nothing else may', () => {
   assert.deepEqual(checkSource('x.tsx', src, rules), ['x.tsx:1  stylesheet import @fontsource/inter/600.css'])
   const other = "import 'some-lib/dist/styles.css'\nexport {}"
   assert.deepEqual(checkSource('main.tsx', other, rules, { entry: true }), ['main.tsx:1  stylesheet import some-lib/dist/styles.css'])
+})
+
+test('the two layout components may draw what they replace', () => {
+  assert.deepEqual(checkSource('src/components/FieldRow.tsx', 'export const A = () => <Form.Row />', rules), [])
+  assert.deepEqual(checkSource('src/components/FactList.tsx', 'export const A = () => <dl />', rules), [])
 })
 
 test('file length limit', () => {

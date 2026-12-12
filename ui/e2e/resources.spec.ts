@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test'
 
-import { confirmed, expect, expectAccessible, open, send, test } from './fixtures'
+import { confirmed, expect, checkScreen, open, send, test } from './fixtures'
 
 interface Listed {
   host: string
@@ -82,7 +82,7 @@ test.describe('a resource Pangolin stops publishing', () => {
     await page.getByRole('radio', { name: 'All' }).click()
     await expect(table.getByRole('link', { name: 'grafana.example.com' })).toBeVisible()
     await expect(table.getByRole('link', { name: 'app.example.com' })).toBeVisible()
-    await expectAccessible(page)
+    await checkScreen(page)
 
     await page.getByRole('button', { name: 'Delete disabled' }).click()
     const dialog = page.getByRole('alertdialog', { name: 'Delete 1 disabled resource?' })

@@ -5,6 +5,7 @@ import { ListChecks } from 'lucide-react'
 import { keys } from '@/api/keys'
 import { mtlsApi, type WhitelistDefaults as Defaults } from '@/api/mtls'
 import { ChangeError } from '@/components/ChangeError'
+import { FieldRow } from '@/components/FieldRow'
 import { useProblems, type Problems } from '@/components/useProblems'
 import { QueryState } from '@/components/QueryState'
 import { Button } from '@/design-system/components/Button'
@@ -99,14 +100,14 @@ function DefaultsForm({ initial }: { initial: Defaults }) {
           onValueChange={set('request_headers')}
         />
       </Field>
-      <Form.Row>
+      <FieldRow>
         <Field name="default-reject" label="Message when refused">
           <Input value={draft.reject_message} onValueChange={set('reject_message')} />
         </Field>
         <Field name="default-refresh" label="Refresh external data every, in seconds">
           <NumberInput min={0} value={draft.refresh_interval} onValueChange={(v) => set('refresh_interval')(v ?? 0)} />
         </Field>
-      </Form.Row>
+      </FieldRow>
       <Form.Actions>
         <Button type="submit" appearance="secondary" disabled={save.isPending}>
           Save default rules

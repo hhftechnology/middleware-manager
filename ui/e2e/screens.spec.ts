@@ -1,4 +1,4 @@
-import { expectAccessible, open, resourceId, test } from './fixtures'
+import { checkScreen, open, resourceId, test } from './fixtures'
 
 /** Every screen, as a deep link, with the title it should show. */
 const SCREENS: { path: string; title: string | RegExp }[] = [
@@ -24,7 +24,7 @@ const SCREENS: { path: string; title: string | RegExp }[] = [
 for (const screen of SCREENS) {
   test(`${screen.path} loads and meets WCAG AA`, async ({ page }) => {
     await open(page, screen.path, screen.title)
-    await expectAccessible(page)
+    await checkScreen(page)
   })
 }
 
@@ -32,6 +32,6 @@ for (const tab of ['middlewares', 'service', 'router', 'security']) {
   test(`the resource ${tab} tab loads and meets WCAG AA`, async ({ page }) => {
     const id = await resourceId(page, 'app.example.com')
     await open(page, `/resources/${id}/${tab}`, 'app.example.com')
-    await expectAccessible(page)
+    await checkScreen(page)
   })
 }

@@ -1,4 +1,4 @@
-import { confirmed, expect, expectAccessible, expectRefusal, open, test } from './fixtures'
+import { confirmed, expect, checkScreen, expectRefusal, open, test } from './fixtures'
 
 const REWRITE_BODY = 'github.com/example/rewritebody'
 
@@ -41,7 +41,7 @@ test('a plugin is found in the catalogue, installed and removed, with the restar
   const installed = page.getByRole('table', { name: 'Installed plugins' })
   const row = installed.getByRole('row', { name: new RegExp(REWRITE_BODY) })
   await expect(row).toContainText('In the static configuration')
-  await expectAccessible(page)
+  await checkScreen(page)
 
   await row.getByRole('button', { name: /^Remove / }).click()
   await page.getByRole('alertdialog').getByRole('button', { name: 'Remove plugin', exact: true }).click()
@@ -66,7 +66,7 @@ test('a catalogue out of reach is explained and can be tried again', async ({ pa
   await open(page, '/plugins/catalogue', 'Plugins')
   await expect(page.getByText('The plugin catalogue is out of reach')).toBeVisible()
   await expect(page.getByText('Installed plugins keep working')).toBeVisible()
-  await expectAccessible(page)
+  await checkScreen(page)
 
   reachable = true
   await page.getByRole('button', { name: 'Try again' }).click()

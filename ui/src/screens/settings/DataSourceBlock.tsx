@@ -5,6 +5,7 @@ import { Database } from 'lucide-react'
 import { datasourceApi, type DataSource, type DataSourceInput } from '@/api/datasource'
 import { keys } from '@/api/keys'
 import { ChangeError } from '@/components/ChangeError'
+import { FieldRow } from '@/components/FieldRow'
 import { Badge } from '@/design-system/components/Badge'
 import { Banner } from '@/design-system/components/Banner'
 import { Button } from '@/design-system/components/Button'
@@ -92,7 +93,7 @@ export function DataSourceBlock({ name, source, active }: { name: string; source
                 required
               />
             </Field>
-            <Form.Row>
+            <FieldRow>
               <Field name={`${name}-username`} label="User name" description="Only if the API asks for basic auth.">
                 <Input
                   autoComplete="off"
@@ -112,7 +113,7 @@ export function DataSourceBlock({ name, source, active }: { name: string; source
                   onValueChange={(password) => setDraft((d) => ({ ...d, basic_auth: { ...d.basic_auth, password } }))}
                 />
               </Field>
-            </Form.Row>
+            </FieldRow>
             <Field
               name={`${name}-token`}
               label="Bearer token"

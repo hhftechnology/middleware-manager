@@ -6,6 +6,7 @@ import { keys } from '@/api/keys'
 import { resourcesApi, type ExternalMiddleware, type Resource } from '@/api/resources'
 import { traefikApi } from '@/api/traefik'
 import { ChangeError } from '@/components/ChangeError'
+import { FieldRow } from '@/components/FieldRow'
 import { QueryState } from '@/components/QueryState'
 import { Button } from '@/design-system/components/Button'
 import { ContentBlock } from '@/design-system/components/ContentBlock'
@@ -116,7 +117,7 @@ function AddExternal({ resource, taken }: { resource: Resource; taken: string[] 
             }}
           >
             <ChangeError error={add.error} />
-            <Form.Row>
+            <FieldRow>
               <Field
                 name="external"
                 label="Traefik middleware"
@@ -138,7 +139,7 @@ function AddExternal({ resource, taken }: { resource: Resource; taken: string[] 
               <Field name="external-priority" label="Priority" description="Higher runs first.">
                 <NumberInput min={1} max={1000} value={priority} onValueChange={(value) => setPriority(value)} />
               </Field>
-            </Form.Row>
+            </FieldRow>
             <Form.Actions>
               <Button type="submit" disabled={add.isPending || choice === null}>
                 Add middleware

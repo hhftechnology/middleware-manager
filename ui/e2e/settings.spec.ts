@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test'
 
-import { confirmed, expect, expectAccessible, expectRefusal, open, send, test } from './fixtures'
+import { confirmed, expect, checkScreen, expectRefusal, open, send, test } from './fixtures'
 
 interface Source {
   type: string
@@ -71,7 +71,7 @@ test('a connection test answers with success or the reason it failed (#110)', as
   await expect(pangolin.getByText('Could not connect')).toBeVisible()
   await expect(pangolin.getByText(/^Connection test failed: /)).toBeVisible()
   await expect(pangolin.getByText('Connected', { exact: true })).toHaveCount(0)
-  await expectAccessible(page)
+  await checkScreen(page)
 })
 
 test('a saved address and sign-in come back, with the secret kept out of the form', async ({ page }) => {

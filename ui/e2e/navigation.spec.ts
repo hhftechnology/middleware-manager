@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test'
 
-import { expect, expectAccessible, open, test } from './fixtures'
+import { expect, checkScreen, open, test } from './fixtures'
 
 /** Presses Tab until the control has focus, as a keyboard user would reach it. */
 async function tabTo(page: Page, role: 'link' | 'tab', name: string) {
@@ -62,7 +62,7 @@ test('the theme switch changes the page and is remembered', async ({ page }) => 
   const nav = page.getByRole('navigation', { name: 'Main' })
   await nav.getByRole('button', { name: startsDark ? 'Light mode' : 'Dark mode' }).click()
   await expect(html).toHaveClass(startsDark ? /^(?!.*\bdark\b)/ : /\bdark\b/)
-  await expectAccessible(page)
+  await checkScreen(page)
 
   await page.reload()
   await expect(page.getByRole('heading', { level: 1, name: 'Overview' })).toBeVisible()

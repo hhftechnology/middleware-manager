@@ -48,13 +48,59 @@ export { expect }
 /** The WCAG 2.2 A and AA rules, colour contrast among them. */
 const WCAG_TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']
 
-/** Fails with each rule broken and where, so a report names the element. */
-export async function expectAccessible(page: Page) {
+/** Fails with each WCAG rule broken and where, so a report names the element. */
+async function expectAccessible(page: Page) {
   const { violations } = await new AxeBuilder({ page }).withTags(WCAG_TAGS).analyze()
   const found = violations.flatMap((rule) =>
     rule.nodes.map((node) => `${rule.id}: ${node.target.join(' ')} (${node.failureSummary ?? ''})`),
   )
   expect(found, 'axe found WCAG problems').toEqual([])
+}
+
+/** Where an element starts on the page, to the nearest pixel. */
+async function top(locator: Locator) {
+  return Math.round((await locator.boundingBox())?.y ?? -1)
+}
+
+/** How far apart the highest and lowest of some positions are. */
+function spread(values: number[]) {
+  return Math.max(...values) - Math.min(...values)
+}
+
+/**
+ * Fails for each row of fields whose labels or controls do not start on one
+ * line, and each row of facts whose values do not, so a help line under one
+ * label cannot push its control below its neighbour's again.
+ */
+async function expectAligned(page: Page) {
+  const found: string[] = []
+  for (const row of await page.locator('[data-slot="field-row"]').all()) {
+    const fields = await row.locator(':scope > *').all()
+    const starts = await Promise.all(fields.map(top))
+    // Below the small breakpoint the fields stack, one to a line.
+    if (fields.length < 2 || spread(starts) > 1) continue
+    const name = (await fields[0].locator(':scope > *').first().textContent()) ?? 'a row'
+    const labels = await Promise.all(fields.map((field) => top(field.locator(':scope > *').nth(0))))
+    const controls = await Promise.all(fields.map((field) => top(field.locator(':scope > *').nth(1))))
+    if (spread(labels) > 1) found.push(`labels out of line in the row starting ${name}`)
+    if (spread(controls) > 1) found.push(`controls out of line in the row starting ${name}`)
+  }
+  for (const list of await page.locator('[data-slot="fact-list"]').all()) {
+    const byLine = new Map<number, number[]>()
+    for (const fact of await list.locator(':scope > *').all()) {
+      const line = await top(fact)
+      byLine.set(line, [...(byLine.get(line) ?? []), await top(fact.locator('dd'))])
+    }
+    const name = (await list.locator('dt').first().textContent()) ?? 'a list'
+    if ([...byLine.values()].some((values) => spread(values) > 1)) found.push(`values out of line in the facts starting ${name}`)
+  }
+  expect(found, 'fields or facts out of line').toEqual([])
+}
+
+/** Checks the screen as it stands: WCAG 2.2 AA, contrast among it, and every row of fields and facts in line. */
+export async function checkScreen(page: Page) {
+  await expectAccessible(page)
+  await expectAligned(page)
 }
 
 /** Opens a screen and waits for its title, which shows once its data loaded. */

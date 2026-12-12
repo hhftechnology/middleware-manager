@@ -4,10 +4,10 @@ import { Info } from 'lucide-react'
 import { datasourceApi } from '@/api/datasource'
 import { keys } from '@/api/keys'
 import { systemApi } from '@/api/system'
+import { FactList } from '@/components/FactList'
 import { QueryState } from '@/components/QueryState'
 import { Screen } from '@/components/Screen'
 import { ContentBlock } from '@/design-system/components/ContentBlock'
-import { Text } from '@/design-system/components/Text'
 import { formatDate } from '@/lib/dates'
 
 import { DataSourceBlock } from './DataSourceBlock'
@@ -21,22 +21,14 @@ function About() {
       <ContentBlock.Content>
         <QueryState query={version} label="the version" rows={1}>
           {(data) => (
-            <dl className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              {[
-                ['Version', data.version],
-                ['Commit', data.commit],
-                ['Built', formatDate(data.built_at)],
-              ].map(([term, value]) => (
-                <div key={term} className="flex flex-col gap-1">
-                  <Text render={<dt />} size="sm" color="subtle">
-                    {term}
-                  </Text>
-                  <Text render={<dd />} mono>
-                    {value}
-                  </Text>
-                </div>
-              ))}
-            </dl>
+            <FactList
+              columns={3}
+              facts={[
+                { term: 'Version', value: data.version, mono: true },
+                { term: 'Commit', value: data.commit, mono: true },
+                { term: 'Built', value: formatDate(data.built_at), mono: true },
+              ]}
+            />
           )}
         </QueryState>
       </ContentBlock.Content>

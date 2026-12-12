@@ -5,13 +5,14 @@ import { keys } from '@/api/keys'
 import { mtlsApi, type MTLSConfig, type NewCA } from '@/api/mtls'
 import { ChangeError } from '@/components/ChangeError'
 import { ConfirmAction } from '@/components/ConfirmAction'
+import { FactList } from '@/components/FactList'
+import { FieldRow } from '@/components/FieldRow'
 import { Button } from '@/design-system/components/Button'
 import { ContentBlock } from '@/design-system/components/ContentBlock'
 import { Field } from '@/design-system/components/Field'
 import { Form } from '@/design-system/components/Form'
 import { Input } from '@/design-system/components/Input'
 import { NumberInput } from '@/design-system/components/NumberInput'
-import { Text } from '@/design-system/components/Text'
 import { formatDate } from '@/lib/dates'
 
 import { useChange } from '../../shared/useChange'
@@ -40,14 +41,14 @@ function NewAuthority() {
       <Field name="ca-common-name" label="Name" description="Shown on every certificate it signs, such as Home Lab CA.">
         <Input value={draft.common_name} onValueChange={set('common_name')} required />
       </Field>
-      <Form.Row>
+      <FieldRow>
         <Field name="ca-organization" label="Organization">
           <Input value={draft.organization} onValueChange={set('organization')} />
         </Field>
         <Field name="ca-country" label="Country code" description="Two letters, such as IN.">
           <Input value={draft.country} onValueChange={set('country')} maxLength={2} />
         </Field>
-      </Form.Row>
+      </FieldRow>
       <Field name="ca-validity" label="Valid for, in days">
         <NumberInput min={1} value={draft.validity_days} onValueChange={(v) => set('validity_days')(v ?? FIVE_YEARS)} />
       </Field>
@@ -64,22 +65,13 @@ function ExistingAuthority({ config }: { config: MTLSConfig }) {
   const remove = useChange(() => mtlsApi.deleteCA(), { invalidate, success: 'Certificate authority deleted' })
   return (
     <div className="flex flex-col gap-4">
-      <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-        <div className="flex flex-col gap-1">
-          <Text render={<dt />} size="sm" color="subtle">
-            Subject
-          </Text>
-          <Text render={<dd />} mono>
-            {config.ca_subject}
-          </Text>
-        </div>
-        <div className="flex flex-col gap-1">
-          <Text render={<dt />} size="sm" color="subtle">
-            Expires
-          </Text>
-          <Text render={<dd />}>{formatDate(config.ca_expiry)}</Text>
-        </div>
-      </dl>
+      <FactList
+        columns={2}
+        facts={[
+          { term: 'Subject', value: config.ca_subject, mono: true },
+          { term: 'Expires', value: formatDate(config.ca_expiry) },
+        ]}
+      />
       <CertsPathForm initial={config.certs_base_path} />
       <div>
         <ConfirmAction

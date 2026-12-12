@@ -88,6 +88,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Fields side by side in a form line up: a help line under one label no longer pushes its input below the one next to it, and values in a list of facts start on one line. Forms use one shared row component for this, the UI rules refuse a hand-built row or list, and the browser tests check the line on every screen, every middleware type and the new client certificate form.
 - A plugin already in Traefik's static configuration is found by its module, whatever key it sits under. Installing it again updates its version in place and keeps its key and settings instead of adding a second entry, removing it removes that entry, and the catalogue marks it installed. The CrowdSec bouncer installed from the catalogue goes under `crowdsec`, the key Pangolin's installer and the shipped Crowdsec template use; it went under `crowdsec-bouncer-traefik`, which the template could not reach, so Traefik disabled every router it was assigned to.
 - A resource whose own mutual TLS rules or refusal message are left empty keeps the shared ones. It was served an empty rule list instead.
 - A refused mutual TLS certificate folder names `MTLS_CERTS_ROOT`, the variable that sets where certificates may be written.

@@ -1,5 +1,6 @@
 import {
   CERTS_FOLDER,
+  checkScreen,
   confirmed,
   expect,
   expectRefusal,
@@ -175,6 +176,7 @@ test('set up mutual TLS: authority, client certificate, default rules, a resourc
   await confirmed(page, 'Mutual TLS turned on')
 
   const client = page.getByRole('form', { name: 'New client certificate' })
+  await checkScreen(page)
   await client.getByRole('textbox', { name: 'Name' }).fill('Laptop')
   await client.getByLabel('File password').fill('e2e-file-password')
   await client.getByRole('button', { name: 'Create certificate' }).click()

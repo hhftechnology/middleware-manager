@@ -4,12 +4,12 @@ import { Route } from 'lucide-react'
 import { keys } from '@/api/keys'
 import { resourcesApi, type Resource } from '@/api/resources'
 import { ChangeError } from '@/components/ChangeError'
+import { FactList } from '@/components/FactList'
 import { Button } from '@/design-system/components/Button'
 import { ContentBlock } from '@/design-system/components/ContentBlock'
 import { Field } from '@/design-system/components/Field'
 import { Form } from '@/design-system/components/Form'
 import { NumberInput } from '@/design-system/components/NumberInput'
-import { Text } from '@/design-system/components/Text'
 import { splitList } from '@/lib/lists'
 
 import { useChange } from '../shared/useChange'
@@ -43,24 +43,13 @@ function FromPangolin({ resource }: { resource: Resource }) {
   const entrypoints = splitList(resource.entrypoints)
   const domains = splitList(resource.tls_domains)
   return (
-    <dl className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-      <div className="flex flex-col gap-1">
-        <Text render={<dt />} size="sm" color="subtle">
-          Entry points, set by Pangolin
-        </Text>
-        <Text render={<dd />} mono>
-          {entrypoints.length > 0 ? entrypoints.join(', ') : 'None'}
-        </Text>
-      </div>
-      <div className="flex flex-col gap-1">
-        <Text render={<dt />} size="sm" color="subtle">
-          Extra certificate names, set by Pangolin
-        </Text>
-        <Text render={<dd />} mono>
-          {domains.length > 0 ? domains.join(', ') : 'None'}
-        </Text>
-      </div>
-    </dl>
+    <FactList
+      columns={2}
+      facts={[
+        { term: 'Entry points, set by Pangolin', value: entrypoints.length > 0 ? entrypoints.join(', ') : 'None', mono: true },
+        { term: 'Extra certificate names, set by Pangolin', value: domains.length > 0 ? domains.join(', ') : 'None', mono: true },
+      ]}
+    />
   )
 }
 

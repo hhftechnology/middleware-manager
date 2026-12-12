@@ -104,6 +104,16 @@ function isString(node) {
 /** The entry alone loads the token layer and the font faces. */
 const entryStyles = /^(\.\/index\.css|@fontsource\/[a-z-]+\/\d{3}\.css)$/
 
+/**
+ * Layouts that only one component may draw, because a hand-drawn copy loses
+ * what that component lines up: the controls of fields side by side, or the
+ * values of facts in columns.
+ */
+const ownedLayouts = [
+  { tag: 'Form.Row', owner: 'src/components/FieldRow.tsx', message: 'Form.Row used directly, use FieldRow so the controls line up' },
+  { tag: 'dl', owner: 'src/components/FactList.tsx', message: 'definition list built by hand, use FactList so the values line up' },
+]
+
 export function checkSource(name, source, rules, { entry = false } = {}) {
   const hits = []
   const at = (line, message) => hits.push(`${name}:${line}  ${message}`)
@@ -131,6 +141,10 @@ export function checkSource(name, source, rules, { entry = false } = {}) {
     if (ts.isJsxAttribute(node) && node.name.getText(sf) === 'style') at(lineOf(node), 'inline style attribute')
     if ((ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) && lucide.has(node.tagName.getText(sf))) {
       at(lineOf(node), `icon ${node.tagName.getText(sf)} rendered directly, pass it to a design system component`)
+    }
+    if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
+      const tag = node.tagName.getText(sf)
+      for (const layout of ownedLayouts) if (tag === layout.tag && name !== layout.owner) at(lineOf(node), layout.message)
     }
     if (ts.isCallExpression(node)) {
       const callee = node.expression.getText(sf)

@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test'
 
-import { expect, expectAccessible, open, test } from './fixtures'
+import { expect, checkScreen, open, test } from './fixtures'
 
 /** The first column of each body row, which names the Traefik object. */
 async function names(page: Page, table: string) {
@@ -29,7 +29,7 @@ test('the live view lists, filters and sorts what Traefik runs', async ({ page }
   expect(await names(page, 'routers')).toEqual(['nextcloud@docker'])
   await filter.fill('nothing like this')
   await expect(routers).toContainText('No routers match that filter.')
-  await expectAccessible(page)
+  await checkScreen(page)
 })
 
 test('each kind of Traefik object has its own tab and address', async ({ page }) => {

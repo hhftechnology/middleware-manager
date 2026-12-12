@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from 'react'
 
+import { FieldRow } from '@/components/FieldRow'
 import { Button } from '@/design-system/components/Button'
 import { Field } from '@/design-system/components/Field'
 import { Form } from '@/design-system/components/Form'
@@ -62,7 +63,7 @@ export function TypedConfigForm(props: TypedConfigFormProps) {
       }}
     >
       <ChangeError error={error} />
-      <Form.Row>
+      <FieldRow>
         <Field name="name" label="Name" {...problems.field('name')}>
           <Input
             value={draft.name}
@@ -96,7 +97,7 @@ export function TypedConfigForm(props: TypedConfigFormProps) {
             ))}
           </Select>
         </Field>
-      </Form.Row>
+      </FieldRow>
       <Field
         name="config"
         label="Configuration"
