@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/gin-gonic/gin"
 	"github.com/hhftechnology/middleware-manager/internal/testutil"
 )
 
@@ -38,8 +37,8 @@ func TestServiceHandler_GetServices(t *testing.T) {
 		VALUES ('svc-2', 'backend-2', 'loadBalancer', '{"servers":[{"url":"http://localhost:9090"}]}', 'active', 'pangolin')
 	`)
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/services", nil)
-	handler.GetServices(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/services", nil)
+	handler.GetServices(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -86,8 +85,8 @@ func TestServiceHandler_GetServices_StatusFilter(t *testing.T) {
 			if tt.status != "" {
 				path += "?status=" + tt.status
 			}
-			c, rec := testutil.NewContext(t, http.MethodGet, path, nil)
-			handler.GetServices(c)
+			c, rec := testutil.NewRequest(t, http.MethodGet, path, nil)
+			handler.GetServices(rec, c)
 
 			if rec.Code != http.StatusOK {
 				t.Fatalf("expected 200, got %d", rec.Code)
@@ -116,8 +115,8 @@ func TestServiceHandler_GetServices_Pagination(t *testing.T) {
 		`, "svc-"+string(rune('0'+i)), "service-"+string(rune('0'+i)))
 	}
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/services?page=1&page_size=2", nil)
-	handler.GetServices(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/services?page=1&page_size=2", nil)
+	handler.GetServices(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", rec.Code)
@@ -148,9 +147,9 @@ func TestServiceHandler_GetService(t *testing.T) {
 		VALUES ('test-svc-id', 'test-service', 'loadBalancer', '{"servers":[{"url":"http://backend:8080"}]}', 'active', 'manual')
 	`)
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/services/test-svc-id", nil)
-	c.Params = gin.Params{{Key: "id", Value: "test-svc-id"}}
-	handler.GetService(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/services/test-svc-id", nil)
+	c.SetPathValue("id", "test-svc-id")
+	handler.GetService(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -172,9 +171,9 @@ func TestServiceHandler_GetService_NotFound(t *testing.T) {
 	db := testutil.NewTempDB(t)
 	handler := NewServiceHandler(db.DB)
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/services/non-existent", nil)
-	c.Params = gin.Params{{Key: "id", Value: "non-existent"}}
-	handler.GetService(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/services/non-existent", nil)
+	c.SetPathValue("id", "non-existent")
+	handler.GetService(rec, c)
 
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("expected 404, got %d", rec.Code)
@@ -194,8 +193,8 @@ func TestServiceHandler_CreateService(t *testing.T) {
 		}
 	}`)
 
-	c, rec := testutil.NewContext(t, http.MethodPost, "/api/services", body)
-	handler.CreateService(c)
+	c, rec := testutil.NewRequest(t, http.MethodPost, "/api/services", body)
+	handler.CreateService(rec, c)
 
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("expected 201, got %d: %s", rec.Code, rec.Body.String())
@@ -223,8 +222,8 @@ func TestServiceHandler_CreateService_InvalidType(t *testing.T) {
 		"config": {}
 	}`)
 
-	c, rec := testutil.NewContext(t, http.MethodPost, "/api/services", body)
-	handler.CreateService(c)
+	c, rec := testutil.NewRequest(t, http.MethodPost, "/api/services", body)
+	handler.CreateService(rec, c)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("expected 400, got %d", rec.Code)
@@ -242,8 +241,8 @@ func TestServiceHandler_CreateService_ValidationError(t *testing.T) {
 		"config": {}
 	}`)
 
-	c, rec := testutil.NewContext(t, http.MethodPost, "/api/services", body)
-	handler.CreateService(c)
+	c, rec := testutil.NewRequest(t, http.MethodPost, "/api/services", body)
+	handler.CreateService(rec, c)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("expected 400, got %d", rec.Code)
@@ -267,9 +266,9 @@ func TestServiceHandler_UpdateService(t *testing.T) {
 		"config": {"servers": [{"url": "http://new-backend:8080"}]}
 	}`)
 
-	c, rec := testutil.NewContext(t, http.MethodPut, "/api/services/update-test", body)
-	c.Params = gin.Params{{Key: "id", Value: "update-test"}}
-	handler.UpdateService(c)
+	c, rec := testutil.NewRequest(t, http.MethodPut, "/api/services/update-test", body)
+	c.SetPathValue("id", "update-test")
+	handler.UpdateService(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -293,9 +292,9 @@ func TestServiceHandler_DeleteService(t *testing.T) {
 		VALUES ('delete-test', 'delete-me', 'loadBalancer', '{}', 'active', 'manual')
 	`)
 
-	c, rec := testutil.NewContext(t, http.MethodDelete, "/api/services/delete-test", nil)
-	c.Params = gin.Params{{Key: "id", Value: "delete-test"}}
-	handler.DeleteService(c)
+	c, rec := testutil.NewRequest(t, http.MethodDelete, "/api/services/delete-test", nil)
+	c.SetPathValue("id", "delete-test")
+	handler.DeleteService(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -314,9 +313,9 @@ func TestServiceHandler_DeleteService_NotFound(t *testing.T) {
 	db := testutil.NewTempDB(t)
 	handler := NewServiceHandler(db.DB)
 
-	c, rec := testutil.NewContext(t, http.MethodDelete, "/api/services/non-existent", nil)
-	c.Params = gin.Params{{Key: "id", Value: "non-existent"}}
-	handler.DeleteService(c)
+	c, rec := testutil.NewRequest(t, http.MethodDelete, "/api/services/non-existent", nil)
+	c.SetPathValue("id", "non-existent")
+	handler.DeleteService(rec, c)
 
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("expected 404, got %d", rec.Code)
@@ -328,8 +327,8 @@ func TestServiceHandler_GetServices_Empty(t *testing.T) {
 	db := testutil.NewTempDB(t)
 	handler := NewServiceHandler(db.DB)
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/services", nil)
-	handler.GetServices(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/services", nil)
+	handler.GetServices(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", rec.Code)
@@ -354,8 +353,8 @@ func TestServiceHandler_GetServices_ConfigParsing(t *testing.T) {
 		VALUES ('svc-config', 'config-test', 'loadBalancer', '{"servers":[{"url":"http://a:80"},{"url":"http://b:80"}],"healthCheck":{"interval":"10s"}}', 'active', 'manual')
 	`)
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/services", nil)
-	handler.GetServices(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/services", nil)
+	handler.GetServices(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", rec.Code)
@@ -394,8 +393,8 @@ func TestServiceHandler_CreateService_SetsSourceTypeManual(t *testing.T) {
 		"config": {}
 	}`)
 
-	c, rec := testutil.NewContext(t, http.MethodPost, "/api/services", body)
-	handler.CreateService(c)
+	c, rec := testutil.NewRequest(t, http.MethodPost, "/api/services", body)
+	handler.CreateService(rec, c)
 
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("expected 201, got %d", rec.Code)

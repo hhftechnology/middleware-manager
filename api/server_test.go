@@ -7,12 +7,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gin-gonic/gin"
 	"github.com/hhftechnology/middleware-manager/internal/testutil"
 )
 
 func TestServerHealthAndDatasourceRoutes(t *testing.T) {
-	gin.SetMode(gin.TestMode)
 
 	db := testutil.NewTempDB(t)
 	cm := testutil.NewTestConfigManager(t)
@@ -45,7 +43,6 @@ func TestServerHealthAndDatasourceRoutes(t *testing.T) {
 // and a deep link into the UI must get the application rather than a 404, or
 // reloading any page but the root would break.
 func TestServerNoRouteSplit(t *testing.T) {
-	gin.SetMode(gin.TestMode)
 
 	uiRoot, _ := newTestUI(t)
 	db := testutil.NewTempDB(t)
@@ -96,7 +93,6 @@ func TestServerNoRouteSplit(t *testing.T) {
 // TestServerNoRouteWithoutUI records that an absent UI directory changes what
 // a UI path returns, but never what an unknown API path returns.
 func TestServerNoRouteWithoutUI(t *testing.T) {
-	gin.SetMode(gin.TestMode)
 
 	db := testutil.NewTempDB(t)
 	cm := testutil.NewTestConfigManager(t)

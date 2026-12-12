@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gin-gonic/gin"
 	apierrors "github.com/hhftechnology/middleware-manager/api/errors"
 	"github.com/hhftechnology/middleware-manager/internal/testutil"
 	"github.com/hhftechnology/middleware-manager/models"
@@ -40,8 +39,8 @@ func TestProxyHandler_InvalidateCache(t *testing.T) {
 	configProxy := newTestConfigProxy(t)
 	handler := NewProxyHandler(configProxy)
 
-	c, rec := testutil.NewContext(t, http.MethodPost, "/api/traefik-config/invalidate", nil)
-	handler.InvalidateCache(c)
+	c, rec := testutil.NewRequest(t, http.MethodPost, "/api/traefik-config/invalidate", nil)
+	handler.InvalidateCache(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -60,8 +59,8 @@ func TestProxyHandler_GetProxyStatus(t *testing.T) {
 	configProxy := newTestConfigProxy(t)
 	handler := NewProxyHandler(configProxy)
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/traefik-config/status", nil)
-	handler.GetProxyStatus(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/traefik-config/status", nil)
+	handler.GetProxyStatus(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -98,8 +97,8 @@ func TestProxyHandler_GetTraefikConfig(t *testing.T) {
 	configProxy := newTestConfigProxy(t)
 	handler := NewProxyHandler(configProxy)
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/traefik-config", nil)
-	handler.GetTraefikConfig(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/traefik-config", nil)
+	handler.GetTraefikConfig(rec, c)
 
 	if rec.Code != http.StatusBadGateway {
 		t.Fatalf("status = %d, want %d: %s", rec.Code, http.StatusBadGateway, rec.Body.String())
@@ -171,13 +170,13 @@ func TestProxyHandlerStandaloneTraefik(t *testing.T) {
 	tests := []struct {
 		name  string
 		path  string
-		serve func(*ProxyHandler) func(c *gin.Context)
+		serve func(*ProxyHandler) http.HandlerFunc
 		check func(t *testing.T, body map[string]interface{})
 	}{
 		{
 			name:  "status is healthy",
 			path:  "/api/traefik-config/status",
-			serve: func(h *ProxyHandler) func(c *gin.Context) { return h.GetProxyStatus },
+			serve: func(h *ProxyHandler) http.HandlerFunc { return h.GetProxyStatus },
 			check: func(t *testing.T, body map[string]interface{}) {
 				if body["status"] != "healthy" {
 					t.Errorf("status = %#v, want healthy", body["status"])
@@ -187,7 +186,7 @@ func TestProxyHandlerStandaloneTraefik(t *testing.T) {
 		{
 			name:  "config carries an http section",
 			path:  "/api/traefik-config",
-			serve: func(h *ProxyHandler) func(c *gin.Context) { return h.GetTraefikConfig },
+			serve: func(h *ProxyHandler) http.HandlerFunc { return h.GetTraefikConfig },
 			check: func(t *testing.T, body map[string]interface{}) {
 				if body["http"] == nil {
 					t.Error("the config has no http section")
@@ -197,8 +196,8 @@ func TestProxyHandlerStandaloneTraefik(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c, rec := testutil.NewContext(t, http.MethodGet, tt.path, nil)
-			tt.serve(handler)(c)
+			c, rec := testutil.NewRequest(t, http.MethodGet, tt.path, nil)
+			tt.serve(handler)(rec, c)
 			if rec.Code != http.StatusOK {
 				t.Fatalf("code = %d, want 200: %s", rec.Code, rec.Body.String())
 			}

@@ -8,7 +8,6 @@ import (
 	"log"
 	"net/http"
 
-	"github.com/gin-gonic/gin"
 	apierrors "github.com/hhftechnology/middleware-manager/api/errors"
 )
 
@@ -17,8 +16,8 @@ import (
 // The message is written into the response body, so it must be a literal or
 // built only from values this service controls. An error's text belongs in
 // ResponseWithErrorFor, which logs it instead of answering with it.
-func ResponseWithError(c *gin.Context, statusCode int, message string) {
-	apierrors.RespondMessage(c, apierrors.CodeFor(statusCode), message, nil)
+func ResponseWithError(w http.ResponseWriter, r *http.Request, statusCode int, message string) {
+	apierrors.RespondMessage(w, r, apierrors.CodeFor(statusCode), message, nil)
 }
 
 // ResponseWithErrorFor sends the same envelope and logs err behind it, so an
@@ -29,13 +28,13 @@ func ResponseWithError(c *gin.Context, statusCode int, message string) {
 // way — the read fails part-way through decoding — and answering that with
 // "the request body is not valid" would send someone looking for a syntax
 // error in a document that was never delivered whole.
-func ResponseWithErrorFor(c *gin.Context, statusCode int, message string, err error) {
+func ResponseWithErrorFor(w http.ResponseWriter, r *http.Request, statusCode int, message string, err error) {
 	var tooLarge *http.MaxBytesError
 	if errors.As(err, &tooLarge) {
-		apierrors.Respond(c, apierrors.CodePayloadTooLarge, err)
+		apierrors.Respond(w, r, apierrors.CodePayloadTooLarge, err)
 		return
 	}
-	apierrors.RespondMessage(c, apierrors.CodeFor(statusCode), message, err)
+	apierrors.RespondMessage(w, r, apierrors.CodeFor(statusCode), message, err)
 }
 
 // generateID generates a random 16-character hex string

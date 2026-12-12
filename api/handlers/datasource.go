@@ -7,7 +7,8 @@ import (
 	"log"
 	"net/http"
 
-	"github.com/gin-gonic/gin"
+	"github.com/hhftechnology/middleware-manager/internal/httpjson"
+
 	"github.com/hhftechnology/middleware-manager/models"
 	"github.com/hhftechnology/middleware-manager/services"
 	"github.com/hhftechnology/middleware-manager/util"
@@ -43,52 +44,52 @@ func (h *DataSourceHandler) checkTarget(name, raw string) error {
 }
 
 // GetDataSources returns all configured data sources
-func (h *DataSourceHandler) GetDataSources(c *gin.Context) {
+func (h *DataSourceHandler) GetDataSources(w http.ResponseWriter, r *http.Request) {
 	sources := h.ConfigManager.GetDataSources()
 	activeSource := h.ConfigManager.GetActiveSourceName()
 
 	// Secrets are write-only: the response says whether one is stored, never
 	// what it is.
-	c.JSON(http.StatusOK, gin.H{
+	httpjson.Write(w, http.StatusOK, map[string]interface{}{
 		"active_source": activeSource,
 		"sources":       models.PublicDataSources(sources),
 	})
 }
 
 // GetActiveDataSource returns the active data source configuration
-func (h *DataSourceHandler) GetActiveDataSource(c *gin.Context) {
+func (h *DataSourceHandler) GetActiveDataSource(w http.ResponseWriter, r *http.Request) {
 	sourceConfig, err := h.ConfigManager.GetActiveDataSourceConfig()
 	if err != nil {
-		ResponseWithErrorFor(c, http.StatusInternalServerError, "The active data source could not be read.", err)
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "The active data source could not be read.", err)
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
+	httpjson.Write(w, http.StatusOK, map[string]interface{}{
 		"name":   h.ConfigManager.GetActiveSourceName(),
 		"config": sourceConfig.Public(),
 	})
 }
 
 // SetActiveDataSource sets the active data source
-func (h *DataSourceHandler) SetActiveDataSource(c *gin.Context) {
+func (h *DataSourceHandler) SetActiveDataSource(w http.ResponseWriter, r *http.Request) {
 	var request struct {
 		Name string `json:"name" binding:"required"`
 	}
 
-	if err := c.ShouldBindJSON(&request); err != nil {
-		ResponseWithErrorFor(c, http.StatusBadRequest, "The request body is not valid.", err)
+	if err := httpjson.Decode(r, &request); err != nil {
+		ResponseWithErrorFor(w, r, http.StatusBadRequest, "The request body is not valid.", err)
 		return
 	}
 
 	if err := h.ConfigManager.SetActiveDataSource(request.Name); err != nil {
-		ResponseWithErrorFor(c, http.StatusBadRequest, "That data source cannot be made active.", err)
+		ResponseWithErrorFor(w, r, http.StatusBadRequest, "That data source cannot be made active.", err)
 		return
 	}
 
 	// Log the data source change
 	log.Printf("Active data source changed to: %s", request.Name)
 
-	c.JSON(http.StatusOK, gin.H{
+	httpjson.Write(w, http.StatusOK, map[string]interface{}{
 		"message":        "Data source updated successfully",
 		"name":           request.Name,
 		"refresh_needed": true,
@@ -96,25 +97,25 @@ func (h *DataSourceHandler) SetActiveDataSource(c *gin.Context) {
 }
 
 // UpdateDataSource updates a data source configuration
-func (h *DataSourceHandler) UpdateDataSource(c *gin.Context) {
-	name, ok := validDataSourceName(c)
+func (h *DataSourceHandler) UpdateDataSource(w http.ResponseWriter, r *http.Request) {
+	name, ok := validDataSourceName(w, r)
 	if !ok {
 		return
 	}
 
 	var config models.DataSourceConfig
-	if err := c.ShouldBindJSON(&config); err != nil {
-		ResponseWithErrorFor(c, http.StatusBadRequest, "The request body is not valid.", err)
+	if err := httpjson.Decode(r, &config); err != nil {
+		ResponseWithErrorFor(w, r, http.StatusBadRequest, "The request body is not valid.", err)
 		return
 	}
 
 	if err := h.checkTarget(name, config.URL); err != nil {
-		ResponseWithErrorFor(c, http.StatusBadRequest, "The address is not an acceptable data source URL.", err)
+		ResponseWithErrorFor(w, r, http.StatusBadRequest, "The address is not an acceptable data source URL.", err)
 		return
 	}
 
 	if err := h.ConfigManager.UpdateDataSource(name, config); err != nil {
-		ResponseWithErrorFor(c, http.StatusBadRequest, "The data source could not be updated.", err)
+		ResponseWithErrorFor(w, r, http.StatusBadRequest, "The data source could not be updated.", err)
 		return
 	}
 
@@ -123,11 +124,11 @@ func (h *DataSourceHandler) UpdateDataSource(c *gin.Context) {
 	// log and browser cache between here and the client.
 	stored, err := h.ConfigManager.GetDataSource(name)
 	if err != nil {
-		ResponseWithError(c, http.StatusInternalServerError, "Data source saved but could not be read back")
+		ResponseWithError(w, r, http.StatusInternalServerError, "Data source saved but could not be read back")
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
+	httpjson.Write(w, http.StatusOK, map[string]interface{}{
 		"message": "Data source updated successfully",
 		"name":    name,
 		"config":  stored.Public(),
@@ -135,31 +136,31 @@ func (h *DataSourceHandler) UpdateDataSource(c *gin.Context) {
 }
 
 // TestDataSourceConnection tests the connection to a data source
-func (h *DataSourceHandler) TestDataSourceConnection(c *gin.Context) {
-	name, ok := validDataSourceName(c)
+func (h *DataSourceHandler) TestDataSourceConnection(w http.ResponseWriter, r *http.Request) {
+	name, ok := validDataSourceName(w, r)
 	if !ok {
 		return
 	}
 
 	var config models.DataSourceConfig
-	if err := c.ShouldBindJSON(&config); err != nil {
+	if err := httpjson.Decode(r, &config); err != nil {
 		if errors.Is(err, io.EOF) {
 			// Request body is empty, try to get existing config
 			sources := h.ConfigManager.GetDataSources()
 			if source, ok := sources[name]; ok {
 				config = source
 			} else {
-				ResponseWithError(c, http.StatusNotFound, fmt.Sprintf("Data source '%s' not found", name))
+				ResponseWithError(w, r, http.StatusNotFound, fmt.Sprintf("Data source '%s' not found", name))
 				return
 			}
 		} else {
-			ResponseWithErrorFor(c, http.StatusBadRequest, "The request body is not valid.", err)
+			ResponseWithErrorFor(w, r, http.StatusBadRequest, "The request body is not valid.", err)
 			return
 		}
 	}
 
 	if err := h.checkTarget(name, config.URL); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{
+		httpjson.Write(w, http.StatusBadRequest, map[string]interface{}{
 			"success": false,
 			"name":    name,
 			"error":   "The address is not an acceptable data source URL.",
@@ -177,7 +178,7 @@ func (h *DataSourceHandler) TestDataSourceConnection(c *gin.Context) {
 		// The status stays 4xx for clients that read it, and the body carries
 		// an explicit success flag so a client can map the outcome from the
 		// payload rather than from transport state.
-		c.JSON(http.StatusBadRequest, gin.H{
+		httpjson.Write(w, http.StatusBadRequest, map[string]interface{}{
 			"success": false,
 			"name":    name,
 			"error":   fmt.Sprintf("Connection test failed: %v", err),
@@ -185,7 +186,7 @@ func (h *DataSourceHandler) TestDataSourceConnection(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
+	httpjson.Write(w, http.StatusOK, map[string]interface{}{
 		"success": true,
 		"message": "Connection test successful",
 		"name":    name,

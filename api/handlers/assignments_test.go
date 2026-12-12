@@ -5,7 +5,6 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/gin-gonic/gin"
 	"github.com/hhftechnology/middleware-manager/internal/testutil"
 )
 
@@ -286,7 +285,7 @@ func TestResourceHandler_AssignMultipleMiddlewaresDefaultsThePriority(t *testing
 func TestResourceHandler_RemoveMiddleware(t *testing.T) {
 	tests := []struct {
 		name          string
-		routeParams   gin.Params
+		routeParams   pathParams
 		wantStatus    int
 		wantCode      string
 		wantRemaining int

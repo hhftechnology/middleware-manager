@@ -4,7 +4,8 @@ import (
 	"log/slog"
 	"net/http"
 
-	"github.com/gin-gonic/gin"
+	"github.com/hhftechnology/middleware-manager/internal/httpjson"
+
 	apierrors "github.com/hhftechnology/middleware-manager/api/errors"
 	"github.com/hhftechnology/middleware-manager/services"
 )
@@ -24,37 +25,37 @@ func NewProxyHandler(configProxy *services.ConfigProxy) *ProxyHandler {
 // GetTraefikConfig returns merged Pangolin + MW-manager configuration
 // This endpoint is designed to be used by Traefik's HTTP provider
 // GET /api/traefik-config
-func (h *ProxyHandler) GetTraefikConfig(c *gin.Context) {
-	config, err := h.ConfigProxy.GetMergedConfig(c.Request.Context())
+func (h *ProxyHandler) GetTraefikConfig(w http.ResponseWriter, r *http.Request) {
+	config, err := h.ConfigProxy.GetMergedConfig(r.Context())
 	if err != nil {
 		// The reason is logged, not answered with. Traefik polls this
 		// endpoint, and so can anything else that reaches the port: the error
 		// behind a failure here names the upstream's address and, when the
 		// upstream refused, what it said.
-		apierrors.RespondMessage(c, apierrors.CodeUpstreamUnavailable,
+		apierrors.RespondMessage(w, r, apierrors.CodeUpstreamUnavailable,
 			"The Traefik configuration could not be assembled.", err)
 		return
 	}
 
 	// Return the merged configuration
 	// Traefik expects a JSON response with http, tcp, udp, tls sections
-	c.JSON(http.StatusOK, config)
+	httpjson.Write(w, http.StatusOK, config)
 }
 
 // InvalidateCache forces the proxy to fetch fresh configuration
 // POST /api/traefik-config/invalidate
-func (h *ProxyHandler) InvalidateCache(c *gin.Context) {
+func (h *ProxyHandler) InvalidateCache(w http.ResponseWriter, r *http.Request) {
 	h.ConfigProxy.InvalidateCache()
-	c.JSON(http.StatusOK, gin.H{
+	httpjson.Write(w, http.StatusOK, map[string]interface{}{
 		"message": "Cache invalidated successfully",
 	})
 }
 
 // GetProxyStatus returns the current status of the config proxy
 // GET /api/traefik-config/status
-func (h *ProxyHandler) GetProxyStatus(c *gin.Context) {
+func (h *ProxyHandler) GetProxyStatus(w http.ResponseWriter, r *http.Request) {
 	// Try to get config to check if everything is working
-	_, err := h.ConfigProxy.GetMergedConfig(c.Request.Context())
+	_, err := h.ConfigProxy.GetMergedConfig(r.Context())
 
 	if err != nil {
 		// Unhealthy is reported as a 200 with a status field, because this
@@ -63,17 +64,17 @@ func (h *ProxyHandler) GetProxyStatus(c *gin.Context) {
 		// reason goes to the log for the same reason as in GetTraefikConfig:
 		// it names the upstream.
 		slog.Error("config proxy is unhealthy",
-			slog.String("request_id", apierrors.RequestIDFrom(c)),
+			slog.String("request_id", apierrors.RequestIDFrom(r.Context())),
 			slog.String("error", err.Error()),
 		)
-		c.JSON(http.StatusOK, gin.H{
+		httpjson.Write(w, http.StatusOK, map[string]interface{}{
 			"status":  "unhealthy",
 			"message": "The configuration could not be assembled. See the service log for the reason.",
 		})
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{
+	httpjson.Write(w, http.StatusOK, map[string]interface{}{
 		"status":  "healthy",
 		"message": "Config proxy is operational",
 	})

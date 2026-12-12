@@ -10,7 +10,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gin-gonic/gin"
+	"github.com/hhftechnology/middleware-manager/internal/httpjson"
+
 	"github.com/hhftechnology/middleware-manager/models"
 	"github.com/hhftechnology/middleware-manager/util"
 )
@@ -28,15 +29,15 @@ func NewServiceHandler(db *sql.DB) *ServiceHandler {
 // GetServices returns all service configurations
 // Supports pagination via ?page=N&page_size=M query parameters
 // By default only returns active services; use ?status=all to include disabled
-func (h *ServiceHandler) GetServices(c *gin.Context) {
-	usePagination := IsPaginationRequested(c)
-	params, ok := GetPaginationParams(c)
+func (h *ServiceHandler) GetServices(w http.ResponseWriter, r *http.Request) {
+	usePagination := IsPaginationRequested(r)
+	params, ok := GetPaginationParams(w, r)
 	if !ok {
 		return
 	}
 
 	// Filter by status - default to active only
-	statusFilter, ok := validEnumQuery(c, "status", "active", "active", "disabled", "all")
+	statusFilter, ok := validEnumQuery(w, r, "status", "active", "active", "disabled", "all")
 	if !ok {
 		return
 	}
@@ -54,7 +55,7 @@ func (h *ServiceHandler) GetServices(c *gin.Context) {
 		err := h.DB.QueryRow(countQuery).Scan(&total)
 		if err != nil {
 			log.Printf("Error counting services: %v", err)
-			ResponseWithError(c, http.StatusInternalServerError, "Failed to count services")
+			ResponseWithError(w, r, http.StatusInternalServerError, "Failed to count services")
 			return
 		}
 	}
@@ -72,7 +73,7 @@ func (h *ServiceHandler) GetServices(c *gin.Context) {
 
 	if err != nil {
 		log.Printf("Error fetching services: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to fetch services")
+		ResponseWithError(w, r, http.StatusInternalServerError, "Failed to fetch services")
 		return
 	}
 	defer rows.Close()
@@ -103,33 +104,33 @@ func (h *ServiceHandler) GetServices(c *gin.Context) {
 
 	if err := rows.Err(); err != nil {
 		log.Printf("Error iterating service rows: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error while fetching services")
+		ResponseWithError(w, r, http.StatusInternalServerError, "Database error while fetching services")
 		return
 	}
 
 	if usePagination {
-		c.JSON(http.StatusOK, NewPaginatedResponse(services, total, params))
+		httpjson.Write(w, http.StatusOK, NewPaginatedResponse(services, total, params))
 	} else {
-		c.JSON(http.StatusOK, services)
+		httpjson.Write(w, http.StatusOK, services)
 	}
 }
 
 // CreateService creates a new service configuration
-func (h *ServiceHandler) CreateService(c *gin.Context) {
+func (h *ServiceHandler) CreateService(w http.ResponseWriter, r *http.Request) {
 	var service struct {
 		Name   string                 `json:"name" binding:"required"`
 		Type   string                 `json:"type" binding:"required"`
 		Config map[string]interface{} `json:"config" binding:"required"`
 	}
 
-	if err := c.ShouldBindJSON(&service); err != nil {
-		ResponseWithErrorFor(c, http.StatusBadRequest, "The request body is not valid.", err)
+	if err := httpjson.Decode(r, &service); err != nil {
+		ResponseWithErrorFor(w, r, http.StatusBadRequest, "The request body is not valid.", err)
 		return
 	}
 
 	// Validate service type
 	if !models.IsValidServiceType(service.Type) {
-		ResponseWithError(c, http.StatusBadRequest, fmt.Sprintf("Invalid service type: %s", service.Type))
+		ResponseWithError(w, r, http.StatusBadRequest, fmt.Sprintf("Invalid service type: %s", service.Type))
 		return
 	}
 
@@ -137,7 +138,7 @@ func (h *ServiceHandler) CreateService(c *gin.Context) {
 	id, err := generateID()
 	if err != nil {
 		log.Printf("Error generating ID: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to generate ID")
+		ResponseWithError(w, r, http.StatusInternalServerError, "Failed to generate ID")
 		return
 	}
 
@@ -148,7 +149,7 @@ func (h *ServiceHandler) CreateService(c *gin.Context) {
 	configJSON, err := json.Marshal(service.Config)
 	if err != nil {
 		log.Printf("Error encoding config: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to encode config")
+		ResponseWithError(w, r, http.StatusInternalServerError, "Failed to encode config")
 		return
 	}
 
@@ -156,7 +157,7 @@ func (h *ServiceHandler) CreateService(c *gin.Context) {
 	tx, err := h.DB.Begin()
 	if err != nil {
 		log.Printf("Error beginning transaction: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
+		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
 		return
 	}
 
@@ -175,7 +176,7 @@ func (h *ServiceHandler) CreateService(c *gin.Context) {
 
 	if err != nil {
 		log.Printf("Error inserting service: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to save service")
+		ResponseWithError(w, r, http.StatusInternalServerError, "Failed to save service")
 		return
 	}
 
@@ -190,12 +191,12 @@ func (h *ServiceHandler) CreateService(c *gin.Context) {
 	// Commit the transaction
 	if err = tx.Commit(); err != nil {
 		log.Printf("Error committing transaction: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
+		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
 		return
 	}
 
 	log.Printf("Successfully created service %s (%s)", service.Name, id)
-	c.JSON(http.StatusCreated, gin.H{
+	httpjson.Write(w, http.StatusCreated, map[string]interface{}{
 		"id":     id,
 		"name":   service.Name,
 		"type":   service.Type,
@@ -204,19 +205,19 @@ func (h *ServiceHandler) CreateService(c *gin.Context) {
 }
 
 // GetService returns a specific service configuration
-func (h *ServiceHandler) GetService(c *gin.Context) {
-	id, ok := validParam(c, "id", "The service id")
+func (h *ServiceHandler) GetService(w http.ResponseWriter, r *http.Request) {
+	id, ok := validParam(w, r, "id", "The service id")
 	if !ok {
 		return
 	}
 
 	rec, err := h.findServiceByID(id)
 	if errors.Is(err, sql.ErrNoRows) {
-		ResponseWithError(c, http.StatusNotFound, "Service not found")
+		ResponseWithError(w, r, http.StatusNotFound, "Service not found")
 		return
 	} else if err != nil {
 		log.Printf("Error fetching service: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to fetch service")
+		ResponseWithError(w, r, http.StatusInternalServerError, "Failed to fetch service")
 		return
 	}
 
@@ -226,7 +227,7 @@ func (h *ServiceHandler) GetService(c *gin.Context) {
 		config = map[string]interface{}{}
 	}
 
-	c.JSON(http.StatusOK, gin.H{
+	httpjson.Write(w, http.StatusOK, map[string]interface{}{
 		"id":          rec.ID,
 		"name":        rec.Name,
 		"type":        rec.Type,
@@ -237,8 +238,8 @@ func (h *ServiceHandler) GetService(c *gin.Context) {
 }
 
 // UpdateService updates a service configuration
-func (h *ServiceHandler) UpdateService(c *gin.Context) {
-	id, ok := validParam(c, "id", "The service id")
+func (h *ServiceHandler) UpdateService(w http.ResponseWriter, r *http.Request) {
+	id, ok := validParam(w, r, "id", "The service id")
 	if !ok {
 		return
 	}
@@ -249,24 +250,24 @@ func (h *ServiceHandler) UpdateService(c *gin.Context) {
 		Config map[string]interface{} `json:"config" binding:"required"`
 	}
 
-	if err := c.ShouldBindJSON(&service); err != nil {
-		ResponseWithErrorFor(c, http.StatusBadRequest, "The request body is not valid.", err)
+	if err := httpjson.Decode(r, &service); err != nil {
+		ResponseWithErrorFor(w, r, http.StatusBadRequest, "The request body is not valid.", err)
 		return
 	}
 
 	// Validate service type
 	if !models.IsValidServiceType(service.Type) {
-		ResponseWithError(c, http.StatusBadRequest, fmt.Sprintf("Invalid service type: %s", service.Type))
+		ResponseWithError(w, r, http.StatusBadRequest, fmt.Sprintf("Invalid service type: %s", service.Type))
 		return
 	}
 
 	rec, err := h.findServiceByID(id)
 	if errors.Is(err, sql.ErrNoRows) {
-		ResponseWithError(c, http.StatusNotFound, "Service not found")
+		ResponseWithError(w, r, http.StatusNotFound, "Service not found")
 		return
 	} else if err != nil {
 		log.Printf("Error checking service existence: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
+		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
 		return
 	}
 
@@ -277,7 +278,7 @@ func (h *ServiceHandler) UpdateService(c *gin.Context) {
 	configJSON, err := json.Marshal(service.Config)
 	if err != nil {
 		log.Printf("Error encoding config: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to encode config")
+		ResponseWithError(w, r, http.StatusInternalServerError, "Failed to encode config")
 		return
 	}
 
@@ -285,7 +286,7 @@ func (h *ServiceHandler) UpdateService(c *gin.Context) {
 	tx, err := h.DB.Begin()
 	if err != nil {
 		log.Printf("Error beginning transaction: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
+		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
 		return
 	}
 
@@ -304,19 +305,19 @@ func (h *ServiceHandler) UpdateService(c *gin.Context) {
 
 	if err != nil {
 		log.Printf("Error updating service: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to update service")
+		ResponseWithError(w, r, http.StatusInternalServerError, "Failed to update service")
 		return
 	}
 
 	// Commit the transaction
 	if err = tx.Commit(); err != nil {
 		log.Printf("Error committing transaction: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
+		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
 		return
 	}
 
 	// Return the updated service
-	c.JSON(http.StatusOK, gin.H{
+	httpjson.Write(w, http.StatusOK, map[string]interface{}{
 		"id":     rec.ID,
 		"name":   service.Name,
 		"type":   service.Type,
@@ -325,19 +326,19 @@ func (h *ServiceHandler) UpdateService(c *gin.Context) {
 }
 
 // DeleteService deletes a service configuration
-func (h *ServiceHandler) DeleteService(c *gin.Context) {
-	id, ok := validParam(c, "id", "The service id")
+func (h *ServiceHandler) DeleteService(w http.ResponseWriter, r *http.Request) {
+	id, ok := validParam(w, r, "id", "The service id")
 	if !ok {
 		return
 	}
 
 	rec, err := h.findServiceByID(id)
 	if errors.Is(err, sql.ErrNoRows) {
-		ResponseWithError(c, http.StatusNotFound, "Service not found")
+		ResponseWithError(w, r, http.StatusNotFound, "Service not found")
 		return
 	} else if err != nil {
 		log.Printf("Error fetching service for delete: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
+		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
 		return
 	}
 
@@ -346,12 +347,12 @@ func (h *ServiceHandler) DeleteService(c *gin.Context) {
 	err = h.DB.QueryRow("SELECT COUNT(*) FROM resource_services WHERE service_id = ?", rec.ID).Scan(&count)
 	if err != nil {
 		log.Printf("Error checking service dependencies: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
+		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
 		return
 	}
 
 	if count > 0 {
-		ResponseWithError(c, http.StatusConflict, fmt.Sprintf("Cannot delete service because it is used by %d resources", count))
+		ResponseWithError(w, r, http.StatusConflict, fmt.Sprintf("Cannot delete service because it is used by %d resources", count))
 		return
 	}
 
@@ -359,7 +360,7 @@ func (h *ServiceHandler) DeleteService(c *gin.Context) {
 	tx, err := h.DB.Begin()
 	if err != nil {
 		log.Printf("Error beginning transaction: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
+		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
 		return
 	}
 
@@ -373,19 +374,19 @@ func (h *ServiceHandler) DeleteService(c *gin.Context) {
 	result, err := tx.Exec("DELETE FROM services WHERE id = ?", rec.ID)
 	if err != nil {
 		log.Printf("Error deleting service: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to delete service")
+		ResponseWithError(w, r, http.StatusInternalServerError, "Failed to delete service")
 		return
 	}
 
 	rowsAffected, err := result.RowsAffected()
 	if err != nil {
 		log.Printf("Error getting rows affected: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
+		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
 		return
 	}
 
 	if rowsAffected == 0 {
-		ResponseWithError(c, http.StatusNotFound, "Service not found")
+		ResponseWithError(w, r, http.StatusNotFound, "Service not found")
 		return
 	}
 
@@ -401,17 +402,17 @@ func (h *ServiceHandler) DeleteService(c *gin.Context) {
 	// Commit the transaction
 	if err = tx.Commit(); err != nil {
 		log.Printf("Error committing transaction: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
+		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
 		return
 	}
 
 	log.Printf("Successfully deleted service %s", rec.ID)
-	c.JSON(http.StatusOK, gin.H{"message": "Service deleted successfully"})
+	httpjson.Write(w, http.StatusOK, map[string]interface{}{"message": "Service deleted successfully"})
 }
 
 // AssignServiceToResource assigns a service to a resource
-func (h *ServiceHandler) AssignServiceToResource(c *gin.Context) {
-	resourceID, ok := validParam(c, "id", "The resource id")
+func (h *ServiceHandler) AssignServiceToResource(w http.ResponseWriter, r *http.Request) {
+	resourceID, ok := validParam(w, r, "id", "The resource id")
 	if !ok {
 		return
 	}
@@ -420,8 +421,8 @@ func (h *ServiceHandler) AssignServiceToResource(c *gin.Context) {
 		ServiceID string `json:"service_id" binding:"required"`
 	}
 
-	if err := c.ShouldBindJSON(&input); err != nil {
-		ResponseWithErrorFor(c, http.StatusBadRequest, "The request body is not valid.", err)
+	if err := httpjson.Decode(r, &input); err != nil {
+		ResponseWithErrorFor(w, r, http.StatusBadRequest, "The request body is not valid.", err)
 		return
 	}
 
@@ -430,28 +431,28 @@ func (h *ServiceHandler) AssignServiceToResource(c *gin.Context) {
 	var status string
 	err := h.DB.QueryRow("SELECT 1, status FROM resources WHERE id = ?", resourceID).Scan(&exists, &status)
 	if errors.Is(err, sql.ErrNoRows) {
-		ResponseWithError(c, http.StatusNotFound, "Resource not found")
+		ResponseWithError(w, r, http.StatusNotFound, "Resource not found")
 		return
 	} else if err != nil {
 		log.Printf("Error checking resource existence: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
+		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
 		return
 	}
 
 	// Don't allow attaching services to disabled resources
 	if status == "disabled" {
-		ResponseWithError(c, http.StatusBadRequest, "Cannot assign service to a disabled resource")
+		ResponseWithError(w, r, http.StatusBadRequest, "Cannot assign service to a disabled resource")
 		return
 	}
 
 	// Verify service exists (supports normalized IDs / provider suffixes)
 	serviceRec, err := h.findServiceByID(input.ServiceID)
 	if errors.Is(err, sql.ErrNoRows) {
-		ResponseWithError(c, http.StatusNotFound, "Service not found")
+		ResponseWithError(w, r, http.StatusNotFound, "Service not found")
 		return
 	} else if err != nil {
 		log.Printf("Error checking service existence: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
+		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
 		return
 	}
 
@@ -459,7 +460,7 @@ func (h *ServiceHandler) AssignServiceToResource(c *gin.Context) {
 	tx, err := h.DB.Begin()
 	if err != nil {
 		log.Printf("Error beginning transaction: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
+		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
 		return
 	}
 
@@ -476,7 +477,7 @@ func (h *ServiceHandler) AssignServiceToResource(c *gin.Context) {
 	)
 	if err != nil {
 		log.Printf("Error removing existing relationship: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
+		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
 		return
 	}
 
@@ -490,7 +491,7 @@ func (h *ServiceHandler) AssignServiceToResource(c *gin.Context) {
 
 	if err != nil {
 		log.Printf("Error assigning service: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to assign service")
+		ResponseWithError(w, r, http.StatusInternalServerError, "Failed to assign service")
 		return
 	}
 
@@ -502,21 +503,21 @@ func (h *ServiceHandler) AssignServiceToResource(c *gin.Context) {
 	// Commit the transaction
 	if err = tx.Commit(); err != nil {
 		log.Printf("Error committing transaction: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
+		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
 		return
 	}
 
 	log.Printf("Successfully assigned service %s to resource %s",
 		serviceRec.ID, resourceID)
-	c.JSON(http.StatusOK, gin.H{
+	httpjson.Write(w, http.StatusOK, map[string]interface{}{
 		"resource_id": resourceID,
 		"service_id":  serviceRec.ID,
 	})
 }
 
 // RemoveServiceFromResource removes a service from a resource
-func (h *ServiceHandler) RemoveServiceFromResource(c *gin.Context) {
-	resourceID, ok := validParam(c, "id", "The resource id")
+func (h *ServiceHandler) RemoveServiceFromResource(w http.ResponseWriter, r *http.Request) {
+	resourceID, ok := validParam(w, r, "id", "The resource id")
 	if !ok {
 		return
 	}
@@ -527,7 +528,7 @@ func (h *ServiceHandler) RemoveServiceFromResource(c *gin.Context) {
 	tx, err := h.DB.Begin()
 	if err != nil {
 		log.Printf("Error beginning transaction: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
+		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
 		return
 	}
 
@@ -543,20 +544,20 @@ func (h *ServiceHandler) RemoveServiceFromResource(c *gin.Context) {
 
 	if err != nil {
 		log.Printf("Error removing service: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to remove service")
+		ResponseWithError(w, r, http.StatusInternalServerError, "Failed to remove service")
 		return
 	}
 
 	rowsAffected, err := result.RowsAffected()
 	if err != nil {
 		log.Printf("Error getting rows affected: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
+		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
 		return
 	}
 
 	if rowsAffected == 0 {
 		log.Printf("No service assignment found for resource %s", resourceID)
-		ResponseWithError(c, http.StatusNotFound, "Resource service relationship not found")
+		ResponseWithError(w, r, http.StatusNotFound, "Resource service relationship not found")
 		return
 	}
 
@@ -565,17 +566,17 @@ func (h *ServiceHandler) RemoveServiceFromResource(c *gin.Context) {
 	// Commit the transaction
 	if err = tx.Commit(); err != nil {
 		log.Printf("Error committing transaction: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
+		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
 		return
 	}
 
 	log.Printf("Successfully removed service from resource %s", resourceID)
-	c.JSON(http.StatusOK, gin.H{"message": "Service removed from resource successfully"})
+	httpjson.Write(w, http.StatusOK, map[string]interface{}{"message": "Service removed from resource successfully"})
 }
 
 // GetResourceService returns the service associated with a resource
-func (h *ServiceHandler) GetResourceService(c *gin.Context) {
-	resourceID, ok := validParam(c, "id", "The resource id")
+func (h *ServiceHandler) GetResourceService(w http.ResponseWriter, r *http.Request) {
+	resourceID, ok := validParam(w, r, "id", "The resource id")
 	if !ok {
 		return
 	}
@@ -583,11 +584,11 @@ func (h *ServiceHandler) GetResourceService(c *gin.Context) {
 	var serviceID string
 	err := h.DB.QueryRow("SELECT service_id FROM resource_services WHERE resource_id = ?", resourceID).Scan(&serviceID)
 	if errors.Is(err, sql.ErrNoRows) {
-		ResponseWithError(c, http.StatusNotFound, "No service assigned to this resource")
+		ResponseWithError(w, r, http.StatusNotFound, "No service assigned to this resource")
 		return
 	} else if err != nil {
 		log.Printf("Error fetching resource service: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to fetch resource service")
+		ResponseWithError(w, r, http.StatusInternalServerError, "Failed to fetch resource service")
 		return
 	}
 
@@ -595,11 +596,11 @@ func (h *ServiceHandler) GetResourceService(c *gin.Context) {
 	var name, typ, configStr string
 	err = h.DB.QueryRow("SELECT name, type, config FROM services WHERE id = ?", serviceID).Scan(&name, &typ, &configStr)
 	if errors.Is(err, sql.ErrNoRows) {
-		ResponseWithError(c, http.StatusNotFound, "Service not found")
+		ResponseWithError(w, r, http.StatusNotFound, "Service not found")
 		return
 	} else if err != nil {
 		log.Printf("Error fetching service: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to fetch service")
+		ResponseWithError(w, r, http.StatusInternalServerError, "Failed to fetch service")
 		return
 	}
 
@@ -609,9 +610,9 @@ func (h *ServiceHandler) GetResourceService(c *gin.Context) {
 		config = map[string]interface{}{}
 	}
 
-	c.JSON(http.StatusOK, gin.H{
+	httpjson.Write(w, http.StatusOK, map[string]interface{}{
 		"resource_id": resourceID,
-		"service": gin.H{
+		"service": map[string]interface{}{
 			"id":     serviceID,
 			"name":   name,
 			"type":   typ,

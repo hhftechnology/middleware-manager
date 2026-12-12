@@ -10,10 +10,11 @@
 package errors
 
 import (
+	"context"
 	"log/slog"
 	"net/http"
 
-	"github.com/gin-gonic/gin"
+	"github.com/hhftechnology/middleware-manager/internal/httpjson"
 )
 
 // Code is the stable identifier for a class of failure. It is part of the
@@ -87,29 +88,27 @@ type APIError struct {
 	RequestID string `json:"request_id,omitempty"`
 }
 
-// requestIDKey is where the request id middleware leaves the id on the gin
-// context. It is defined here, and read by package api, so that the envelope
+// requestIDKey is where the request id middleware leaves the id on a request's
+// context. It is defined here, and set by package api, so that the envelope
 // does not have to import the package that registers the routes.
-const requestIDKey = "request_id"
+type requestIDKey struct{}
 
-// RequestIDKey returns the context key the request id is stored under.
-func RequestIDKey() string { return requestIDKey }
+// WithRequestID returns a context carrying the request's id.
+func WithRequestID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, requestIDKey{}, id)
+}
 
 // RequestIDFrom reads the id this request was given, if it has one. Anything
 // logging about a request uses it, so the log line and the error body the
 // caller holds carry the same id.
-func RequestIDFrom(c *gin.Context) string {
-	if v, ok := c.Get(requestIDKey); ok {
-		if id, ok := v.(string); ok {
-			return id
-		}
-	}
-	return ""
+func RequestIDFrom(ctx context.Context) string {
+	id, _ := ctx.Value(requestIDKey{}).(string)
+	return id
 }
 
 // Respond answers with the code's own status and message, logging err.
-func Respond(c *gin.Context, code Code, err error) {
-	respondFor(c, code, "", err)
+func Respond(w http.ResponseWriter, r *http.Request, code Code, err error) {
+	respondFor(w, r, code, "", err)
 }
 
 // RespondMessage answers with the code's status and a message of the
@@ -117,12 +116,12 @@ func Respond(c *gin.Context, code Code, err error) {
 // catalogue's default. The message is written into the body as given, so it
 // must be a literal or built only from values this service controls — never
 // from an error, a path or anything a caller sent.
-func RespondMessage(c *gin.Context, code Code, message string, err error) {
-	respondFor(c, code, message, err)
+func RespondMessage(w http.ResponseWriter, r *http.Request, code Code, message string, err error) {
+	respondFor(w, r, code, message, err)
 }
 
 // respondFor writes the envelope and logs the error behind it.
-func respondFor(c *gin.Context, code Code, message string, err error) {
+func respondFor(w http.ResponseWriter, r *http.Request, code Code, message string, err error) {
 	def, ok := catalogue[code]
 	if !ok {
 		code = CodeInternal
@@ -132,13 +131,13 @@ func respondFor(c *gin.Context, code Code, message string, err error) {
 		message = def.message
 	}
 
-	id := RequestIDFrom(c)
+	id := RequestIDFrom(r.Context())
 
 	attrs := []any{
 		slog.String("code", string(code)),
 		slog.Int("status", def.status),
-		slog.String("method", c.Request.Method),
-		slog.String("path", c.Request.URL.Path),
+		slog.String("method", r.Method),
+		slog.String("path", r.URL.Path),
 	}
 	if id != "" {
 		attrs = append(attrs, slog.String("request_id", id))
@@ -155,7 +154,7 @@ func respondFor(c *gin.Context, code Code, message string, err error) {
 		slog.Warn(message, attrs...)
 	}
 
-	c.AbortWithStatusJSON(def.status, APIError{
+	httpjson.Write(w, def.status, APIError{
 		Code:      code,
 		Status:    def.status,
 		Message:   message,

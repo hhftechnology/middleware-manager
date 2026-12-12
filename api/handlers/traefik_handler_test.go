@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gin-gonic/gin"
 	"github.com/hhftechnology/middleware-manager/internal/testutil"
 	"github.com/hhftechnology/middleware-manager/models"
 )
@@ -58,11 +57,11 @@ func newTraefikHandlerFor(t *testing.T, url string) *TraefikHandler {
 
 // traefikEndpoint is one of the handler's methods, taken as a method
 // expression so a table can name it.
-type traefikEndpoint func(*TraefikHandler, *gin.Context)
+type traefikEndpoint func(*TraefikHandler, http.ResponseWriter, *http.Request)
 
 // on binds an endpoint to a handler.
-func (e traefikEndpoint) on(h *TraefikHandler) gin.HandlerFunc {
-	return func(c *gin.Context) { e(h, c) }
+func (e traefikEndpoint) on(h *TraefikHandler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) { e(h, w, r) }
 }
 
 func TestTraefikHandler_Endpoints(t *testing.T) {

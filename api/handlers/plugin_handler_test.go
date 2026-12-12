@@ -13,7 +13,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gin-gonic/gin"
 	"github.com/hhftechnology/middleware-manager/internal/testutil"
 	"github.com/hhftechnology/middleware-manager/models"
 )
@@ -72,8 +71,8 @@ func TestPluginHandler_GetPlugins(t *testing.T) {
 
 	handler := NewPluginHandler(db.DB, configPath, cm)
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/plugins", nil)
-	handler.GetPlugins(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/plugins", nil)
+	handler.GetPlugins(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -111,8 +110,8 @@ experimental:
 
 	handler := NewPluginHandler(db.DB, configPath, cm)
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/plugins", nil)
-	handler.GetPlugins(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/plugins", nil)
+	handler.GetPlugins(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -145,8 +144,8 @@ func TestPluginHandler_InstallPlugin_InvalidJSON(t *testing.T) {
 	handler := NewPluginHandler(db.DB, configPath, cm)
 
 	body := bytes.NewBufferString(`{invalid}`)
-	c, rec := testutil.NewContext(t, http.MethodPost, "/api/plugins/install", body)
-	handler.InstallPlugin(c)
+	c, rec := testutil.NewRequest(t, http.MethodPost, "/api/plugins/install", body)
+	handler.InstallPlugin(rec, c)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("expected 400, got %d", rec.Code)
@@ -163,8 +162,8 @@ func TestPluginHandler_InstallPlugin_MissingFields(t *testing.T) {
 
 	// Missing required fields
 	body := bytes.NewBufferString(`{"name": "test"}`)
-	c, rec := testutil.NewContext(t, http.MethodPost, "/api/plugins/install", body)
-	handler.InstallPlugin(c)
+	c, rec := testutil.NewRequest(t, http.MethodPost, "/api/plugins/install", body)
+	handler.InstallPlugin(rec, c)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("expected 400, got %d", rec.Code)
@@ -179,8 +178,8 @@ func TestPluginHandler_RemovePlugin_InvalidJSON(t *testing.T) {
 
 	handler := NewPluginHandler(db.DB, configPath, cm)
 
-	c, rec := testutil.NewContext(t, http.MethodDelete, "/api/plugins/remove", bytes.NewBufferString(`{invalid}`))
-	handler.RemovePlugin(c)
+	c, rec := testutil.NewRequest(t, http.MethodDelete, "/api/plugins/remove", bytes.NewBufferString(`{invalid}`))
+	handler.RemovePlugin(rec, c)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("expected 400, got %d", rec.Code)
@@ -249,7 +248,6 @@ func TestPluginHandler_GetPluginUsage(t *testing.T) {
 // and the handler later writes YAML to it, so without containment anyone who
 // can reach the port could have this process overwrite any file it may write.
 func TestUpdateTraefikStaticConfigPathIsConfined(t *testing.T) {
-	gin.SetMode(gin.TestMode)
 
 	base := t.TempDir()
 	confDir := filepath.Join(base, "traefik")
@@ -300,10 +298,10 @@ func TestUpdateTraefikStaticConfigPathIsConfined(t *testing.T) {
 			if err != nil {
 				t.Fatalf("marshal: %v", err)
 			}
-			c, rec := testutil.NewContext(t, http.MethodPut, "/api/plugins/config-path", bytes.NewReader(payload))
-			c.Request.Header.Set("Content-Type", "application/json")
+			c, rec := testutil.NewRequest(t, http.MethodPut, "/api/plugins/config-path", bytes.NewReader(payload))
+			c.Header.Set("Content-Type", "application/json")
 
-			handler.UpdateTraefikStaticConfigPath(c)
+			handler.UpdateTraefikStaticConfigPath(rec, c)
 
 			if rec.Code != tt.wantStatus {
 				t.Fatalf("status = %d, want %d: %s", rec.Code, tt.wantStatus, rec.Body.String())

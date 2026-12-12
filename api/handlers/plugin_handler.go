@@ -15,7 +15,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gin-gonic/gin"
+	"github.com/hhftechnology/middleware-manager/internal/httpjson"
+
 	"github.com/hhftechnology/middleware-manager/models"
 	"github.com/hhftechnology/middleware-manager/services"
 	"github.com/hhftechnology/middleware-manager/util"
@@ -90,7 +91,7 @@ func (h *PluginHandler) RefreshPluginFetcher() error {
 }
 
 // GetPlugins fetches plugins from Traefik API
-func (h *PluginHandler) GetPlugins(c *gin.Context) {
+func (h *PluginHandler) GetPlugins(w http.ResponseWriter, r *http.Request) {
 	// Refresh fetcher if needed
 	if h.pluginFetcher == nil {
 		if err := h.RefreshPluginFetcher(); err != nil {
@@ -98,7 +99,7 @@ func (h *PluginHandler) GetPlugins(c *gin.Context) {
 		}
 	}
 
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 
 	var plugins []models.PluginResponse
@@ -125,7 +126,7 @@ func (h *PluginHandler) GetPlugins(c *gin.Context) {
 		plugins = h.mergeWithLocalConfig(plugins, localPlugins)
 	}
 
-	c.JSON(http.StatusOK, plugins)
+	httpjson.Write(w, http.StatusOK, plugins)
 }
 
 // getPluginsFromLocalConfig reads plugins from local Traefik static config
@@ -260,15 +261,15 @@ type InstallPluginBody struct {
 }
 
 // InstallPlugin adds a plugin to the Traefik static configuration
-func (h *PluginHandler) InstallPlugin(c *gin.Context) {
+func (h *PluginHandler) InstallPlugin(w http.ResponseWriter, r *http.Request) {
 	var body InstallPluginBody
-	if err := c.ShouldBindJSON(&body); err != nil {
-		ResponseWithErrorFor(c, http.StatusBadRequest, "The request body is not valid.", err)
+	if err := httpjson.Decode(r, &body); err != nil {
+		ResponseWithErrorFor(w, r, http.StatusBadRequest, "The request body is not valid.", err)
 		return
 	}
 
 	if h.TraefikStaticConfigPath == "" {
-		ResponseWithError(c, http.StatusInternalServerError, "Traefik static configuration file path is not configured. Please set it in settings.")
+		ResponseWithError(w, r, http.StatusInternalServerError, "Traefik static configuration file path is not configured. Please set it in settings.")
 		return
 	}
 
@@ -281,7 +282,7 @@ func (h *PluginHandler) InstallPlugin(c *gin.Context) {
 			LogInfo(fmt.Sprintf("Traefik static config file not found at %s, will create a new one.", cleanPath))
 		} else {
 			LogError(fmt.Sprintf("reading traefik static config file %s", cleanPath), err)
-			ResponseWithError(c, http.StatusInternalServerError, "Failed to read Traefik static configuration file.")
+			ResponseWithError(w, r, http.StatusInternalServerError, "Failed to read Traefik static configuration file.")
 			return
 		}
 	}
@@ -289,7 +290,7 @@ func (h *PluginHandler) InstallPlugin(c *gin.Context) {
 	experimentalSection, ok := traefikStaticConfig["experimental"].(map[string]interface{})
 	if !ok {
 		if traefikStaticConfig["experimental"] != nil {
-			ResponseWithError(c, http.StatusInternalServerError, "Traefik static configuration 'experimental' section has an unexpected format.")
+			ResponseWithError(w, r, http.StatusInternalServerError, "Traefik static configuration 'experimental' section has an unexpected format.")
 			return
 		}
 		experimentalSection = make(map[string]interface{})
@@ -299,7 +300,7 @@ func (h *PluginHandler) InstallPlugin(c *gin.Context) {
 	pluginsConfig, ok := experimentalSection["plugins"].(map[string]interface{})
 	if !ok {
 		if experimentalSection["plugins"] != nil {
-			ResponseWithError(c, http.StatusInternalServerError, "Traefik static configuration 'plugins' section has an unexpected format.")
+			ResponseWithError(w, r, http.StatusInternalServerError, "Traefik static configuration 'plugins' section has an unexpected format.")
 			return
 		}
 		pluginsConfig = make(map[string]interface{})
@@ -308,7 +309,7 @@ func (h *PluginHandler) InstallPlugin(c *gin.Context) {
 
 	pluginKey := getPluginKey(body.ModuleName)
 	if pluginKey == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Invalid plugin module name, could not derive a configuration key.")
+		ResponseWithError(w, r, http.StatusBadRequest, "Invalid plugin module name, could not derive a configuration key.")
 		return
 	}
 
@@ -322,7 +323,7 @@ func (h *PluginHandler) InstallPlugin(c *gin.Context) {
 
 	if err := h.writeTraefikStaticConfig(cleanPath, traefikStaticConfig); err != nil {
 		LogError("writing traefik static config", err)
-		ResponseWithErrorFor(c, http.StatusInternalServerError, "The Traefik static configuration could not be written.", err)
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "The Traefik static configuration could not be written.", err)
 		return
 	}
 
@@ -332,7 +333,7 @@ func (h *PluginHandler) InstallPlugin(c *gin.Context) {
 	}
 
 	log.Printf("Successfully configured plugin '%s' (key: '%s') in %s", body.ModuleName, pluginKey, cleanPath)
-	c.JSON(http.StatusOK, gin.H{
+	httpjson.Write(w, http.StatusOK, map[string]interface{}{
 		"message":    fmt.Sprintf("Plugin %s configured. A Traefik restart is required to load the plugin.", body.ModuleName),
 		"pluginKey":  pluginKey,
 		"moduleName": body.ModuleName,
@@ -346,15 +347,15 @@ type RemovePluginBody struct {
 }
 
 // RemovePlugin removes a plugin from the Traefik static configuration
-func (h *PluginHandler) RemovePlugin(c *gin.Context) {
+func (h *PluginHandler) RemovePlugin(w http.ResponseWriter, r *http.Request) {
 	var body RemovePluginBody
-	if err := c.ShouldBindJSON(&body); err != nil {
-		ResponseWithErrorFor(c, http.StatusBadRequest, "The request body is not valid.", err)
+	if err := httpjson.Decode(r, &body); err != nil {
+		ResponseWithErrorFor(w, r, http.StatusBadRequest, "The request body is not valid.", err)
 		return
 	}
 
 	if h.TraefikStaticConfigPath == "" {
-		ResponseWithError(c, http.StatusInternalServerError, "Traefik static configuration file path is not configured.")
+		ResponseWithError(w, r, http.StatusInternalServerError, "Traefik static configuration file path is not configured.")
 		return
 	}
 
@@ -365,10 +366,10 @@ func (h *PluginHandler) RemovePlugin(c *gin.Context) {
 		if os.IsNotExist(err) {
 			// The path is the server's own, so it goes to the log, not to
 			// the caller.
-			ResponseWithErrorFor(c, http.StatusNotFound, "The Traefik static configuration file was not found.", err)
+			ResponseWithErrorFor(w, r, http.StatusNotFound, "The Traefik static configuration file was not found.", err)
 		} else {
 			LogError(fmt.Sprintf("reading traefik static config file %s for removal", cleanPath), err)
-			ResponseWithError(c, http.StatusInternalServerError, "Failed to read Traefik static configuration file.")
+			ResponseWithError(w, r, http.StatusInternalServerError, "Failed to read Traefik static configuration file.")
 		}
 		return
 	}
@@ -394,13 +395,13 @@ func (h *PluginHandler) RemovePlugin(c *gin.Context) {
 
 	if !pluginRemoved {
 		LogInfo(fmt.Sprintf("Plugin '%s' (key: '%s') not found in Traefik static configuration.", body.ModuleName, pluginKey))
-		ResponseWithError(c, http.StatusNotFound, fmt.Sprintf("Plugin '%s' not found in configuration.", body.ModuleName))
+		ResponseWithError(w, r, http.StatusNotFound, fmt.Sprintf("Plugin '%s' not found in configuration.", body.ModuleName))
 		return
 	}
 
 	if err := h.writeTraefikStaticConfig(cleanPath, traefikStaticConfig); err != nil {
 		LogError("writing traefik static config after removal", err)
-		ResponseWithErrorFor(c, http.StatusInternalServerError, "The Traefik static configuration could not be written.", err)
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "The Traefik static configuration could not be written.", err)
 		return
 	}
 
@@ -410,7 +411,7 @@ func (h *PluginHandler) RemovePlugin(c *gin.Context) {
 	}
 
 	log.Printf("Successfully removed plugin '%s' (key: '%s') from %s", body.ModuleName, pluginKey, cleanPath)
-	c.JSON(http.StatusOK, gin.H{
+	httpjson.Write(w, http.StatusOK, map[string]interface{}{
 		"message":    fmt.Sprintf("Plugin %s removed. A Traefik restart is required for changes to take effect.", body.ModuleName),
 		"pluginKey":  pluginKey,
 		"moduleName": body.ModuleName,
@@ -418,15 +419,15 @@ func (h *PluginHandler) RemovePlugin(c *gin.Context) {
 }
 
 // GetTraefikStaticConfigPath returns the current Traefik static config path
-func (h *PluginHandler) GetTraefikStaticConfigPath(c *gin.Context) {
+func (h *PluginHandler) GetTraefikStaticConfigPath(w http.ResponseWriter, r *http.Request) {
 	if h.TraefikStaticConfigPath == "" {
-		c.JSON(http.StatusOK, gin.H{
+		httpjson.Write(w, http.StatusOK, map[string]interface{}{
 			"path":    "",
 			"message": "Traefik static config path is not currently set.",
 		})
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"path": h.TraefikStaticConfigPath})
+	httpjson.Write(w, http.StatusOK, map[string]interface{}{"path": h.TraefikStaticConfigPath})
 }
 
 // UpdatePathBody defines the request body for updating config path
@@ -435,10 +436,10 @@ type UpdatePathBody struct {
 }
 
 // UpdateTraefikStaticConfigPath updates the Traefik static config path
-func (h *PluginHandler) UpdateTraefikStaticConfigPath(c *gin.Context) {
+func (h *PluginHandler) UpdateTraefikStaticConfigPath(w http.ResponseWriter, r *http.Request) {
 	var body UpdatePathBody
-	if err := c.ShouldBindJSON(&body); err != nil {
-		ResponseWithErrorFor(c, http.StatusBadRequest, "The request body is not valid.", err)
+	if err := httpjson.Decode(r, &body); err != nil {
+		ResponseWithErrorFor(w, r, http.StatusBadRequest, "The request body is not valid.", err)
 		return
 	}
 
@@ -447,7 +448,7 @@ func (h *PluginHandler) UpdateTraefikStaticConfigPath(c *gin.Context) {
 		// The reason is deliberately not echoed: it would tell an unauthenticated
 		// caller where the configured directory is and which paths exist.
 		log.Printf("Rejected static config path %q: %v", body.Path, err)
-		ResponseWithError(c, http.StatusBadRequest, "Invalid configuration path provided.")
+		ResponseWithError(w, r, http.StatusBadRequest, "Invalid configuration path provided.")
 		return
 	}
 
@@ -455,7 +456,7 @@ func (h *PluginHandler) UpdateTraefikStaticConfigPath(c *gin.Context) {
 	h.TraefikStaticConfigPath = cleanPath
 	log.Printf("Traefik static config path updated from '%s' to: '%s'", oldPath, cleanPath)
 
-	c.JSON(http.StatusOK, gin.H{
+	httpjson.Write(w, http.StatusOK, map[string]interface{}{
 		"message": "Traefik static config path updated.",
 		"path":    cleanPath,
 	})
@@ -486,31 +487,31 @@ func (h *PluginHandler) resolveStaticConfigPath(candidate string) (string, error
 }
 
 // GetPluginUsage returns usage information for a specific plugin
-func (h *PluginHandler) GetPluginUsage(c *gin.Context) {
-	pluginName, ok := validParam(c, "name", "The plugin name")
+func (h *PluginHandler) GetPluginUsage(w http.ResponseWriter, r *http.Request) {
+	pluginName, ok := validParam(w, r, "name", "The plugin name")
 	if !ok {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 
 	if h.pluginFetcher == nil {
 		if err := h.RefreshPluginFetcher(); err != nil {
-			ResponseWithError(c, http.StatusInternalServerError, "Failed to initialize plugin fetcher")
+			ResponseWithError(w, r, http.StatusInternalServerError, "Failed to initialize plugin fetcher")
 			return
 		}
 	}
 
 	plugins, err := h.pluginFetcher.FetchPlugins(ctx)
 	if err != nil {
-		ResponseWithErrorFor(c, http.StatusInternalServerError, "The installed plugins could not be read.", err)
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "The installed plugins could not be read.", err)
 		return
 	}
 
 	for _, plugin := range plugins {
 		if plugin.Name == pluginName {
-			c.JSON(http.StatusOK, gin.H{
+			httpjson.Write(w, http.StatusOK, map[string]interface{}{
 				"name":       plugin.Name,
 				"usageCount": plugin.UsageCount,
 				"usedBy":     plugin.UsedBy,
@@ -520,7 +521,7 @@ func (h *PluginHandler) GetPluginUsage(c *gin.Context) {
 		}
 	}
 
-	ResponseWithError(c, http.StatusNotFound, fmt.Sprintf("Plugin '%s' not found", pluginName))
+	ResponseWithError(w, r, http.StatusNotFound, fmt.Sprintf("Plugin '%s' not found", pluginName))
 }
 
 // Helper functions
@@ -611,14 +612,14 @@ func LogInfo(message string) {
 }
 
 // GetPluginCatalogue fetches the full plugin catalogue from plugins.traefik.io
-func (h *PluginHandler) GetPluginCatalogue(c *gin.Context) {
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 60*time.Second)
+func (h *PluginHandler) GetPluginCatalogue(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
 
 	plugins, err := services.FetchPluginCatalogue(ctx, h.catalogueURL)
 	if err != nil {
 		log.Printf("Error fetching plugin catalogue: %v", err)
-		ResponseWithErrorFor(c, http.StatusInternalServerError, "The plugin catalogue could not be fetched.", err)
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "The plugin catalogue could not be fetched.", err)
 		return
 	}
 
@@ -654,5 +655,5 @@ func (h *PluginHandler) GetPluginCatalogue(c *gin.Context) {
 		result[i] = entry
 	}
 
-	c.JSON(http.StatusOK, result)
+	httpjson.Write(w, http.StatusOK, result)
 }

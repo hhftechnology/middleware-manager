@@ -112,8 +112,8 @@ func TestResponseWithError(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c, rec := testutil.NewContext(t, http.MethodGet, "/test", nil)
-			ResponseWithError(c, tt.statusCode, tt.message)
+			c, rec := testutil.NewRequest(t, http.MethodGet, "/test", nil)
+			ResponseWithError(rec, c, tt.statusCode, tt.message)
 
 			if rec.Code != tt.statusCode {
 				t.Errorf("status code = %d, want %d", rec.Code, tt.statusCode)

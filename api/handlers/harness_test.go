@@ -3,11 +3,11 @@ package handlers
 import (
 	"encoding/json"
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
-	"github.com/gin-gonic/gin"
 	"github.com/hhftechnology/middleware-manager/database"
 	"github.com/hhftechnology/middleware-manager/internal/testutil"
 )
@@ -46,33 +46,50 @@ func seedService(t *testing.T, db *database.DB, id string) string {
 	return id
 }
 
+// pathParam is one route parameter, as the router would bind it.
+type pathParam struct {
+	Key   string
+	Value string
+}
+
+// pathParams is the set of route parameters a request carries.
+type pathParams []pathParam
+
+// setPathValues binds route parameters onto a request, which is what the
+// server's router does before a handler runs.
+func setPathValues(r *http.Request, ps pathParams) {
+	for _, p := range ps {
+		r.SetPathValue(p.Key, p.Value)
+	}
+}
+
 // params builds the route parameters a handler reads, from key/value pairs.
-func params(pairs ...string) gin.Params {
+func params(pairs ...string) pathParams {
 	if len(pairs)%2 != 0 {
 		panic("params needs an even number of arguments")
 	}
-	bound := make(gin.Params, 0, len(pairs)/2)
+	bound := make(pathParams, 0, len(pairs)/2)
 	for i := 0; i < len(pairs); i += 2 {
-		bound = append(bound, gin.Param{Key: pairs[i], Value: pairs[i+1]})
+		bound = append(bound, pathParam{Key: pairs[i], Value: pairs[i+1]})
 	}
 	return bound
 }
 
 // call runs one handler against a request built from the arguments. An empty
 // body means no body at all, which is what a GET or DELETE route sends.
-func call(t *testing.T, handler gin.HandlerFunc, method, path, body string, routeParams gin.Params) *httptest.ResponseRecorder {
+func call(t *testing.T, handler http.HandlerFunc, method, path, body string, routeParams pathParams) *httptest.ResponseRecorder {
 	t.Helper()
 
 	var reader io.Reader
 	if body != "" {
 		reader = strings.NewReader(body)
 	}
-	c, rec := testutil.NewContext(t, method, path, reader)
-	c.Params = routeParams
+	c, rec := testutil.NewRequest(t, method, path, reader)
+	setPathValues(c, routeParams)
 	if body != "" {
-		c.Request.Header.Set("Content-Type", "application/json")
+		c.Header.Set("Content-Type", "application/json")
 	}
-	handler(c)
+	handler(rec, c)
 	return rec
 }
 

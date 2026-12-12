@@ -7,7 +7,8 @@ import (
 	"runtime"
 	"time"
 
-	"github.com/gin-gonic/gin"
+	"github.com/hhftechnology/middleware-manager/internal/httpjson"
+
 	apierrors "github.com/hhftechnology/middleware-manager/api/errors"
 	"github.com/hhftechnology/middleware-manager/internal/buildinfo"
 )
@@ -29,8 +30,8 @@ const readyCheckTimeout = 3 * time.Second
 // down, would make an orchestrator kill and restart a process that was working
 // correctly and would have recovered on its own. This is why the container's
 // health check stays on this endpoint.
-func (s *Server) health(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{"status": "ok"})
+func (s *Server) health(w http.ResponseWriter, r *http.Request) {
+	httpjson.Write(w, http.StatusOK, map[string]interface{}{"status": "ok"})
 }
 
 // ready answers whether the process can currently serve requests properly: the
@@ -40,11 +41,11 @@ func (s *Server) health(c *gin.Context) {
 // "not ready" on its own does not say what to fix. A failure is a 503, which is
 // what a load balancer needs in order to stop sending traffic without the
 // process being restarted.
-func (s *Server) ready(c *gin.Context) {
-	ctx, cancel := context.WithTimeout(c.Request.Context(), readyCheckTimeout)
+func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), readyCheckTimeout)
 	defer cancel()
 
-	checks := gin.H{}
+	checks := map[string]string{}
 	ok := true
 
 	// Each check reports "ok" or "failed" and nothing more. The reason goes to
@@ -55,7 +56,7 @@ func (s *Server) ready(c *gin.Context) {
 		ok = false
 		slog.Error("readiness check failed",
 			slog.String("check", check),
-			slog.String("request_id", apierrors.RequestIDFrom(c)),
+			slog.String("request_id", apierrors.RequestIDFrom(r.Context())),
 			slog.String("error", err.Error()),
 		)
 	}
@@ -84,13 +85,13 @@ func (s *Server) ready(c *gin.Context) {
 		status = http.StatusServiceUnavailable
 		state = "not_ready"
 	}
-	c.JSON(status, gin.H{"status": state, "checks": checks})
+	httpjson.Write(w, status, map[string]interface{}{"status": state, "checks": checks})
 }
 
 // version reports what is running, so an operator comparing a deployment
 // against a release does not have to infer it from an image tag.
-func (s *Server) version(c *gin.Context) {
-	c.JSON(http.StatusOK, gin.H{
+func (s *Server) version(w http.ResponseWriter, r *http.Request) {
+	httpjson.Write(w, http.StatusOK, map[string]interface{}{
 		"version":    Version,
 		"commit":     buildinfo.Revision(),
 		"built_at":   buildinfo.Built(),

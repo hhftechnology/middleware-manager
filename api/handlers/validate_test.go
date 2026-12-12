@@ -7,17 +7,17 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gin-gonic/gin"
 	apierrors "github.com/hhftechnology/middleware-manager/api/errors"
 	"github.com/hhftechnology/middleware-manager/internal/testutil"
 )
 
-// paramContext returns a context carrying one path parameter, the way the
+// paramContext returns a request carrying one path parameter, the way the
 // router would have set it.
-func paramContext(t *testing.T, param, value string) (*gin.Context, *httptest.ResponseRecorder) {
+func paramContext(t *testing.T, param, value string) (*http.Request, *httptest.ResponseRecorder) {
 	t.Helper()
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/middlewares/x", nil)
-	c.Params = gin.Params{{Key: param, Value: value}}
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/middlewares/x", nil)
+	c.SetPathValue(param, value)
+
 	return c, rec
 }
 
@@ -53,7 +53,7 @@ func TestValidParam(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			c, rec := paramContext(t, "id", tt.value)
-			got, ok := validParam(c, "id", "The middleware id")
+			got, ok := validParam(rec, c, "id", "The middleware id")
 
 			if ok != tt.want {
 				t.Fatalf("accepted = %v, want %v (body: %s)", ok, tt.want, rec.Body.String())
@@ -109,7 +109,7 @@ func TestValidDataSourceName(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			c, rec := paramContext(t, "name", tt.value)
-			got, ok := validDataSourceName(c)
+			got, ok := validDataSourceName(rec, c)
 
 			if ok != tt.want {
 				t.Fatalf("accepted = %v, want %v (body: %s)", ok, tt.want, rec.Body.String())
@@ -146,8 +146,8 @@ func TestValidEnumQuery(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c, rec := testutil.NewContext(t, http.MethodGet, "/api/resources"+tt.query, nil)
-			got, ok := validEnumQuery(c, "status", tt.fallback, tt.allowed...)
+			c, rec := testutil.NewRequest(t, http.MethodGet, "/api/resources"+tt.query, nil)
+			got, ok := validEnumQuery(rec, c, "status", tt.fallback, tt.allowed...)
 
 			if ok != tt.wantOK {
 				t.Fatalf("accepted = %v, want %v (body: %s)", ok, tt.wantOK, rec.Body.String())
@@ -178,10 +178,10 @@ func FuzzParamValidation(f *testing.F) {
 	}
 
 	f.Fuzz(func(t *testing.T, value string) {
-		c, _ := testutil.NewContext(t, http.MethodGet, "/api/middlewares/x", nil)
-		c.Params = gin.Params{{Key: "id", Value: value}}
+		c, rec := testutil.NewRequest(t, http.MethodGet, "/api/middlewares/x", nil)
+		c.SetPathValue("id", value)
 
-		got, ok := validParam(c, "id", "The middleware id")
+		got, ok := validParam(rec, c, "id", "The middleware id")
 		if !ok {
 			return
 		}

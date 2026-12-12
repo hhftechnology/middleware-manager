@@ -32,8 +32,8 @@ func TestSecurityHandler_GetConfig(t *testing.T) {
 	cm := testutil.NewTestConfigManager(t)
 	handler := NewSecurityHandler(db.DB, cm)
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/security/config", nil)
-	handler.GetConfig(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/security/config", nil)
+	handler.GetConfig(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -64,8 +64,8 @@ func TestSecurityHandler_GetConfig_WithExistingData(t *testing.T) {
 		UPDATE security_config SET tls_hardening_enabled = 1, secure_headers_enabled = 1 WHERE id = 1
 	`)
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/security/config", nil)
-	handler.GetConfig(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/security/config", nil)
+	handler.GetConfig(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", rec.Code)
@@ -88,8 +88,8 @@ func TestSecurityHandler_EnableTLSHardening(t *testing.T) {
 	cm := testutil.NewTestConfigManager(t)
 	handler := NewSecurityHandler(db.DB, cm)
 
-	c, rec := testutil.NewContext(t, http.MethodPost, "/api/security/tls/enable", nil)
-	handler.EnableTLSHardening(c)
+	c, rec := testutil.NewRequest(t, http.MethodPost, "/api/security/tls/enable", nil)
+	handler.EnableTLSHardening(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -119,8 +119,8 @@ func TestSecurityHandler_DisableTLSHardening(t *testing.T) {
 	// First enable it
 	testutil.MustExec(t, db, `UPDATE security_config SET tls_hardening_enabled = 1 WHERE id = 1`)
 
-	c, rec := testutil.NewContext(t, http.MethodPost, "/api/security/tls/disable", nil)
-	handler.DisableTLSHardening(c)
+	c, rec := testutil.NewRequest(t, http.MethodPost, "/api/security/tls/disable", nil)
+	handler.DisableTLSHardening(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -147,8 +147,8 @@ func TestSecurityHandler_EnableSecureHeaders(t *testing.T) {
 	cm := testutil.NewTestConfigManager(t)
 	handler := NewSecurityHandler(db.DB, cm)
 
-	c, rec := testutil.NewContext(t, http.MethodPost, "/api/security/headers/enable", nil)
-	handler.EnableSecureHeaders(c)
+	c, rec := testutil.NewRequest(t, http.MethodPost, "/api/security/headers/enable", nil)
+	handler.EnableSecureHeaders(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -178,8 +178,8 @@ func TestSecurityHandler_DisableSecureHeaders(t *testing.T) {
 	// First enable it
 	testutil.MustExec(t, db, `UPDATE security_config SET secure_headers_enabled = 1 WHERE id = 1`)
 
-	c, rec := testutil.NewContext(t, http.MethodPost, "/api/security/headers/disable", nil)
-	handler.DisableSecureHeaders(c)
+	c, rec := testutil.NewRequest(t, http.MethodPost, "/api/security/headers/disable", nil)
+	handler.DisableSecureHeaders(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -209,8 +209,8 @@ func TestSecurityHandler_UpdateSecureHeadersConfig(t *testing.T) {
 		"permissions_policy": "geolocation=()"
 	}`)
 
-	c, rec := testutil.NewContext(t, http.MethodPut, "/api/security/headers/config", body)
-	handler.UpdateSecureHeadersConfig(c)
+	c, rec := testutil.NewRequest(t, http.MethodPut, "/api/security/headers/config", body)
+	handler.UpdateSecureHeadersConfig(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -231,8 +231,8 @@ func TestSecurityHandler_UpdateSecureHeadersConfig_InvalidJSON(t *testing.T) {
 	handler := NewSecurityHandler(db.DB, cm)
 
 	body := bytes.NewBufferString(`{invalid}`)
-	c, rec := testutil.NewContext(t, http.MethodPut, "/api/security/headers/config", body)
-	handler.UpdateSecureHeadersConfig(c)
+	c, rec := testutil.NewRequest(t, http.MethodPut, "/api/security/headers/config", body)
+	handler.UpdateSecureHeadersConfig(rec, c)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("expected 400, got %d", rec.Code)

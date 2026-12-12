@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gin-gonic/gin"
 	"github.com/hhftechnology/middleware-manager/database"
 	"github.com/hhftechnology/middleware-manager/internal/testutil"
 )
@@ -154,135 +153,135 @@ func TestHandlersAnswerARefusedWrite(t *testing.T) {
 		seed      func(*testing.T, *database.DB)
 		operation string
 		table     string
-		handler   func(*database.DB) gin.HandlerFunc
+		handler   func(*database.DB) http.HandlerFunc
 		method    string
 		body      string
-		params    gin.Params
+		params    pathParams
 	}{
 		{
 			name: "delete resource, its middleware links", seed: resourceWithMiddleware("disabled"),
 			operation: "DELETE", table: "resource_middlewares",
-			handler: func(db *database.DB) gin.HandlerFunc { return NewResourceHandler(db.DB).DeleteResource },
+			handler: func(db *database.DB) http.HandlerFunc { return NewResourceHandler(db.DB).DeleteResource },
 			method:  http.MethodDelete, params: params("id", "res-1"),
 		},
 		{
 			name: "delete resource, the resource", seed: disabledResource,
 			operation: "DELETE", table: "resources",
-			handler: func(db *database.DB) gin.HandlerFunc { return NewResourceHandler(db.DB).DeleteResource },
+			handler: func(db *database.DB) http.HandlerFunc { return NewResourceHandler(db.DB).DeleteResource },
 			method:  http.MethodDelete, params: params("id", "res-1"),
 		},
 		{
 			name: "delete disabled resources, their middleware links", seed: resourceWithMiddleware("disabled"),
 			operation: "DELETE", table: "resource_middlewares",
-			handler: func(db *database.DB) gin.HandlerFunc { return NewResourceHandler(db.DB).DeleteDisabledResources },
+			handler: func(db *database.DB) http.HandlerFunc { return NewResourceHandler(db.DB).DeleteDisabledResources },
 			method:  http.MethodPost, body: `{"ids":["res-1"]}`,
 		},
 		{
 			name: "delete disabled resources, the resources", seed: disabledResource,
 			operation: "DELETE", table: "resources",
-			handler: func(db *database.DB) gin.HandlerFunc { return NewResourceHandler(db.DB).DeleteDisabledResources },
+			handler: func(db *database.DB) http.HandlerFunc { return NewResourceHandler(db.DB).DeleteDisabledResources },
 			method:  http.MethodPost, body: `{"ids":["res-1"]}`,
 		},
 		{
 			name: "assign middleware, replacing the old link", seed: resourceWithMiddleware("active"),
 			operation: "DELETE", table: "resource_middlewares",
-			handler: func(db *database.DB) gin.HandlerFunc { return NewResourceHandler(db.DB).AssignMiddleware },
+			handler: func(db *database.DB) http.HandlerFunc { return NewResourceHandler(db.DB).AssignMiddleware },
 			method:  http.MethodPost, body: `{"middleware_id":"mw-1","priority":200}`, params: params("id", "res-1"),
 		},
 		{
 			name: "assign middleware, adding the link", seed: resourceWithMiddleware("active"),
 			operation: "INSERT", table: "resource_middlewares",
-			handler: func(db *database.DB) gin.HandlerFunc { return NewResourceHandler(db.DB).AssignMiddleware },
+			handler: func(db *database.DB) http.HandlerFunc { return NewResourceHandler(db.DB).AssignMiddleware },
 			method:  http.MethodPost, body: `{"middleware_id":"mw-1","priority":200}`, params: params("id", "res-1"),
 		},
 		{
 			name: "assign middlewares, replacing the old link", seed: resourceWithMiddleware("active"),
 			operation: "DELETE", table: "resource_middlewares",
-			handler: func(db *database.DB) gin.HandlerFunc { return NewResourceHandler(db.DB).AssignMultipleMiddlewares },
+			handler: func(db *database.DB) http.HandlerFunc { return NewResourceHandler(db.DB).AssignMultipleMiddlewares },
 			method:  http.MethodPost, body: `{"middlewares":[{"middleware_id":"mw-1","priority":200}]}`, params: params("id", "res-1"),
 		},
 		{
 			name: "assign middlewares, adding the link", seed: resourceWithMiddleware("active"),
 			operation: "INSERT", table: "resource_middlewares",
-			handler: func(db *database.DB) gin.HandlerFunc { return NewResourceHandler(db.DB).AssignMultipleMiddlewares },
+			handler: func(db *database.DB) http.HandlerFunc { return NewResourceHandler(db.DB).AssignMultipleMiddlewares },
 			method:  http.MethodPost, body: `{"middlewares":[{"middleware_id":"mw-1","priority":200}]}`, params: params("id", "res-1"),
 		},
 		{
 			name: "remove middleware", seed: resourceWithMiddleware("active"),
 			operation: "DELETE", table: "resource_middlewares",
-			handler: func(db *database.DB) gin.HandlerFunc { return NewResourceHandler(db.DB).RemoveMiddleware },
+			handler: func(db *database.DB) http.HandlerFunc { return NewResourceHandler(db.DB).RemoveMiddleware },
 			method:  http.MethodDelete, params: params("id", "res-1", "middlewareId", "mw-1"),
 		},
 		{
 			name: "assign external middleware, replacing the old link", seed: resourceWithExternal,
 			operation: "DELETE", table: "resource_external_middlewares",
-			handler: func(db *database.DB) gin.HandlerFunc { return NewResourceHandler(db.DB).AssignExternalMiddleware },
+			handler: func(db *database.DB) http.HandlerFunc { return NewResourceHandler(db.DB).AssignExternalMiddleware },
 			method:  http.MethodPost, body: `{"middleware_name":"ext@file","priority":200}`, params: params("id", "res-1"),
 		},
 		{
 			name: "assign external middleware, adding the link", seed: resourceWithExternal,
 			operation: "INSERT", table: "resource_external_middlewares",
-			handler: func(db *database.DB) gin.HandlerFunc { return NewResourceHandler(db.DB).AssignExternalMiddleware },
+			handler: func(db *database.DB) http.HandlerFunc { return NewResourceHandler(db.DB).AssignExternalMiddleware },
 			method:  http.MethodPost, body: `{"middleware_name":"ext@file","priority":200}`, params: params("id", "res-1"),
 		},
 		{
 			name: "remove external middleware", seed: resourceWithExternal,
 			operation: "DELETE", table: "resource_external_middlewares",
-			handler: func(db *database.DB) gin.HandlerFunc { return NewResourceHandler(db.DB).RemoveExternalMiddleware },
+			handler: func(db *database.DB) http.HandlerFunc { return NewResourceHandler(db.DB).RemoveExternalMiddleware },
 			method:  http.MethodDelete, params: params("id", "res-1", "name", "ext@file"),
 		},
 		{
 			name: "create service", seed: nothing,
 			operation: "INSERT", table: "services",
-			handler: func(db *database.DB) gin.HandlerFunc { return NewServiceHandler(db.DB).CreateService },
+			handler: func(db *database.DB) http.HandlerFunc { return NewServiceHandler(db.DB).CreateService },
 			method:  http.MethodPost, body: serviceBody,
 		},
 		{
 			name: "update service", seed: service,
 			operation: "UPDATE", table: "services",
-			handler: func(db *database.DB) gin.HandlerFunc { return NewServiceHandler(db.DB).UpdateService },
+			handler: func(db *database.DB) http.HandlerFunc { return NewServiceHandler(db.DB).UpdateService },
 			method:  http.MethodPut, body: serviceBody, params: params("id", "svc-1"),
 		},
 		{
 			name: "delete service", seed: service,
 			operation: "DELETE", table: "services",
-			handler: func(db *database.DB) gin.HandlerFunc { return NewServiceHandler(db.DB).DeleteService },
+			handler: func(db *database.DB) http.HandlerFunc { return NewServiceHandler(db.DB).DeleteService },
 			method:  http.MethodDelete, params: params("id", "svc-1"),
 		},
 		{
 			name: "assign service, replacing the old link", seed: resourceWithService,
 			operation: "DELETE", table: "resource_services",
-			handler: func(db *database.DB) gin.HandlerFunc { return NewServiceHandler(db.DB).AssignServiceToResource },
+			handler: func(db *database.DB) http.HandlerFunc { return NewServiceHandler(db.DB).AssignServiceToResource },
 			method:  http.MethodPost, body: `{"service_id":"svc-1"}`, params: params("id", "res-1"),
 		},
 		{
 			name: "assign service, adding the link", seed: resourceWithService,
 			operation: "INSERT", table: "resource_services",
-			handler: func(db *database.DB) gin.HandlerFunc { return NewServiceHandler(db.DB).AssignServiceToResource },
+			handler: func(db *database.DB) http.HandlerFunc { return NewServiceHandler(db.DB).AssignServiceToResource },
 			method:  http.MethodPost, body: `{"service_id":"svc-1"}`, params: params("id", "res-1"),
 		},
 		{
 			name: "remove service", seed: resourceWithService,
 			operation: "DELETE", table: "resource_services",
-			handler: func(db *database.DB) gin.HandlerFunc { return NewServiceHandler(db.DB).RemoveServiceFromResource },
+			handler: func(db *database.DB) http.HandlerFunc { return NewServiceHandler(db.DB).RemoveServiceFromResource },
 			method:  http.MethodDelete, params: params("id", "res-1"),
 		},
 		{
 			name: "create middleware", seed: nothing,
 			operation: "INSERT", table: "middlewares",
-			handler: func(db *database.DB) gin.HandlerFunc { return NewMiddlewareHandler(db.DB).CreateMiddleware },
+			handler: func(db *database.DB) http.HandlerFunc { return NewMiddlewareHandler(db.DB).CreateMiddleware },
 			method:  http.MethodPost, body: middlewareBody,
 		},
 		{
 			name: "update middleware", seed: middleware,
 			operation: "UPDATE", table: "middlewares",
-			handler: func(db *database.DB) gin.HandlerFunc { return NewMiddlewareHandler(db.DB).UpdateMiddleware },
+			handler: func(db *database.DB) http.HandlerFunc { return NewMiddlewareHandler(db.DB).UpdateMiddleware },
 			method:  http.MethodPut, body: middlewareBody, params: params("id", "mw-1"),
 		},
 		{
 			name: "delete middleware", seed: middleware,
 			operation: "DELETE", table: "middlewares",
-			handler: func(db *database.DB) gin.HandlerFunc { return NewMiddlewareHandler(db.DB).DeleteMiddleware },
+			handler: func(db *database.DB) http.HandlerFunc { return NewMiddlewareHandler(db.DB).DeleteMiddleware },
 			method:  http.MethodDelete, params: params("id", "mw-1"),
 		},
 	}

@@ -2,11 +2,11 @@ package testutil
 
 import (
 	"io"
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
 
-	"github.com/gin-gonic/gin"
 	"github.com/hhftechnology/middleware-manager/database"
 	"github.com/hhftechnology/middleware-manager/services"
 )
@@ -46,12 +46,11 @@ func NewTestConfigManager(t *testing.T) *services.ConfigManager {
 	return cm
 }
 
-// NewContext returns a Gin test context and recorder.
-func NewContext(t *testing.T, method, path string, body io.Reader) (*gin.Context, *httptest.ResponseRecorder) {
+// NewRequest returns a request for a handler under test and the recorder its
+// response is written to. Path parameters are set on the request with
+// SetPathValue, as the server's router would set them.
+func NewRequest(t *testing.T, method, path string, body io.Reader) (*http.Request, *httptest.ResponseRecorder) {
 	t.Helper()
 
-	rec := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(rec)
-	c.Request = httptest.NewRequest(method, path, body)
-	return c, rec
+	return httptest.NewRequest(method, path, body), httptest.NewRecorder()
 }

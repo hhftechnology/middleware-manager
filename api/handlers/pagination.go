@@ -1,9 +1,9 @@
 package handlers
 
 import (
+	"net/http"
 	"strconv"
 
-	"github.com/gin-gonic/gin"
 	apierrors "github.com/hhftechnology/middleware-manager/api/errors"
 )
 
@@ -34,12 +34,12 @@ const MaxPageSize = 100
 // for ?page=abc, or 100 rows for ?page_size=5000, hides a client's bug and
 // makes two different requests look like the same one in the log. When it
 // returns false it has already answered the request.
-func GetPaginationParams(c *gin.Context) (PaginationParams, bool) {
+func GetPaginationParams(w http.ResponseWriter, r *http.Request) (PaginationParams, bool) {
 	page := 1
-	if raw := c.Query("page"); raw != "" {
+	if raw := r.URL.Query().Get("page"); raw != "" {
 		value, err := strconv.Atoi(raw)
 		if err != nil || value < 1 {
-			apierrors.RespondMessage(c, apierrors.CodeInvalidRequest,
+			apierrors.RespondMessage(w, r, apierrors.CodeInvalidRequest,
 				"The page parameter must be a whole number of 1 or more.", err)
 			return PaginationParams{}, false
 		}
@@ -47,15 +47,15 @@ func GetPaginationParams(c *gin.Context) (PaginationParams, bool) {
 	}
 
 	pageSize := DefaultPageSize
-	if raw := c.Query("page_size"); raw != "" {
+	if raw := r.URL.Query().Get("page_size"); raw != "" {
 		value, err := strconv.Atoi(raw)
 		if err != nil || value < 1 {
-			apierrors.RespondMessage(c, apierrors.CodeInvalidRequest,
+			apierrors.RespondMessage(w, r, apierrors.CodeInvalidRequest,
 				"The page_size parameter must be a whole number of 1 or more.", err)
 			return PaginationParams{}, false
 		}
 		if value > MaxPageSize {
-			apierrors.RespondMessage(c, apierrors.CodeInvalidRequest,
+			apierrors.RespondMessage(w, r, apierrors.CodeInvalidRequest,
 				"The page_size parameter must not exceed "+strconv.Itoa(MaxPageSize)+".", nil)
 			return PaginationParams{}, false
 		}
@@ -86,6 +86,6 @@ func NewPaginatedResponse(data interface{}, total int, params PaginationParams) 
 }
 
 // IsPaginationRequested checks if pagination is requested
-func IsPaginationRequested(c *gin.Context) bool {
-	return c.Query("page") != "" || c.Query("page_size") != ""
+func IsPaginationRequested(r *http.Request) bool {
+	return r.URL.Query().Get("page") != "" || r.URL.Query().Get("page_size") != ""
 }

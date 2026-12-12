@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/gin-gonic/gin"
 	"github.com/hhftechnology/middleware-manager/internal/testutil"
 	"github.com/hhftechnology/middleware-manager/models"
 )
@@ -16,7 +15,6 @@ import (
 // URL, so readiness can be driven either way.
 func newProbeServer(t *testing.T, sourceURL string) *Server {
 	t.Helper()
-	gin.SetMode(gin.TestMode)
 
 	db := testutil.NewTempDB(t)
 	cm := testutil.NewTestConfigManager(t)

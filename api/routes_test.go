@@ -11,7 +11,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gin-gonic/gin"
 	apierrors "github.com/hhftechnology/middleware-manager/api/errors"
 	"github.com/hhftechnology/middleware-manager/internal/testutil"
 )
@@ -28,36 +27,36 @@ type route struct {
 // polls — GET /api/v1/traefik-config and GET /api/traefik-config — and must
 // not change path whatever else does.
 var wantRoutes = []route{
-	{"DELETE", "/api/middlewares/:id"},
+	{"DELETE", "/api/middlewares/{id}"},
 	{"DELETE", "/api/mtls/ca"},
-	{"DELETE", "/api/mtls/clients/:id"},
+	{"DELETE", "/api/mtls/clients/{id}"},
 	{"DELETE", "/api/plugins/remove"},
-	{"DELETE", "/api/resources/:id"},
-	{"DELETE", "/api/resources/:id/external-middlewares/:name"},
-	{"DELETE", "/api/resources/:id/middlewares/:middlewareId"},
-	{"DELETE", "/api/resources/:id/service"},
-	{"DELETE", "/api/services/:id"},
+	{"DELETE", "/api/resources/{id}"},
+	{"DELETE", "/api/resources/{id}/external-middlewares/{name}"},
+	{"DELETE", "/api/resources/{id}/middlewares/{middlewareId}"},
+	{"DELETE", "/api/resources/{id}/service"},
+	{"DELETE", "/api/services/{id}"},
 	{"GET", "/api/datasource"},
 	{"GET", "/api/datasource/active"},
 	{"GET", "/api/middlewares"},
-	{"GET", "/api/middlewares/:id"},
+	{"GET", "/api/middlewares/{id}"},
 	{"GET", "/api/mtls/clients"},
-	{"GET", "/api/mtls/clients/:id"},
-	{"GET", "/api/mtls/clients/:id/download"},
+	{"GET", "/api/mtls/clients/{id}"},
+	{"GET", "/api/mtls/clients/{id}/download"},
 	{"GET", "/api/mtls/config"},
 	{"GET", "/api/mtls/middleware/config"},
 	{"GET", "/api/mtls/plugin/check"},
 	{"GET", "/api/plugins"},
-	{"GET", "/api/plugins/:name/usage"},
+	{"GET", "/api/plugins/{name}/usage"},
 	{"GET", "/api/plugins/catalogue"},
 	{"GET", "/api/plugins/configpath"},
 	{"GET", "/api/resources"},
-	{"GET", "/api/resources/:id"},
-	{"GET", "/api/resources/:id/external-middlewares"},
-	{"GET", "/api/resources/:id/service"},
+	{"GET", "/api/resources/{id}"},
+	{"GET", "/api/resources/{id}/external-middlewares"},
+	{"GET", "/api/resources/{id}/service"},
 	{"GET", "/api/security/config"},
 	{"GET", "/api/services"},
-	{"GET", "/api/services/:id"},
+	{"GET", "/api/services/{id}"},
 	{"GET", "/api/traefik-config"},
 	{"GET", "/api/traefik-config/status"},
 	{"GET", "/api/traefik/data"},
@@ -72,49 +71,48 @@ var wantRoutes = []route{
 	{"GET", "/api/version"},
 	{"GET", "/health"},
 	{"GET", "/ready"},
-	{"POST", "/api/datasource/:name/test"},
+	{"POST", "/api/datasource/{name}/test"},
 	{"POST", "/api/middlewares"},
 	{"POST", "/api/mtls/ca"},
 	{"POST", "/api/mtls/clients"},
 	{"POST", "/api/plugins/install"},
-	{"POST", "/api/resources/:id/external-middlewares"},
-	{"POST", "/api/resources/:id/middlewares"},
-	{"POST", "/api/resources/:id/middlewares/bulk"},
-	{"POST", "/api/resources/:id/service"},
+	{"POST", "/api/resources/{id}/external-middlewares"},
+	{"POST", "/api/resources/{id}/middlewares"},
+	{"POST", "/api/resources/{id}/middlewares/bulk"},
+	{"POST", "/api/resources/{id}/service"},
 	{"POST", "/api/resources/bulk-delete-disabled"},
 	{"POST", "/api/security/check-duplicates"},
 	{"POST", "/api/services"},
 	{"POST", "/api/traefik-config/invalidate"},
 	{"POST", "/api/v1/traefik-config/invalidate"},
-	{"PUT", "/api/datasource/:name"},
+	{"PUT", "/api/datasource/{name}"},
 	{"PUT", "/api/datasource/active"},
-	{"PUT", "/api/middlewares/:id"},
-	{"PUT", "/api/mtls/clients/:id/revoke"},
+	{"PUT", "/api/middlewares/{id}"},
+	{"PUT", "/api/mtls/clients/{id}/revoke"},
 	{"PUT", "/api/mtls/config/path"},
 	{"PUT", "/api/mtls/disable"},
 	{"PUT", "/api/mtls/enable"},
 	{"PUT", "/api/mtls/middleware/config"},
 	{"PUT", "/api/plugins/configpath"},
-	{"PUT", "/api/resources/:id/config/headers"},
-	{"PUT", "/api/resources/:id/config/http"},
-	{"PUT", "/api/resources/:id/config/mtls"},
-	{"PUT", "/api/resources/:id/config/mtlswhitelist"},
-	{"PUT", "/api/resources/:id/config/priority"},
-	{"PUT", "/api/resources/:id/config/secure-headers"},
-	{"PUT", "/api/resources/:id/config/tcp"},
-	{"PUT", "/api/resources/:id/config/tls"},
-	{"PUT", "/api/resources/:id/config/tls-hardening"},
+	{"PUT", "/api/resources/{id}/config/headers"},
+	{"PUT", "/api/resources/{id}/config/http"},
+	{"PUT", "/api/resources/{id}/config/mtls"},
+	{"PUT", "/api/resources/{id}/config/mtlswhitelist"},
+	{"PUT", "/api/resources/{id}/config/priority"},
+	{"PUT", "/api/resources/{id}/config/secure-headers"},
+	{"PUT", "/api/resources/{id}/config/tcp"},
+	{"PUT", "/api/resources/{id}/config/tls"},
+	{"PUT", "/api/resources/{id}/config/tls-hardening"},
 	{"PUT", "/api/security/secure-headers/config"},
 	{"PUT", "/api/security/secure-headers/disable"},
 	{"PUT", "/api/security/secure-headers/enable"},
 	{"PUT", "/api/security/tls-hardening/disable"},
 	{"PUT", "/api/security/tls-hardening/enable"},
-	{"PUT", "/api/services/:id"},
+	{"PUT", "/api/services/{id}"},
 }
 
 func newTestServer(t *testing.T) *Server {
 	t.Helper()
-	gin.SetMode(gin.TestMode)
 	db := testutil.NewTempDB(t)
 	cm := testutil.NewTestConfigManager(t)
 	return NewServer(db, ServerConfig{Port: "0"}, cm, filepath.Join(t.TempDir(), "traefik.yml"))
@@ -124,7 +122,7 @@ func TestRouteTable(t *testing.T) {
 	srv := newTestServer(t)
 
 	registered := map[route]bool{}
-	for _, r := range srv.router.Routes() {
+	for _, r := range srv.routes {
 		registered[route{r.Method, r.Path}] = true
 	}
 
@@ -166,7 +164,7 @@ func TestFrozenContractRoutesAreRegistered(t *testing.T) {
 	srv := newTestServer(t)
 
 	registered := map[route]bool{}
-	for _, r := range srv.router.Routes() {
+	for _, r := range srv.routes {
 		registered[route{r.Method, r.Path}] = true
 	}
 

@@ -5,7 +5,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gin-gonic/gin"
 	"github.com/hhftechnology/middleware-manager/internal/testutil"
 )
 
@@ -36,10 +35,10 @@ func TestHandlersAnswerADatabaseFailure(t *testing.T) {
 
 	tests := []struct {
 		name    string
-		handler gin.HandlerFunc
+		handler http.HandlerFunc
 		method  string
 		body    string
-		params  gin.Params
+		params  pathParams
 		path    string // empty means "/"
 	}{
 		{"list middlewares", middlewares.GetMiddlewares, http.MethodGet, "", nil, ""},
@@ -122,10 +121,10 @@ func TestHandlersReleaseTheirTransaction(t *testing.T) {
 
 	tests := []struct {
 		name    string
-		handler gin.HandlerFunc
+		handler http.HandlerFunc
 		method  string
 		body    string
-		params  gin.Params
+		params  pathParams
 		status  int
 		code    string
 	}{

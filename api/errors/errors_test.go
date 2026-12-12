@@ -1,27 +1,19 @@
 package errors
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
-
-	"github.com/gin-gonic/gin"
 )
 
-func init() {
-	gin.SetMode(gin.TestMode)
-}
-
-// newTestContext returns a context carrying a request, because the envelope
+// newTestContext returns a request and its recorder, because the envelope
 // logs the method and path of the request it is answering.
-func newTestContext() (*gin.Context, *httptest.ResponseRecorder) {
-	w := httptest.NewRecorder()
-	c, _ := gin.CreateTestContext(w)
-	c.Request = httptest.NewRequest(http.MethodGet, "/api/middlewares/abc", nil)
-	return c, w
+func newTestContext() (*http.Request, *httptest.ResponseRecorder) {
+	return httptest.NewRequest(http.MethodGet, "/api/middlewares/abc", nil), httptest.NewRecorder()
 }
 
 func parseResponse(t *testing.T, w *httptest.ResponseRecorder) APIError {
@@ -91,7 +83,7 @@ func TestRespondWritesTheEnvelope(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			c, w := newTestContext()
-			Respond(c, tc.code, nil)
+			Respond(w, c, tc.code, nil)
 
 			if w.Code != tc.status {
 				t.Errorf("HTTP status = %d, want %d", w.Code, tc.status)
@@ -105,9 +97,6 @@ func TestRespondWritesTheEnvelope(t *testing.T) {
 			}
 			if resp.Message != catalogue[tc.code].message {
 				t.Errorf("message = %q, want the catalogue's", resp.Message)
-			}
-			if !c.IsAborted() {
-				t.Error("the request was not aborted, so a handler that forgets to return would answer twice")
 			}
 		})
 	}
@@ -123,16 +112,16 @@ func TestRespondNeverEchoesTheError(t *testing.T) {
 
 	for _, tc := range []struct {
 		name string
-		call func(c *gin.Context)
+		call func(w http.ResponseWriter, c *http.Request)
 	}{
-		{"default message", func(c *gin.Context) { Respond(c, CodeUpstreamUnavailable, wrapped) }},
-		{"caller message", func(c *gin.Context) {
-			RespondMessage(c, CodeInternal, "The request could not be completed.", wrapped)
+		{"default message", func(w http.ResponseWriter, c *http.Request) { Respond(w, c, CodeUpstreamUnavailable, wrapped) }},
+		{"caller message", func(w http.ResponseWriter, c *http.Request) {
+			RespondMessage(w, c, CodeInternal, "The request could not be completed.", wrapped)
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, w := newTestContext()
-			tc.call(c)
+			tc.call(w, c)
 
 			body := w.Body.String()
 			for _, fragment := range []string{secret, "10.1.2.3", "connection refused", "/etc/traefik", "Pangolin"} {
@@ -149,7 +138,7 @@ func TestRespondNeverEchoesTheError(t *testing.T) {
 
 func TestRespondMessageKeepsTheCallersMessage(t *testing.T) {
 	c, w := newTestContext()
-	RespondMessage(c, CodeNotFound, "That middleware does not exist.", nil)
+	RespondMessage(w, c, CodeNotFound, "That middleware does not exist.", nil)
 
 	resp := parseResponse(t, w)
 	if resp.Message != "That middleware does not exist." {
@@ -162,7 +151,7 @@ func TestRespondMessageKeepsTheCallersMessage(t *testing.T) {
 
 func TestRespondMessageFallsBackToTheCatalogue(t *testing.T) {
 	c, w := newTestContext()
-	RespondMessage(c, CodeConflict, "", nil)
+	RespondMessage(w, c, CodeConflict, "", nil)
 
 	if got := parseResponse(t, w).Message; got != catalogue[CodeConflict].message {
 		t.Errorf("message = %q, want the catalogue's %q", got, catalogue[CodeConflict].message)
@@ -171,8 +160,8 @@ func TestRespondMessageFallsBackToTheCatalogue(t *testing.T) {
 
 func TestRespondCarriesTheRequestID(t *testing.T) {
 	c, w := newTestContext()
-	c.Set(RequestIDKey(), "0123456789abcdef")
-	Respond(c, CodeInternal, errors.New("boom"))
+	c = c.WithContext(WithRequestID(c.Context(), "0123456789abcdef"))
+	Respond(w, c, CodeInternal, errors.New("boom"))
 
 	if got := parseResponse(t, w).RequestID; got != "0123456789abcdef" {
 		t.Errorf("request_id = %q, want the id the request carries", got)
@@ -181,7 +170,7 @@ func TestRespondCarriesTheRequestID(t *testing.T) {
 
 func TestRespondWithoutARequestIDOmitsTheField(t *testing.T) {
 	c, w := newTestContext()
-	Respond(c, CodeInternal, nil)
+	Respond(w, c, CodeInternal, nil)
 
 	if strings.Contains(w.Body.String(), "request_id") {
 		t.Errorf("body names request_id with no id to report: %s", w.Body.String())
@@ -192,7 +181,7 @@ func TestRespondWithoutARequestIDOmitsTheField(t *testing.T) {
 // answering with an empty envelope and a zero status.
 func TestRespondWithAnUnknownCodeAnswersInternal(t *testing.T) {
 	c, w := newTestContext()
-	Respond(c, Code("no_such_code"), nil)
+	Respond(w, c, Code("no_such_code"), nil)
 
 	if w.Code != http.StatusInternalServerError {
 		t.Errorf("HTTP status = %d, want %d", w.Code, http.StatusInternalServerError)
@@ -232,26 +221,20 @@ func TestCodeFor(t *testing.T) {
 }
 
 func TestRequestIDFrom(t *testing.T) {
-	t.Run("absent", func(t *testing.T) {
-		c, _ := newTestContext()
-		if got := RequestIDFrom(c); got != "" {
-			t.Errorf("RequestIDFrom = %q, want empty", got)
-		}
-	})
-
-	t.Run("wrong type", func(t *testing.T) {
-		c, _ := newTestContext()
-		c.Set(RequestIDKey(), 42)
-		if got := RequestIDFrom(c); got != "" {
-			t.Errorf("RequestIDFrom = %q, want empty", got)
-		}
-	})
-
-	t.Run("present", func(t *testing.T) {
-		c, _ := newTestContext()
-		c.Set(RequestIDKey(), "abc")
-		if got := RequestIDFrom(c); got != "abc" {
-			t.Errorf("RequestIDFrom = %q, want %q", got, "abc")
-		}
-	})
+	tests := []struct {
+		name string
+		ctx  context.Context
+		want string
+	}{
+		{"absent", context.Background(), ""},
+		{"wrong type", context.WithValue(context.Background(), requestIDKey{}, 42), ""},
+		{"present", WithRequestID(context.Background(), "abc"), "abc"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := RequestIDFrom(tt.ctx); got != tt.want {
+				t.Errorf("RequestIDFrom = %q, want %q", got, tt.want)
+			}
+		})
+	}
 }

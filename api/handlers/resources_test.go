@@ -6,12 +6,10 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gin-gonic/gin"
 	"github.com/hhftechnology/middleware-manager/internal/testutil"
 )
 
 func init() {
-	gin.SetMode(gin.TestMode)
 }
 
 // TestNewResourceHandler tests resource handler creation
@@ -42,8 +40,8 @@ func TestResourceHandler_GetResources(t *testing.T) {
 		VALUES ('res-2', 'pangolin-2', 'test2.example.com', 'svc-2', 'org-1', 'site-1', 'active', 'traefik', 200)
 	`)
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/resources", nil)
-	handler.GetResources(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/resources", nil)
+	handler.GetResources(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -91,8 +89,8 @@ func TestResourceHandler_GetResources_StatusFilter(t *testing.T) {
 			if tt.status != "" {
 				path += "?status=" + tt.status
 			}
-			c, rec := testutil.NewContext(t, http.MethodGet, path, nil)
-			handler.GetResources(c)
+			c, rec := testutil.NewRequest(t, http.MethodGet, path, nil)
+			handler.GetResources(rec, c)
 
 			if rec.Code != http.StatusOK {
 				t.Fatalf("expected 200, got %d", rec.Code)
@@ -122,8 +120,8 @@ func TestResourceHandler_GetResources_SourceTypeFilter(t *testing.T) {
 		VALUES ('res-traefik', 'traefik.example.com', 'svc-2', 'org-1', 'site-1', 'active', 'traefik')
 	`)
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/resources?source_type=pangolin", nil)
-	handler.GetResources(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/resources?source_type=pangolin", nil)
+	handler.GetResources(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", rec.Code)
@@ -154,8 +152,8 @@ func TestResourceHandler_GetResources_Pagination(t *testing.T) {
 		`, "res-"+string(rune('0'+i)), "test"+string(rune('0'+i))+".example.com")
 	}
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/resources?page=1&page_size=2", nil)
-	handler.GetResources(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/resources?page=1&page_size=2", nil)
+	handler.GetResources(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", rec.Code)
@@ -186,9 +184,9 @@ func TestResourceHandler_GetResource(t *testing.T) {
 		VALUES ('test-res-id', 'pangolin-123', 'test.example.com', 'test-service', 'org-1', 'site-1', 'active', 'pangolin', 150)
 	`)
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/resources/test-res-id", nil)
-	c.Params = gin.Params{{Key: "id", Value: "test-res-id"}}
-	handler.GetResource(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/resources/test-res-id", nil)
+	c.SetPathValue("id", "test-res-id")
+	handler.GetResource(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -210,9 +208,9 @@ func TestResourceHandler_GetResource_NotFound(t *testing.T) {
 	db := testutil.NewTempDB(t)
 	handler := NewResourceHandler(db.DB)
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/resources/non-existent", nil)
-	c.Params = gin.Params{{Key: "id", Value: "non-existent"}}
-	handler.GetResource(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/resources/non-existent", nil)
+	c.SetPathValue("id", "non-existent")
+	handler.GetResource(rec, c)
 
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("expected 404, got %d", rec.Code)
@@ -224,9 +222,9 @@ func TestResourceHandler_GetResource_EmptyID(t *testing.T) {
 	db := testutil.NewTempDB(t)
 	handler := NewResourceHandler(db.DB)
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/resources/", nil)
-	c.Params = gin.Params{{Key: "id", Value: ""}}
-	handler.GetResource(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/resources/", nil)
+	c.SetPathValue("id", "")
+	handler.GetResource(rec, c)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("expected 400, got %d", rec.Code)
@@ -243,9 +241,9 @@ func TestResourceHandler_DeleteResource(t *testing.T) {
 		VALUES ('delete-test', 'delete.example.com', 'svc-1', 'org-1', 'site-1', 'disabled', 'manual')
 	`)
 
-	c, rec := testutil.NewContext(t, http.MethodDelete, "/api/resources/delete-test", nil)
-	c.Params = gin.Params{{Key: "id", Value: "delete-test"}}
-	handler.DeleteResource(c)
+	c, rec := testutil.NewRequest(t, http.MethodDelete, "/api/resources/delete-test", nil)
+	c.SetPathValue("id", "delete-test")
+	handler.DeleteResource(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -264,9 +262,9 @@ func TestResourceHandler_DeleteResource_NotFound(t *testing.T) {
 	db := testutil.NewTempDB(t)
 	handler := NewResourceHandler(db.DB)
 
-	c, rec := testutil.NewContext(t, http.MethodDelete, "/api/resources/non-existent", nil)
-	c.Params = gin.Params{{Key: "id", Value: "non-existent"}}
-	handler.DeleteResource(c)
+	c, rec := testutil.NewRequest(t, http.MethodDelete, "/api/resources/non-existent", nil)
+	c.SetPathValue("id", "non-existent")
+	handler.DeleteResource(rec, c)
 
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("expected 404, got %d", rec.Code)
@@ -278,8 +276,8 @@ func TestResourceHandler_GetResources_Empty(t *testing.T) {
 	db := testutil.NewTempDB(t)
 	handler := NewResourceHandler(db.DB)
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/resources", nil)
-	handler.GetResources(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/resources", nil)
+	handler.GetResources(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", rec.Code)
@@ -302,10 +300,10 @@ func TestResourceHandler_AssignExternalMiddleware(t *testing.T) {
 	`)
 
 	body := `{"middleware_name": "my-auth@file", "priority": 150, "provider": "file"}`
-	c, rec := testutil.NewContext(t, http.MethodPost, "/api/resources/ext-res-1/external-middlewares", strings.NewReader(body))
-	c.Request.Header.Set("Content-Type", "application/json")
-	c.Params = gin.Params{{Key: "id", Value: "ext-res-1"}}
-	handler.AssignExternalMiddleware(c)
+	c, rec := testutil.NewRequest(t, http.MethodPost, "/api/resources/ext-res-1/external-middlewares", strings.NewReader(body))
+	c.Header.Set("Content-Type", "application/json")
+	c.SetPathValue("id", "ext-res-1")
+	handler.AssignExternalMiddleware(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -335,10 +333,10 @@ func TestResourceHandler_AssignExternalMiddleware_MissingName(t *testing.T) {
 	`)
 
 	body := `{"priority": 100}`
-	c, rec := testutil.NewContext(t, http.MethodPost, "/api/resources/ext-res-2/external-middlewares", strings.NewReader(body))
-	c.Request.Header.Set("Content-Type", "application/json")
-	c.Params = gin.Params{{Key: "id", Value: "ext-res-2"}}
-	handler.AssignExternalMiddleware(c)
+	c, rec := testutil.NewRequest(t, http.MethodPost, "/api/resources/ext-res-2/external-middlewares", strings.NewReader(body))
+	c.Header.Set("Content-Type", "application/json")
+	c.SetPathValue("id", "ext-res-2")
+	handler.AssignExternalMiddleware(rec, c)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("expected 400, got %d: %s", rec.Code, rec.Body.String())
@@ -356,10 +354,10 @@ func TestResourceHandler_AssignExternalMiddleware_DisabledResource(t *testing.T)
 	`)
 
 	body := `{"middleware_name": "test-mw@file", "priority": 100}`
-	c, rec := testutil.NewContext(t, http.MethodPost, "/api/resources/ext-res-3/external-middlewares", strings.NewReader(body))
-	c.Request.Header.Set("Content-Type", "application/json")
-	c.Params = gin.Params{{Key: "id", Value: "ext-res-3"}}
-	handler.AssignExternalMiddleware(c)
+	c, rec := testutil.NewRequest(t, http.MethodPost, "/api/resources/ext-res-3/external-middlewares", strings.NewReader(body))
+	c.Header.Set("Content-Type", "application/json")
+	c.SetPathValue("id", "ext-res-3")
+	handler.AssignExternalMiddleware(rec, c)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("expected 400, got %d: %s", rec.Code, rec.Body.String())
@@ -380,12 +378,12 @@ func TestResourceHandler_RemoveExternalMiddleware(t *testing.T) {
 		VALUES ('ext-res-4', 'test-mw@file', 100, 'file')
 	`)
 
-	c, rec := testutil.NewContext(t, http.MethodDelete, "/api/resources/ext-res-4/external-middlewares/test-mw@file", nil)
-	c.Params = gin.Params{
+	c, rec := testutil.NewRequest(t, http.MethodDelete, "/api/resources/ext-res-4/external-middlewares/test-mw@file", nil)
+	setPathValues(c, pathParams{
 		{Key: "id", Value: "ext-res-4"},
 		{Key: "name", Value: "test-mw@file"},
-	}
-	handler.RemoveExternalMiddleware(c)
+	})
+	handler.RemoveExternalMiddleware(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -404,12 +402,12 @@ func TestResourceHandler_RemoveExternalMiddleware_NotFound(t *testing.T) {
 	db := testutil.NewTempDB(t)
 	handler := NewResourceHandler(db.DB)
 
-	c, rec := testutil.NewContext(t, http.MethodDelete, "/api/resources/ext-res-5/external-middlewares/nonexistent", nil)
-	c.Params = gin.Params{
+	c, rec := testutil.NewRequest(t, http.MethodDelete, "/api/resources/ext-res-5/external-middlewares/nonexistent", nil)
+	setPathValues(c, pathParams{
 		{Key: "id", Value: "ext-res-5"},
 		{Key: "name", Value: "nonexistent"},
-	}
-	handler.RemoveExternalMiddleware(c)
+	})
+	handler.RemoveExternalMiddleware(rec, c)
 
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("expected 404, got %d: %s", rec.Code, rec.Body.String())
@@ -434,9 +432,9 @@ func TestResourceHandler_GetExternalMiddlewares(t *testing.T) {
 		VALUES ('ext-res-6', 'rate-limit@docker', 100, 'docker')
 	`)
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/resources/ext-res-6/external-middlewares", nil)
-	c.Params = gin.Params{{Key: "id", Value: "ext-res-6"}}
-	handler.GetExternalMiddlewares(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/resources/ext-res-6/external-middlewares", nil)
+	c.SetPathValue("id", "ext-res-6")
+	handler.GetExternalMiddlewares(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -462,9 +460,9 @@ func TestResourceHandler_GetExternalMiddlewares_Empty(t *testing.T) {
 	db := testutil.NewTempDB(t)
 	handler := NewResourceHandler(db.DB)
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/resources/ext-res-empty/external-middlewares", nil)
-	c.Params = gin.Params{{Key: "id", Value: "ext-res-empty"}}
-	handler.GetExternalMiddlewares(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/resources/ext-res-empty/external-middlewares", nil)
+	c.SetPathValue("id", "ext-res-empty")
+	handler.GetExternalMiddlewares(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -494,9 +492,9 @@ func TestResourceHandler_GetResource_IncludesExternalMiddlewares(t *testing.T) {
 		VALUES ('ext-res-7', 'my-plugin@file', 150, 'file')
 	`)
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/resources/ext-res-7", nil)
-	c.Params = gin.Params{{Key: "id", Value: "ext-res-7"}}
-	handler.GetResource(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/resources/ext-res-7", nil)
+	c.SetPathValue("id", "ext-res-7")
+	handler.GetResource(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())

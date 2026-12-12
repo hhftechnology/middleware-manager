@@ -108,8 +108,8 @@ func TestGetPaginationParams(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c, rec := testutil.NewContext(t, http.MethodGet, "/test"+tt.queryString, nil)
-			params, ok := GetPaginationParams(c)
+			c, rec := testutil.NewRequest(t, http.MethodGet, "/test"+tt.queryString, nil)
+			params, ok := GetPaginationParams(rec, c)
 
 			if ok != tt.wantOK {
 				t.Fatalf("accepted = %v, want %v (body: %s)", ok, tt.wantOK, rec.Body.String())
@@ -174,7 +174,7 @@ func TestIsPaginationRequested(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c, _ := testutil.NewContext(t, http.MethodGet, "/test"+tt.queryString, nil)
+			c, _ := testutil.NewRequest(t, http.MethodGet, "/test"+tt.queryString, nil)
 			got := IsPaginationRequested(c)
 
 			if got != tt.want {

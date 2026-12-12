@@ -2,38 +2,35 @@ package api
 
 import (
 	"bytes"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
-	"github.com/gin-gonic/gin"
 	apierrors "github.com/hhftechnology/middleware-manager/api/errors"
+	"github.com/hhftechnology/middleware-manager/internal/httpjson"
 )
 
 // newMiddlewareTestRouter builds a router carrying the cross-cutting
 // middleware and one echo route, so each test exercises the middleware rather
 // than a handler.
-func newMiddlewareTestRouter(t *testing.T) *gin.Engine {
+func newMiddlewareTestRouter(t *testing.T) http.Handler {
 	t.Helper()
-	gin.SetMode(gin.TestMode)
 
-	r := gin.New()
-	r.Use(requestID())
-	r.Use(securityHeaders())
-	r.Use(bodyLimit())
-	r.POST("/api/middlewares", func(c *gin.Context) {
-		body, err := c.GetRawData()
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /api/middlewares", func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
 		if err != nil {
-			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": err.Error()})
+			httpjson.Write(w, http.StatusRequestEntityTooLarge, map[string]string{"error": err.Error()})
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{"read": len(body), "request_id": apierrors.RequestIDFrom(c)})
+		httpjson.Write(w, http.StatusOK, map[string]interface{}{"read": len(body), "request_id": apierrors.RequestIDFrom(r.Context())})
 	})
-	r.GET("/api/middlewares", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{"request_id": apierrors.RequestIDFrom(c)})
+	mux.HandleFunc("GET /api/middlewares", func(w http.ResponseWriter, r *http.Request) {
+		httpjson.Write(w, http.StatusOK, map[string]string{"request_id": apierrors.RequestIDFrom(r.Context())})
 	})
-	return r
+	return chain(mux, requestID, securityHeaders, bodyLimit)
 }
 
 func TestSanitiseRequestID(t *testing.T) {

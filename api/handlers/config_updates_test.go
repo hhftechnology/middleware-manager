@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gin-gonic/gin"
 	"github.com/hhftechnology/middleware-manager/database"
 	"github.com/hhftechnology/middleware-manager/internal/testutil"
 )
@@ -18,17 +17,17 @@ import (
 func TestConfigHandler_UpdatesShareTheirRefusals(t *testing.T) {
 	handlers := []struct {
 		name    string
-		pick    func(*ConfigHandler) gin.HandlerFunc
+		pick    func(*ConfigHandler) http.HandlerFunc
 		valid   string
 		subpath string
 	}{
-		{"router priority", func(h *ConfigHandler) gin.HandlerFunc { return h.UpdateRouterPriority }, `{"router_priority":5}`, "priority"},
-		{"http", func(h *ConfigHandler) gin.HandlerFunc { return h.UpdateHTTPConfig }, `{"entrypoints":"web"}`, "config/http"},
-		{"tls", func(h *ConfigHandler) gin.HandlerFunc { return h.UpdateTLSConfig }, `{"tls_domains":"a.example.com"}`, "config/tls"},
-		{"tcp", func(h *ConfigHandler) gin.HandlerFunc { return h.UpdateTCPConfig }, `{"tcp_enabled":true}`, "config/tcp"},
-		{"mtls", func(h *ConfigHandler) gin.HandlerFunc { return h.UpdateMTLSConfig }, `{"mtls_enabled":false}`, "config/mtls"},
-		{"mtls whitelist", func(h *ConfigHandler) gin.HandlerFunc { return h.UpdateMTLSWhitelistConfig }, `{"reject_message":"no"}`, "config/mtlswhitelist"},
-		{"headers", func(h *ConfigHandler) gin.HandlerFunc { return h.UpdateHeadersConfig }, `{"custom_headers":{"X-A":"1"}}`, "config/headers"},
+		{"router priority", func(h *ConfigHandler) http.HandlerFunc { return h.UpdateRouterPriority }, `{"router_priority":5}`, "priority"},
+		{"http", func(h *ConfigHandler) http.HandlerFunc { return h.UpdateHTTPConfig }, `{"entrypoints":"web"}`, "config/http"},
+		{"tls", func(h *ConfigHandler) http.HandlerFunc { return h.UpdateTLSConfig }, `{"tls_domains":"a.example.com"}`, "config/tls"},
+		{"tcp", func(h *ConfigHandler) http.HandlerFunc { return h.UpdateTCPConfig }, `{"tcp_enabled":true}`, "config/tcp"},
+		{"mtls", func(h *ConfigHandler) http.HandlerFunc { return h.UpdateMTLSConfig }, `{"mtls_enabled":false}`, "config/mtls"},
+		{"mtls whitelist", func(h *ConfigHandler) http.HandlerFunc { return h.UpdateMTLSWhitelistConfig }, `{"reject_message":"no"}`, "config/mtlswhitelist"},
+		{"headers", func(h *ConfigHandler) http.HandlerFunc { return h.UpdateHeadersConfig }, `{"custom_headers":{"X-A":"1"}}`, "config/headers"},
 	}
 	refusals := []struct {
 		name       string

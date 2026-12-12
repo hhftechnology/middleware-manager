@@ -7,8 +7,6 @@ import (
 	"net/http"
 	"testing"
 	"time"
-
-	"github.com/gin-gonic/gin"
 )
 
 // TestServerStopDrainsRequestsInFlight covers what graceful means here: a
@@ -19,10 +17,10 @@ func TestServerStopDrainsRequestsInFlight(t *testing.T) {
 
 	serving := make(chan struct{})
 	release := make(chan struct{})
-	srv.router.GET("/api/slow-for-the-test", func(c *gin.Context) {
+	srv.handle(http.MethodGet, "/api/slow-for-the-test", func(w http.ResponseWriter, _ *http.Request) {
 		close(serving)
 		<-release
-		c.String(http.StatusOK, "finished")
+		_, _ = io.WriteString(w, "finished")
 	})
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")

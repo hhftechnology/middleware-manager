@@ -1,9 +1,9 @@
 package handlers
 
 import (
+	"net/http"
 	"strings"
 
-	"github.com/gin-gonic/gin"
 	apierrors "github.com/hhftechnology/middleware-manager/api/errors"
 	"github.com/hhftechnology/middleware-manager/models"
 )
@@ -28,24 +28,24 @@ const maxParamLength = 128
 //
 // label names the parameter for the person reading the error. It is written
 // into the response, so it must be a literal: the value itself never is.
-func validParam(c *gin.Context, param, label string) (string, bool) {
-	value := c.Param(param)
+func validParam(w http.ResponseWriter, r *http.Request, param, label string) (string, bool) {
+	value := r.PathValue(param)
 	switch {
 	case value == "":
-		apierrors.RespondMessage(c, apierrors.CodeInvalidRequest, label+" is required.", nil)
+		apierrors.RespondMessage(w, r, apierrors.CodeInvalidRequest, label+" is required.", nil)
 		return "", false
 	case len(value) > maxParamLength:
-		apierrors.RespondMessage(c, apierrors.CodeInvalidRequest, label+" is too long.", nil)
+		apierrors.RespondMessage(w, r, apierrors.CodeInvalidRequest, label+" is too long.", nil)
 		return "", false
 	case !isParamSafe(value):
-		apierrors.RespondMessage(c, apierrors.CodeInvalidRequest,
+		apierrors.RespondMessage(w, r, apierrors.CodeInvalidRequest,
 			label+" may hold only letters, digits, '.', '_', '-' and '@'.", nil)
 		return "", false
 	case value == ".", value == "..":
 		// Nothing here is named this, and both are path elements that would
 		// mean something if a future caller joined an identifier onto a
 		// directory. Refusing them keeps that mistake from being reachable.
-		apierrors.RespondMessage(c, apierrors.CodeInvalidRequest, label+" is not a valid identifier.", nil)
+		apierrors.RespondMessage(w, r, apierrors.CodeInvalidRequest, label+" is not a valid identifier.", nil)
 		return "", false
 	}
 	return value, true
@@ -69,13 +69,13 @@ func isParamSafe(value string) bool {
 // closed: this service knows how to speak to Pangolin and to Traefik, and
 // nothing else can be configured, so a name outside the two addresses nothing
 // and is refused before it is looked up or written to a configuration file.
-func validDataSourceName(c *gin.Context) (string, bool) {
-	name := c.Param("name")
+func validDataSourceName(w http.ResponseWriter, r *http.Request) (string, bool) {
+	name := r.PathValue("name")
 	switch models.DataSourceType(name) {
 	case models.PangolinAPI, models.TraefikAPI:
 		return name, true
 	}
-	apierrors.RespondMessage(c, apierrors.CodeNotFound,
+	apierrors.RespondMessage(w, r, apierrors.CodeNotFound,
 		"No such data source. This service knows pangolin and traefik.", nil)
 	return "", false
 }
@@ -88,8 +88,8 @@ func validDataSourceName(c *gin.Context) (string, bool) {
 //
 // allowed is written by the handler and is listed in the error, so every
 // entry must be a literal.
-func validEnumQuery(c *gin.Context, param, fallback string, allowed ...string) (string, bool) {
-	value := c.Query(param)
+func validEnumQuery(w http.ResponseWriter, r *http.Request, param, fallback string, allowed ...string) (string, bool) {
+	value := r.URL.Query().Get(param)
 	if value == "" {
 		return fallback, true
 	}
@@ -98,7 +98,7 @@ func validEnumQuery(c *gin.Context, param, fallback string, allowed ...string) (
 			return value, true
 		}
 	}
-	apierrors.RespondMessage(c, apierrors.CodeInvalidRequest,
+	apierrors.RespondMessage(w, r, apierrors.CodeInvalidRequest,
 		"The "+param+" parameter must be one of: "+strings.Join(allowed, ", ")+".", nil)
 	return "", false
 }

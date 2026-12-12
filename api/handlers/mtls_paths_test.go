@@ -9,7 +9,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gin-gonic/gin"
 	"github.com/hhftechnology/middleware-manager/database"
 	"github.com/hhftechnology/middleware-manager/internal/testutil"
 	"github.com/hhftechnology/middleware-manager/models"
@@ -167,7 +166,7 @@ func TestMTLSHandler_ClientLifecycle(t *testing.T) {
 	})
 
 	t.Run("an id with a path in it is refused by every client endpoint", func(t *testing.T) {
-		for _, endpoint := range []gin.HandlerFunc{handler.GetClient, handler.RevokeClient, handler.DeleteClient} {
+		for _, endpoint := range []http.HandlerFunc{handler.GetClient, handler.RevokeClient, handler.DeleteClient} {
 			wantError(t, call(t, endpoint, http.MethodGet, "/api/mtls/clients/x", "", params("id", "../ca")), http.StatusBadRequest, "invalid_request")
 		}
 	})

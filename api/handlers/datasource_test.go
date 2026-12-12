@@ -7,7 +7,6 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/gin-gonic/gin"
 	"github.com/hhftechnology/middleware-manager/internal/testutil"
 	"github.com/hhftechnology/middleware-manager/models"
 )
@@ -30,8 +29,8 @@ func TestDataSourceHandler_GetDataSources(t *testing.T) {
 	cm := testutil.NewTestConfigManager(t)
 	handler := NewDataSourceHandler(cm, true)
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/datasource", nil)
-	handler.GetDataSources(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/datasource", nil)
+	handler.GetDataSources(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -56,8 +55,8 @@ func TestDataSourceHandler_GetActiveDataSource(t *testing.T) {
 	cm := testutil.NewTestConfigManager(t)
 	handler := NewDataSourceHandler(cm, true)
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/datasource/active", nil)
-	handler.GetActiveDataSource(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/datasource/active", nil)
+	handler.GetActiveDataSource(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -113,8 +112,8 @@ func TestDataSourceHandler_SetActiveDataSource(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c, rec := testutil.NewContext(t, http.MethodPut, "/api/datasource/active", bytes.NewBufferString(tt.body))
-			handler.SetActiveDataSource(c)
+			c, rec := testutil.NewRequest(t, http.MethodPut, "/api/datasource/active", bytes.NewBufferString(tt.body))
+			handler.SetActiveDataSource(rec, c)
 
 			if rec.Code != tt.wantStatus {
 				t.Errorf("expected %d, got %d: %s", tt.wantStatus, rec.Code, rec.Body.String())
@@ -129,8 +128,8 @@ func TestDataSourceHandler_SetActiveDataSource_Response(t *testing.T) {
 	handler := NewDataSourceHandler(cm, true)
 
 	body := bytes.NewBufferString(`{"name": "traefik"}`)
-	c, rec := testutil.NewContext(t, http.MethodPut, "/api/datasource/active", body)
-	handler.SetActiveDataSource(c)
+	c, rec := testutil.NewRequest(t, http.MethodPut, "/api/datasource/active", body)
+	handler.SetActiveDataSource(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", rec.Code)
@@ -161,9 +160,9 @@ func TestDataSourceHandler_UpdateDataSource(t *testing.T) {
 		"skip_tls_verify": true
 	}`)
 
-	c, rec := testutil.NewContext(t, http.MethodPut, "/api/datasource/traefik", body)
-	c.Params = gin.Params{{Key: "name", Value: "traefik"}}
-	handler.UpdateDataSource(c)
+	c, rec := testutil.NewRequest(t, http.MethodPut, "/api/datasource/traefik", body)
+	c.SetPathValue("name", "traefik")
+	handler.UpdateDataSource(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -185,9 +184,9 @@ func TestDataSourceHandler_UpdateDataSource_EmptyName(t *testing.T) {
 	handler := NewDataSourceHandler(cm, true)
 
 	body := bytes.NewBufferString(`{"type": "traefik", "url": "http://localhost:8080"}`)
-	c, rec := testutil.NewContext(t, http.MethodPut, "/api/datasource/", body)
-	c.Params = gin.Params{{Key: "name", Value: ""}}
-	handler.UpdateDataSource(c)
+	c, rec := testutil.NewRequest(t, http.MethodPut, "/api/datasource/", body)
+	c.SetPathValue("name", "")
+	handler.UpdateDataSource(rec, c)
 
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("expected 404, got %d", rec.Code)
@@ -200,9 +199,9 @@ func TestDataSourceHandler_UpdateDataSource_InvalidJSON(t *testing.T) {
 	handler := NewDataSourceHandler(cm, true)
 
 	body := bytes.NewBufferString(`{invalid json}`)
-	c, rec := testutil.NewContext(t, http.MethodPut, "/api/datasource/traefik", body)
-	c.Params = gin.Params{{Key: "name", Value: "traefik"}}
-	handler.UpdateDataSource(c)
+	c, rec := testutil.NewRequest(t, http.MethodPut, "/api/datasource/traefik", body)
+	c.SetPathValue("name", "traefik")
+	handler.UpdateDataSource(rec, c)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("expected 400, got %d", rec.Code)
@@ -215,9 +214,9 @@ func TestDataSourceHandler_TestDataSourceConnection_EmptyName(t *testing.T) {
 	cm := testutil.NewTestConfigManager(t)
 	handler := NewDataSourceHandler(cm, true)
 
-	c, rec := testutil.NewContext(t, http.MethodPost, "/api/datasource/test/", nil)
-	c.Params = gin.Params{{Key: "name", Value: ""}}
-	handler.TestDataSourceConnection(c)
+	c, rec := testutil.NewRequest(t, http.MethodPost, "/api/datasource/test/", nil)
+	c.SetPathValue("name", "")
+	handler.TestDataSourceConnection(rec, c)
 
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("expected 404, got %d", rec.Code)
@@ -229,9 +228,9 @@ func TestDataSourceHandler_TestDataSourceConnection_NotFound(t *testing.T) {
 	cm := testutil.NewTestConfigManager(t)
 	handler := NewDataSourceHandler(cm, true)
 
-	c, rec := testutil.NewContext(t, http.MethodPost, "/api/datasource/test/nonexistent", nil)
-	c.Params = gin.Params{{Key: "name", Value: "nonexistent"}}
-	handler.TestDataSourceConnection(c)
+	c, rec := testutil.NewRequest(t, http.MethodPost, "/api/datasource/test/nonexistent", nil)
+	c.SetPathValue("name", "nonexistent")
+	handler.TestDataSourceConnection(rec, c)
 
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("expected 404, got %d", rec.Code)
@@ -244,7 +243,6 @@ func TestDataSourceHandler_TestDataSourceConnection_NotFound(t *testing.T) {
 // transport state, and the handler delegates to the config manager so the test
 // reaches the data source exactly the way real traffic does.
 func TestDataSourceHandler_TestDataSourceConnection(t *testing.T) {
-	gin.SetMode(gin.TestMode)
 
 	reachable := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -307,11 +305,11 @@ func TestDataSourceHandler_TestDataSourceConnection(t *testing.T) {
 			if err != nil {
 				t.Fatalf("marshal body: %v", err)
 			}
-			c, rec := testutil.NewContext(t, http.MethodPost, "/api/datasource/"+tt.sourceName+"/test", bytes.NewReader(payload))
-			c.Request.Header.Set("Content-Type", "application/json")
-			c.Params = gin.Params{{Key: "name", Value: tt.sourceName}}
+			c, rec := testutil.NewRequest(t, http.MethodPost, "/api/datasource/"+tt.sourceName+"/test", bytes.NewReader(payload))
+			c.Header.Set("Content-Type", "application/json")
+			c.SetPathValue("name", tt.sourceName)
 
-			handler.TestDataSourceConnection(c)
+			handler.TestDataSourceConnection(rec, c)
 
 			if rec.Code != tt.wantStatus {
 				t.Fatalf("status = %d, want %d: %s", rec.Code, tt.wantStatus, rec.Body.String())
@@ -337,15 +335,14 @@ func TestDataSourceHandler_TestDataSourceConnection(t *testing.T) {
 // TestDataSourceHandler_TestDataSourceConnectionUnknownName covers an empty
 // body, which means "test the source already stored under this name".
 func TestDataSourceHandler_TestDataSourceConnectionUnknownName(t *testing.T) {
-	gin.SetMode(gin.TestMode)
 
 	cm := testutil.NewTestConfigManager(t)
 	handler := NewDataSourceHandler(cm, true)
 
-	c, rec := testutil.NewContext(t, http.MethodPost, "/api/datasource/absent/test", nil)
-	c.Params = gin.Params{{Key: "name", Value: "absent"}}
+	c, rec := testutil.NewRequest(t, http.MethodPost, "/api/datasource/absent/test", nil)
+	c.SetPathValue("name", "absent")
 
-	handler.TestDataSourceConnection(c)
+	handler.TestDataSourceConnection(rec, c)
 
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status = %d, want %d: %s", rec.Code, http.StatusNotFound, rec.Body.String())
@@ -357,7 +354,6 @@ func TestDataSourceHandler_TestDataSourceConnectionUnknownName(t *testing.T) {
 // a request body is attacker-controllable, and a request issued to it comes
 // from inside the network this service runs in.
 func TestDataSourceHandler_RefusesLocalTargets(t *testing.T) {
-	gin.SetMode(gin.TestMode)
 
 	refused := []struct{ name, url string }{
 		{"loopback", "http://127.0.0.1:8080"},
@@ -378,9 +374,9 @@ func TestDataSourceHandler_RefusesLocalTargets(t *testing.T) {
 			}
 
 			body, _ := json.Marshal(map[string]interface{}{"type": "traefik", "url": tc.url})
-			c, rec := testutil.NewContext(t, http.MethodPut, "/api/datasource/traefik", bytes.NewReader(body))
-			c.Params = gin.Params{{Key: "name", Value: "traefik"}}
-			handler.UpdateDataSource(c)
+			c, rec := testutil.NewRequest(t, http.MethodPut, "/api/datasource/traefik", bytes.NewReader(body))
+			c.SetPathValue("name", "traefik")
+			handler.UpdateDataSource(rec, c)
 
 			if rec.Code != http.StatusBadRequest {
 				t.Fatalf("UpdateDataSource with %s = %d, want 400: %s", tc.url, rec.Code, rec.Body.String())
@@ -398,9 +394,9 @@ func TestDataSourceHandler_RefusesLocalTargets(t *testing.T) {
 			}
 
 			// The test endpoint refuses the same address without calling it.
-			cTest, recTest := testutil.NewContext(t, http.MethodPost, "/api/datasource/traefik/test", bytes.NewReader(body))
-			cTest.Params = gin.Params{{Key: "name", Value: "traefik"}}
-			handler.TestDataSourceConnection(cTest)
+			cTest, recTest := testutil.NewRequest(t, http.MethodPost, "/api/datasource/traefik/test", bytes.NewReader(body))
+			cTest.SetPathValue("name", "traefik")
+			handler.TestDataSourceConnection(recTest, cTest)
 			if recTest.Code != http.StatusBadRequest {
 				t.Fatalf("TestDataSourceConnection with %s = %d, want 400: %s", tc.url, recTest.Code, recTest.Body.String())
 			}
@@ -418,15 +414,14 @@ func TestDataSourceHandler_RefusesLocalTargets(t *testing.T) {
 // TestDataSourceHandler_AllowsLocalTargetsWhenConfigured covers the opt-in a
 // deployment on the host network needs.
 func TestDataSourceHandler_AllowsLocalTargetsWhenConfigured(t *testing.T) {
-	gin.SetMode(gin.TestMode)
 
 	cm := testutil.NewTestConfigManager(t)
 	handler := NewDataSourceHandler(cm, true)
 
 	body, _ := json.Marshal(map[string]interface{}{"type": "traefik", "url": "http://127.0.0.1:8080"})
-	c, rec := testutil.NewContext(t, http.MethodPut, "/api/datasource/traefik", bytes.NewReader(body))
-	c.Params = gin.Params{{Key: "name", Value: "traefik"}}
-	handler.UpdateDataSource(c)
+	c, rec := testutil.NewRequest(t, http.MethodPut, "/api/datasource/traefik", bytes.NewReader(body))
+	c.SetPathValue("name", "traefik")
+	handler.UpdateDataSource(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("UpdateDataSource = %d, want 200: %s", rec.Code, rec.Body.String())
@@ -444,7 +439,6 @@ func TestDataSourceHandler_AllowsLocalTargetsWhenConfigured(t *testing.T) {
 // this API is never handed back, and that one already stored is not lost by an
 // update that has no copy of it to send.
 func TestDataSourceHandler_SecretsAreWriteOnly(t *testing.T) {
-	gin.SetMode(gin.TestMode)
 
 	cm := testutil.NewTestConfigManager(t)
 	handler := NewDataSourceHandler(cm, true)
@@ -460,9 +454,9 @@ func TestDataSourceHandler_SecretsAreWriteOnly(t *testing.T) {
 		"basic_auth":   map[string]string{"username": "admin", "password": password},
 		"bearer_token": token,
 	})
-	c, rec := testutil.NewContext(t, http.MethodPut, "/api/datasource/pangolin", bytes.NewReader(body))
-	c.Params = gin.Params{{Key: "name", Value: "pangolin"}}
-	handler.UpdateDataSource(c)
+	c, rec := testutil.NewRequest(t, http.MethodPut, "/api/datasource/pangolin", bytes.NewReader(body))
+	c.SetPathValue("name", "pangolin")
+	handler.UpdateDataSource(rec, c)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("UpdateDataSource = %d, want 200: %s", rec.Code, rec.Body.String())
 	}
@@ -479,12 +473,12 @@ func TestDataSourceHandler_SecretsAreWriteOnly(t *testing.T) {
 	// Not returned, by any of the three endpoints that answer with a config.
 	responses := map[string]*httptest.ResponseRecorder{"update": rec}
 
-	cActive, recActive := testutil.NewContext(t, http.MethodGet, "/api/datasource/active", nil)
-	handler.GetActiveDataSource(cActive)
+	cActive, recActive := testutil.NewRequest(t, http.MethodGet, "/api/datasource/active", nil)
+	handler.GetActiveDataSource(recActive, cActive)
 	responses["active"] = recActive
 
-	cList, recList := testutil.NewContext(t, http.MethodGet, "/api/datasource", nil)
-	handler.GetDataSources(cList)
+	cList, recList := testutil.NewRequest(t, http.MethodGet, "/api/datasource", nil)
+	handler.GetDataSources(recList, cList)
 	responses["list"] = recList
 
 	for name, recorded := range responses {
@@ -504,9 +498,9 @@ func TestDataSourceHandler_SecretsAreWriteOnly(t *testing.T) {
 		"url":        "http://pangolin.example.com:3002/api/v1",
 		"basic_auth": map[string]string{"username": "admin", "password": ""},
 	})
-	cNext, recNext := testutil.NewContext(t, http.MethodPut, "/api/datasource/pangolin", bytes.NewReader(nextBody))
-	cNext.Params = gin.Params{{Key: "name", Value: "pangolin"}}
-	handler.UpdateDataSource(cNext)
+	cNext, recNext := testutil.NewRequest(t, http.MethodPut, "/api/datasource/pangolin", bytes.NewReader(nextBody))
+	cNext.SetPathValue("name", "pangolin")
+	handler.UpdateDataSource(recNext, cNext)
 	if recNext.Code != http.StatusOK {
 		t.Fatalf("second UpdateDataSource = %d, want 200: %s", recNext.Code, recNext.Body.String())
 	}

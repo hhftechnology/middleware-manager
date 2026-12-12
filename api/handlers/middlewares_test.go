@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/gin-gonic/gin"
 	"github.com/hhftechnology/middleware-manager/database"
 	"github.com/hhftechnology/middleware-manager/internal/testutil"
 )
@@ -41,8 +40,8 @@ func TestMiddlewareHandler_GetMiddlewares(t *testing.T) {
 		VALUES ('mw-2', 'custom-headers', 'headers', '{"customRequestHeaders":{"X-Custom":"value"}}')
 	`)
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/middlewares", nil)
-	handler.GetMiddlewares(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/middlewares", nil)
+	handler.GetMiddlewares(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -71,8 +70,8 @@ func TestMiddlewareHandler_GetMiddlewares_Pagination(t *testing.T) {
 		`, "mw-"+string(rune('0'+i)), "middleware-"+string(rune('0'+i)))
 	}
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/middlewares?page=1&page_size=2", nil)
-	handler.GetMiddlewares(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/middlewares?page=1&page_size=2", nil)
+	handler.GetMiddlewares(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", rec.Code)
@@ -103,9 +102,9 @@ func TestMiddlewareHandler_GetMiddleware(t *testing.T) {
 		VALUES ('test-mw-id', 'test-middleware', 'headers', '{"customRequestHeaders":{"X-Test":"1"}}')
 	`)
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/middlewares/test-mw-id", nil)
-	c.Params = gin.Params{{Key: "id", Value: "test-mw-id"}}
-	handler.GetMiddleware(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/middlewares/test-mw-id", nil)
+	c.SetPathValue("id", "test-mw-id")
+	handler.GetMiddleware(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -127,9 +126,9 @@ func TestMiddlewareHandler_GetMiddleware_NotFound(t *testing.T) {
 	db := testutil.NewTempDB(t)
 	handler := NewMiddlewareHandler(db.DB)
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/middlewares/non-existent", nil)
-	c.Params = gin.Params{{Key: "id", Value: "non-existent"}}
-	handler.GetMiddleware(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/middlewares/non-existent", nil)
+	c.SetPathValue("id", "non-existent")
+	handler.GetMiddleware(rec, c)
 
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("expected 404, got %d", rec.Code)
@@ -141,9 +140,9 @@ func TestMiddlewareHandler_GetMiddleware_EmptyID(t *testing.T) {
 	db := testutil.NewTempDB(t)
 	handler := NewMiddlewareHandler(db.DB)
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/middlewares/", nil)
-	c.Params = gin.Params{{Key: "id", Value: ""}}
-	handler.GetMiddleware(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/middlewares/", nil)
+	c.SetPathValue("id", "")
+	handler.GetMiddleware(rec, c)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("expected 400, got %d", rec.Code)
@@ -163,8 +162,8 @@ func TestMiddlewareHandler_CreateMiddleware(t *testing.T) {
 		}
 	}`)
 
-	c, rec := testutil.NewContext(t, http.MethodPost, "/api/middlewares", body)
-	handler.CreateMiddleware(c)
+	c, rec := testutil.NewRequest(t, http.MethodPost, "/api/middlewares", body)
+	handler.CreateMiddleware(rec, c)
 
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("expected 201, got %d: %s", rec.Code, rec.Body.String())
@@ -192,8 +191,8 @@ func TestMiddlewareHandler_CreateMiddleware_InvalidType(t *testing.T) {
 		"config": {}
 	}`)
 
-	c, rec := testutil.NewContext(t, http.MethodPost, "/api/middlewares", body)
-	handler.CreateMiddleware(c)
+	c, rec := testutil.NewRequest(t, http.MethodPost, "/api/middlewares", body)
+	handler.CreateMiddleware(rec, c)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("expected 400, got %d", rec.Code)
@@ -211,8 +210,8 @@ func TestMiddlewareHandler_CreateMiddleware_ValidationError(t *testing.T) {
 		"config": {}
 	}`)
 
-	c, rec := testutil.NewContext(t, http.MethodPost, "/api/middlewares", body)
-	handler.CreateMiddleware(c)
+	c, rec := testutil.NewRequest(t, http.MethodPost, "/api/middlewares", body)
+	handler.CreateMiddleware(rec, c)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("expected 400, got %d", rec.Code)
@@ -236,9 +235,9 @@ func TestMiddlewareHandler_UpdateMiddleware(t *testing.T) {
 		"config": {"customRequestHeaders": {"X-Updated": "true"}}
 	}`)
 
-	c, rec := testutil.NewContext(t, http.MethodPut, "/api/middlewares/update-test", body)
-	c.Params = gin.Params{{Key: "id", Value: "update-test"}}
-	handler.UpdateMiddleware(c)
+	c, rec := testutil.NewRequest(t, http.MethodPut, "/api/middlewares/update-test", body)
+	c.SetPathValue("id", "update-test")
+	handler.UpdateMiddleware(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -262,9 +261,9 @@ func TestMiddlewareHandler_DeleteMiddleware(t *testing.T) {
 		VALUES ('delete-test', 'delete-me', 'headers', '{}')
 	`)
 
-	c, rec := testutil.NewContext(t, http.MethodDelete, "/api/middlewares/delete-test", nil)
-	c.Params = gin.Params{{Key: "id", Value: "delete-test"}}
-	handler.DeleteMiddleware(c)
+	c, rec := testutil.NewRequest(t, http.MethodDelete, "/api/middlewares/delete-test", nil)
+	c.SetPathValue("id", "delete-test")
+	handler.DeleteMiddleware(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -303,9 +302,9 @@ func TestMiddlewareHandler_DeleteMiddleware_NotFound(t *testing.T) {
 
 	handler := NewMiddlewareHandler(db.DB)
 
-	c, rec := testutil.NewContext(t, http.MethodDelete, "/api/middlewares/non-existent", nil)
-	c.Params = gin.Params{{Key: "id", Value: "non-existent"}}
-	handler.DeleteMiddleware(c)
+	c, rec := testutil.NewRequest(t, http.MethodDelete, "/api/middlewares/non-existent", nil)
+	c.SetPathValue("id", "non-existent")
+	handler.DeleteMiddleware(rec, c)
 
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("expected 404, got %d", rec.Code)
@@ -317,8 +316,8 @@ func TestMiddlewareHandler_GetMiddlewares_Empty(t *testing.T) {
 	db := testutil.NewTempDB(t)
 	handler := NewMiddlewareHandler(db.DB)
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/middlewares", nil)
-	handler.GetMiddlewares(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/middlewares", nil)
+	handler.GetMiddlewares(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", rec.Code)
@@ -343,8 +342,8 @@ func TestMiddlewareHandler_GetMiddlewares_ConfigParsing(t *testing.T) {
 		VALUES ('mw-config', 'config-test', 'rateLimit', '{"average":100,"burst":50,"period":"1s"}')
 	`)
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/middlewares", nil)
-	handler.GetMiddlewares(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/middlewares", nil)
+	handler.GetMiddlewares(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", rec.Code)
@@ -410,8 +409,8 @@ func TestMiddlewareHandler_ValidMiddlewareTypes(t *testing.T) {
 				"config": {}
 			}`)
 
-			c, rec := testutil.NewContext(t, http.MethodPost, "/api/middlewares", body)
-			handler.CreateMiddleware(c)
+			c, rec := testutil.NewRequest(t, http.MethodPost, "/api/middlewares", body)
+			handler.CreateMiddleware(rec, c)
 
 			if rec.Code != http.StatusCreated {
 				t.Errorf("expected 201 for type %s, got %d: %s", mwType, rec.Code, rec.Body.String())

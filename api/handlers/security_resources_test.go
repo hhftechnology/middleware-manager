@@ -5,7 +5,6 @@ import (
 	"net/url"
 	"testing"
 
-	"github.com/gin-gonic/gin"
 	"github.com/hhftechnology/middleware-manager/internal/testutil"
 	"github.com/hhftechnology/middleware-manager/models"
 )
@@ -171,11 +170,11 @@ func TestSecurityHandler_GlobalSwitches(t *testing.T) {
 func TestSecurityHandler_ResourceSwitchesRefused(t *testing.T) {
 	tests := []struct {
 		name   string
-		pick   func(*SecurityHandler) func(*gin.Context)
+		pick   func(*SecurityHandler) http.HandlerFunc
 		column string
 	}{
-		{"tls hardening", func(h *SecurityHandler) func(*gin.Context) { return h.UpdateResourceTLSHardening }, "tls_hardening_enabled"},
-		{"secure headers", func(h *SecurityHandler) func(*gin.Context) { return h.UpdateResourceSecureHeaders }, "secure_headers_enabled"},
+		{"tls hardening", func(h *SecurityHandler) http.HandlerFunc { return h.UpdateResourceTLSHardening }, "tls_hardening_enabled"},
+		{"secure headers", func(h *SecurityHandler) http.HandlerFunc { return h.UpdateResourceSecureHeaders }, "secure_headers_enabled"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

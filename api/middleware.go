@@ -6,19 +6,25 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/gin-gonic/gin"
 	apierrors "github.com/hhftechnology/middleware-manager/api/errors"
 )
+
+// middleware wraps a handler with behaviour every request shares.
+type middleware func(http.Handler) http.Handler
+
+// chain applies middlewares so that the first one listed is the outermost:
+// it sees the request first and the response last.
+func chain(h http.Handler, middlewares ...middleware) http.Handler {
+	for i := len(middlewares) - 1; i >= 0; i-- {
+		h = middlewares[i](h)
+	}
+	return h
+}
 
 // requestIDHeader is both read and written: a reverse proxy in front of this
 // service usually sets one, and correlating its logs with these needs the same
 // value rather than a second one.
 const requestIDHeader = "X-Request-ID"
-
-// requestIDKey is where the id lives on the gin context, for handlers and the
-// logger to read. api/errors owns the name: the error envelope writes the id
-// into every error body, and it must do so without importing this package.
-var requestIDKey = apierrors.RequestIDKey()
 
 // maxRequestIDLength caps what is accepted from a caller. An id is echoed into
 // response headers and log lines, so an unbounded one is a way to write
@@ -41,16 +47,19 @@ const bodyLimitUpload = 8 << 20
 // the characters an id can be made of, because it is written into response
 // headers and log lines: a newline in it would split a log line in two, and a
 // control character would be passed through to anything reading the header.
-func requestID() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		id := sanitiseRequestID(c.GetHeader(requestIDHeader))
+//
+// The id is carried on the request's context, where api/errors reads it: the
+// error envelope writes it into every error body without importing this
+// package.
+func requestID(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id := sanitiseRequestID(r.Header.Get(requestIDHeader))
 		if id == "" {
 			id = newRequestID()
 		}
-		c.Set(requestIDKey, id)
-		c.Writer.Header().Set(requestIDHeader, id)
-		c.Next()
-	}
+		w.Header().Set(requestIDHeader, id)
+		next.ServeHTTP(w, r.WithContext(apierrors.WithRequestID(r.Context(), id)))
+	})
 }
 
 // sanitiseRequestID keeps only characters that are safe in a header and a log
@@ -101,7 +110,7 @@ func newRequestID() string {
 // with the application, and connections back to this origin only. There is no
 // unsafe-eval, nothing is loaded from a CDN, and no plugin or object is
 // allowed to load at all.
-func securityHeaders() gin.HandlerFunc {
+func securityHeaders(next http.Handler) http.Handler {
 	const policy = "default-src 'self'; " +
 		"script-src 'self'; " +
 		"style-src 'self' 'unsafe-inline'; " +
@@ -113,16 +122,16 @@ func securityHeaders() gin.HandlerFunc {
 		"form-action 'self'; " +
 		"frame-ancestors 'none'"
 
-	return func(c *gin.Context) {
-		h := c.Writer.Header()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
 		h.Set("X-Content-Type-Options", "nosniff")
 		h.Set("X-Frame-Options", "DENY")
 		h.Set("Referrer-Policy", "no-referrer")
 		h.Set("Cross-Origin-Opener-Policy", "same-origin")
 		h.Set("Cross-Origin-Resource-Policy", "same-origin")
 		h.Set("Content-Security-Policy", policy)
-		c.Next()
-	}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // bodyLimit caps how much of a request body the server will read.
@@ -131,13 +140,13 @@ func securityHeaders() gin.HandlerFunc {
 // and no authentication stands between a caller and that. http.MaxBytesReader
 // stops the read at the limit, so a handler decoding the body fails instead of
 // buffering an unbounded amount of memory.
-func bodyLimit() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		if c.Request.Body != nil {
-			c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, bodyLimitFor(c.Request.URL.Path))
+func bodyLimit(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Body != nil {
+			r.Body = http.MaxBytesReader(w, r.Body, bodyLimitFor(r.URL.Path))
 		}
-		c.Next()
-	}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // bodyLimitFor returns the cap for a path. The larger cap is given only to the
