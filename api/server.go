@@ -64,6 +64,9 @@ type ServerConfig struct {
 	// PluginCatalogueURL is where the plugin catalogue is read. Empty means
 	// the public Traefik catalogue.
 	PluginCatalogueURL string
+	// FileConfigEnabled is true when the file writer also declares this
+	// service's middlewares on Traefik's file provider.
+	FileConfigEnabled bool
 }
 
 // NewServer creates a new API server
@@ -116,6 +119,7 @@ func NewServer(dbWrapper *database.DB, config ServerConfig, configManager *servi
 
 	// Initialize ConfigProxy for Traefik config proxying
 	configProxy := services.NewConfigProxy(dbWrapper, configManager, config.PangolinURL)
+	configProxy.SetFileConfigEnabled(config.FileConfigEnabled)
 	proxyHandler := handlers.NewProxyHandler(configProxy)
 
 	// Setup server with all handlers

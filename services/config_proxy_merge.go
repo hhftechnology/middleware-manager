@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"strings"
 
 	"github.com/hhftechnology/middleware-manager/models"
 )
@@ -144,6 +145,9 @@ func (cp *ConfigProxy) applyMiddlewares(config *ProxiedTraefikConfig, state *mer
 		if !state.add(config.HTTP.Middlewares, objectKindMiddleware, rec.ObjectName, "", middlewareEntryFor(rec, index)) {
 			continue
 		}
+		if !cp.fileConfig {
+			warnFileReferences(state, rec, index)
+		}
 
 		if shouldLog() {
 			log.Printf("Added middleware %s [%s] (%s) to config as %q", rec.Name, rec.ID, rec.Type, rec.ObjectName)
@@ -151,6 +155,31 @@ func (cp *ConfigProxy) applyMiddlewares(config *ProxiedTraefikConfig, state *mer
 	}
 
 	return nil
+}
+
+// warnFileReferences reports each member of a chain that names one of this
+// service's middlewares on Traefik's file provider. With file output off this
+// service serves its middlewares on the HTTP provider only, so Traefik finds
+// no "<name>@file" and drops every router that uses the chain. The reference
+// is still served as written, because a file provider the operator runs may
+// declare that name.
+func warnFileReferences(state *mergeState, rec middlewareRecord, index map[string]string) {
+	seen := map[string]struct{}{}
+	for _, ref := range chainReferences(rec) {
+		name, onFile := strings.CutSuffix(ref, "@file")
+		objectName, ours := index[name]
+		if _, done := seen[ref]; !onFile || !ours || done {
+			continue
+		}
+		seen[ref] = struct{}{}
+		state.warn(ProxyWarning{
+			Middleware: rec.ObjectName,
+			Code:       warnFileReference,
+			Message: fmt.Sprintf("Chain %q lists %q. This service serves that middleware as %q, and file output is off, "+
+				"so Traefik drops the routers using this chain unless your own file provider declares %q. "+
+				"Remove the @file suffix to use this service's middleware.", rec.Name, ref, objectName+"@http", name),
+		})
+	}
 }
 
 // applyServices adds the custom services in allowedIDs to the config.

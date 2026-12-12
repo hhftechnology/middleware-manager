@@ -174,6 +174,7 @@ func Run(ctx context.Context, cfg Config, listener net.Listener) error {
 		AllowLocalDataSources: cfg.AllowLocalDataSources,
 		MTLSCertsRoot:         cfg.MTLSCertsRoot,
 		PluginCatalogueURL:    cfg.PluginCatalogueURL,
+		FileConfigEnabled:     cfg.EnableFileConfig,
 	}, configManager, cfg.TraefikStaticConfigPath)
 	serverStopped := make(chan error, 1)
 	go func() { serverStopped <- server.Serve(listener) }()

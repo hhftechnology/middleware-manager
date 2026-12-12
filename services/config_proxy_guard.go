@@ -18,6 +18,7 @@ const (
 	warnUpstreamTLS      = "upstream_tls_options"
 	warnRouterWithoutTLS = "router_without_tls"
 	warnNameInUse        = "name_in_use"
+	warnFileReference    = "file_provider_reference"
 	objectKindMiddleware = "middleware"
 	objectKindService    = "service"
 	objectKindTLSOption  = "TLS option"
@@ -121,6 +122,9 @@ func (s *mergeState) sortedWarnings() []ProxyWarning {
 		}
 		if a.Router != b.Router {
 			return a.Router < b.Router
+		}
+		if a.Middleware != b.Middleware {
+			return a.Middleware < b.Middleware
 		}
 		return a.Code < b.Code
 	})

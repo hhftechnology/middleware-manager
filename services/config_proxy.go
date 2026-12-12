@@ -63,6 +63,9 @@ type ConfigProxy struct {
 	configManager *ConfigManager
 	pangolinURL   string
 	httpClient    *http.Client
+	// fileConfig is true when the file writer also declares this service's
+	// middlewares on Traefik's file provider, so "<name>@file" resolves.
+	fileConfig bool
 
 	// Caching
 	cache         *ProxiedTraefikConfig
@@ -349,8 +352,15 @@ func (cp *ConfigProxy) pruneEmptySections(config *ProxiedTraefikConfig) {
 type ProxyWarning struct {
 	ResourceID string `json:"resource_id,omitempty"`
 	Router     string `json:"router,omitempty"`
+	Middleware string `json:"middleware,omitempty"`
 	Code       string `json:"code"`
 	Message    string `json:"message"`
+}
+
+// SetFileConfigEnabled records whether the file writer runs beside the proxy.
+// It is set once, before the proxy serves its first request.
+func (cp *ConfigProxy) SetFileConfigEnabled(enabled bool) {
+	cp.fileConfig = enabled
 }
 
 // Warnings returns the overrides the last merge left out.

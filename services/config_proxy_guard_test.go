@@ -9,10 +9,13 @@ import (
 
 // TestMergeStateOrdersWarnings checks that warnings come out in one order for
 // one configuration, by resource, then router, then code, so the status
-// endpoint does not reshuffle its list between polls.
+// endpoint does not reshuffle its list between polls. A warning about a
+// middleware, which names no resource, sorts by the middleware's name.
 func TestMergeStateOrdersWarnings(t *testing.T) {
 	want := []ProxyWarning{
 		{Code: warnNameInUse},
+		{Middleware: "a-chain", Code: warnFileReference},
+		{Middleware: "b-chain", Code: warnFileReference},
 		{ResourceID: "res-1", Router: "a", Code: warnPangolinMTLS},
 		{ResourceID: "res-1", Router: "a", Code: warnRouterWithoutTLS},
 		{ResourceID: "res-1", Router: "b", Code: warnNameInUse},
@@ -22,8 +25,8 @@ func TestMergeStateOrdersWarnings(t *testing.T) {
 		name  string
 		given []int
 	}{
-		{name: "reversed", given: []int{4, 3, 2, 1, 0}},
-		{name: "interleaved", given: []int{2, 0, 4, 1, 3}},
+		{name: "reversed", given: []int{6, 5, 4, 3, 2, 1, 0}},
+		{name: "interleaved", given: []int{2, 0, 6, 4, 1, 5, 3}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
