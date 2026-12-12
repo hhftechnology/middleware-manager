@@ -1,0 +1,39 @@
+// Runs the UI rules over every application source file and stylesheet.
+// The vendored design system is the source of the rules and is not scanned.
+import { readFileSync, readdirSync } from 'node:fs'
+import { join, relative } from 'node:path'
+
+import { checkSource, colourRules } from './ui-rules.mjs'
+
+const ROOT = new URL('..', import.meta.url).pathname
+const SRC = join(ROOT, 'src')
+const ENTRY = join(SRC, 'main.tsx')
+const STYLESHEET = join(SRC, 'index.css')
+const rules = colourRules(readFileSync(join(SRC, 'design-system/styles/theme.css'), 'utf8'))
+
+function walk(dir) {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+    const p = join(dir, e.name)
+    if (e.isDirectory()) return e.name === 'design-system' ? [] : walk(p)
+    return [p]
+  })
+}
+
+const all = walk(SRC)
+const sources = all.filter((p) => /\.tsx?$/.test(p) && !/\.test\.tsx?$/.test(p) && !p.endsWith('.d.ts'))
+const hits = sources.flatMap((p) => checkSource(relative(ROOT, p), readFileSync(p, 'utf8'), rules, { entry: p === ENTRY }))
+
+for (const css of all.filter((p) => p.endsWith('.css') && p !== STYLESHEET)) {
+  hits.push(`${relative(ROOT, css)}:1  extra stylesheet, style through the design system instead`)
+}
+const entryCss = readFileSync(STYLESHEET, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').trim()
+if (entryCss !== '@import "./design-system/styles/theme.css";') {
+  hits.push('src/index.css:1  the stylesheet may only import the design system theme')
+}
+
+if (hits.length > 0) {
+  console.error('The UI must be styled through the design system only:')
+  for (const h of hits) console.error(`  ${h}`)
+  process.exit(1)
+}
+console.log(`UI rules passed on ${sources.length} files.`)

@@ -1,0 +1,42 @@
+import { z } from 'zod'
+
+import { anyBody, request } from './client'
+
+const sourceSchema = z.object({
+  type: z.string(),
+  url: z.string(),
+  basic_auth: z.object({ username: z.string(), password_set: z.boolean() }),
+  bearer_token_set: z.boolean(),
+})
+export type DataSource = z.infer<typeof sourceSchema>
+
+const sourcesSchema = z.object({
+  active_source: z.string(),
+  sources: z.record(z.string(), sourceSchema),
+})
+export type DataSources = z.infer<typeof sourcesSchema>
+
+/** A data source as it is saved. Blank secrets keep the stored ones. */
+export interface DataSourceInput {
+  type: string
+  url: string
+  basic_auth: { username: string; password: string }
+  bearer_token: string
+}
+
+const testSchema = z.discriminatedUnion('success', [
+  z.object({ success: z.literal(true), message: z.string() }),
+  z.object({ success: z.literal(false), error: z.string() }),
+])
+export type ConnectionTest = z.infer<typeof testSchema>
+
+const path = (name: string) => `/api/datasource/${encodeURIComponent(name)}`
+
+export const datasourceApi = {
+  list: () => request('GET', '/api/datasource', sourcesSchema),
+  setActive: (name: string) => request('PUT', '/api/datasource/active', anyBody, { body: { name } }),
+  save: (name: string, input: DataSourceInput) => request('PUT', path(name), anyBody, { body: input }),
+  /** Reads the outcome from the success flag, so a failed test is an answer, not an error. */
+  test: (name: string, input?: DataSourceInput) =>
+    request('POST', `${path(name)}/test`, testSchema, { body: input, answers: [400] }),
+}

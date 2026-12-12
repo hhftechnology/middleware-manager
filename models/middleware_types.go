@@ -48,7 +48,7 @@ var middlewareProcessors = map[string]MiddlewareProcessor{
 	"rateLimit":        &RateLimitProcessor{},
 	"inFlightReq":      &RateLimitProcessor{},
 	"ipAllowList":      &IPFilterProcessor{},
-	"buffering":        &BufferingProcessor{}, // ADD THIS LINE
+	"buffering":        &BufferingProcessor{},
 	// Add more middleware types as needed
 }
 

@@ -1,23 +1,27 @@
+import '@fontsource/inter/400.css'
+import '@fontsource/inter/600.css'
+import '@fontsource/inter/700.css'
+import '@fontsource-variable/geist-mono'
+import './index.css'
+
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import App from './App'
-import './styles/globals.css'
+import { QueryClientProvider } from '@tanstack/react-query'
+import { RouterProvider } from 'react-router'
 
-const queryClient = new QueryClient({
-  defaultOptions: {
-    queries: {
-      staleTime: 1000 * 60, // 1 minute
-      retry: 1,
-      refetchOnWindowFocus: false,
-    },
-  },
-})
+import { createQueryClient } from '@/app/queryClient'
+import { createAppRouter } from '@/app/router'
+import { Toast } from '@/design-system/components/Toast'
 
-createRoot(document.getElementById('root')!).render(
+const root = document.getElementById('root')
+if (!root) throw new Error('The page has no #root element to mount into.')
+
+createRoot(root).render(
   <StrictMode>
-    <QueryClientProvider client={queryClient}>
-      <App />
+    <QueryClientProvider client={createQueryClient()}>
+      <Toast.Provider>
+        <RouterProvider router={createAppRouter()} />
+      </Toast.Provider>
     </QueryClientProvider>
   </StrictMode>,
 )

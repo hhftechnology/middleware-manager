@@ -1,0 +1,109 @@
+import { useQuery } from '@tanstack/react-query'
+import { ShieldCheck } from 'lucide-react'
+
+import { keys } from '@/api/keys'
+import { mtlsApi } from '@/api/mtls'
+import { resourcesApi, type Resource } from '@/api/resources'
+import { securityApi } from '@/api/security'
+import { ChangeError } from '@/components/ChangeError'
+import { AppLink } from '@/components/RouterLinks'
+import { ToggleRow } from '@/components/ToggleRow'
+import { ContentBlock } from '@/design-system/components/ContentBlock'
+import { Divider } from '@/design-system/components/Divider'
+
+import { usePangolinMTLS } from '../shared/ProxyWarnings'
+import { useChange } from '../shared/useChange'
+import { MTLSRulesForm } from './MTLSRulesForm'
+
+const PANGOLIN_OWNS =
+  "Pangolin's own mutual TLS covers this resource, so its TLS settings stay as Pangolin set them."
+
+/**
+ * A resource's own security settings. Each one changes only what Middleware
+ * Manager adds; when Pangolin already handles mutual TLS for the resource,
+ * the TLS rows are locked so Pangolin's setup is never changed.
+ */
+function turned(on: boolean, what: string): string {
+  return `${what} turned ${on ? 'on' : 'off'}`
+}
+
+export function SecurityTab({ resource }: { resource: Resource }) {
+  const pangolinMTLS = usePangolinMTLS(resource.id)
+  const mtls = useQuery({ queryKey: keys.mtls.config, queryFn: mtlsApi.config })
+  const security = useQuery({ queryKey: keys.security.config, queryFn: securityApi.config })
+  const invalidate = [keys.resources.all, keys.system.proxyStatus]
+
+  const setMTLS = useChange((on: boolean) => resourcesApi.setMTLS(resource.id, on), {
+    invalidate,
+    success: (on) => turned(on, 'Mutual TLS'),
+  })
+  const setHardening = useChange((on: boolean) => resourcesApi.setTLSHardening(resource.id, on), {
+    invalidate,
+    success: (on) => turned(on, 'TLS hardening'),
+  })
+  const setHeaders = useChange((on: boolean) => resourcesApi.setSecureHeaders(resource.id, on), {
+    invalidate,
+    success: (on) => turned(on, 'Secure headers'),
+  })
+
+  const locked = resource.status !== 'active' ? 'Turn the resource back on in Pangolin to change this.' : undefined
+  const mtlsReady = mtls.data?.enabled === true && mtls.data.has_ca
+  const mtlsLock =
+    locked ??
+    (pangolinMTLS ? PANGOLIN_OWNS : undefined) ??
+    (!resource.mtls_enabled && !mtlsReady ? 'Set up a certificate authority and turn mutual TLS on first.' : undefined)
+  const hardeningLock =
+    locked ??
+    (pangolinMTLS ? PANGOLIN_OWNS : undefined) ??
+    (resource.mtls_enabled ? 'Mutual TLS already includes TLS hardening.' : undefined)
+  const headersLock =
+    locked ??
+    (!resource.secure_headers_enabled && security.data?.secure_headers_enabled === false
+      ? 'Turn secure headers on for all resources first.'
+      : undefined)
+
+  return (
+    <div className="flex flex-col gap-4 pt-4">
+      <ContentBlock headingLevel={2}>
+        <ContentBlock.Header
+          icon={ShieldCheck}
+          actions={<AppLink to="/security/tls">Shared security settings</AppLink>}
+        >
+          Protection for this resource
+        </ContentBlock.Header>
+        <ContentBlock.Content>
+          <div className="flex flex-col gap-4">
+            <ChangeError error={setMTLS.error ?? setHardening.error ?? setHeaders.error} />
+            <ToggleRow
+              label="Mutual TLS"
+              description="Visitors must show a client certificate signed by your certificate authority."
+              enabled={resource.mtls_enabled}
+              pending={setMTLS.isPending}
+              onChange={(on) => setMTLS.mutate(on)}
+              lockedReason={mtlsLock}
+            />
+            <Divider />
+            <ToggleRow
+              label="TLS hardening"
+              description="Only modern TLS versions and ciphers, with post-quantum key exchange preferred."
+              enabled={resource.tls_hardening_enabled}
+              pending={setHardening.isPending}
+              onChange={(on) => setHardening.mutate(on)}
+              lockedReason={hardeningLock}
+            />
+            <Divider />
+            <ToggleRow
+              label="Secure headers"
+              description="Adds the shared security headers to every response."
+              enabled={resource.secure_headers_enabled}
+              pending={setHeaders.isPending}
+              onChange={(on) => setHeaders.mutate(on)}
+              lockedReason={headersLock}
+            />
+          </div>
+        </ContentBlock.Content>
+      </ContentBlock>
+      {resource.mtls_enabled && !pangolinMTLS ? <MTLSRulesForm resource={resource} locked={Boolean(locked)} /> : null}
+    </div>
+  )
+}

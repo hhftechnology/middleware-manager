@@ -1,0 +1,61 @@
+import { useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
+import { FileCog } from 'lucide-react'
+
+import { keys } from '@/api/keys'
+import { pluginsApi } from '@/api/plugins'
+import { ChangeError } from '@/components/ChangeError'
+import { QueryState } from '@/components/QueryState'
+import { Button } from '@/design-system/components/Button'
+import { ContentBlock } from '@/design-system/components/ContentBlock'
+import { Field } from '@/design-system/components/Field'
+import { Form } from '@/design-system/components/Form'
+import { Input } from '@/design-system/components/Input'
+
+import { useChange } from '../shared/useChange'
+
+function PathForm({ initial }: { initial: string }) {
+  const [path, setPath] = useState(initial)
+  const save = useChange((next: string) => pluginsApi.setConfigPath(next), {
+    invalidate: [keys.plugins.all],
+    success: 'Traefik static configuration path saved',
+  })
+  return (
+    <Form
+      aria-label="Traefik static configuration"
+      onSubmit={(event) => {
+        event.preventDefault()
+        save.mutate(path.trim())
+      }}
+    >
+      <ChangeError error={save.error} />
+      <Field
+        name="static-config-path"
+        label="Static configuration file"
+        description="The traefik.yml that plugins are added to, as this server sees the path."
+      >
+        <Input className="font-mono" value={path} onValueChange={setPath} required />
+      </Field>
+      <Form.Actions>
+        <Button type="submit" appearance="secondary" disabled={save.isPending || path.trim() === ''}>
+          Save path
+        </Button>
+      </Form.Actions>
+    </Form>
+  )
+}
+
+/** Where installing a plugin writes to. */
+export function PluginPathBlock() {
+  const path = useQuery({ queryKey: keys.plugins.configPath, queryFn: pluginsApi.configPath })
+  return (
+    <ContentBlock headingLevel={2}>
+      <ContentBlock.Header icon={FileCog}>Traefik static configuration</ContentBlock.Header>
+      <ContentBlock.Content>
+        <QueryState query={path} label="the configuration path" rows={1}>
+          {(value) => <PathForm initial={value} />}
+        </QueryState>
+      </ContentBlock.Content>
+    </ContentBlock>
+  )
+}
