@@ -113,7 +113,8 @@ func (h *PluginHandler) writeTraefikStaticConfig(filePath string, config map[str
 		return fmt.Errorf("refusing to write outside the configured directory: %w", err)
 	}
 
-	updatedYaml, err := yaml.Marshal(config)
+	original, _ := os.ReadFile(filePath)
+	updatedYaml, err := marshalStaticConfig(original, config)
 	if err != nil {
 		return fmt.Errorf("failed to prepare updated Traefik configuration: %w", err)
 	}
