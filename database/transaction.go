@@ -3,6 +3,7 @@ package database
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log"
 	"time"
@@ -13,7 +14,13 @@ type TxFn func(*sql.Tx) error
 
 // WithTransaction wraps a function with a transaction
 func (db *DB) WithTransaction(fn TxFn) error {
-	tx, err := db.Begin()
+	return db.withTx(context.Background(), fn)
+}
+
+// withTx runs fn in a transaction bound to ctx. Once ctx is done the
+// transaction is rolled back and cannot commit, whatever fn does next.
+func (db *DB) withTx(ctx context.Context, fn TxFn) error {
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("failed to begin transaction: %w", err)
 	}
@@ -28,7 +35,9 @@ func (db *DB) WithTransaction(fn TxFn) error {
 	}()
 
 	if err := fn(tx); err != nil {
-		if rbErr := tx.Rollback(); rbErr != nil {
+		// ErrTxDone means the transaction already ended, because its
+		// context did, and that ending was a rollback.
+		if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
 			log.Printf("Warning: Rollback failed: %v (original error: %v)", rbErr, err)
 			// Both errors are wrapped: the caller needs the original to
 			// decide what to do, and the rollback failure to know the
@@ -47,27 +56,16 @@ func (db *DB) WithTransaction(fn TxFn) error {
 	return nil
 }
 
-// WithTimeoutTransaction wraps a function with a transaction that has a timeout
+// WithTimeoutTransaction runs fn in a transaction that is rolled back if it
+// has not committed within timeout. The deadline is on the transaction
+// itself, so work that outlives it is never committed afterwards.
 func (db *DB) WithTimeoutTransaction(ctx context.Context, timeout time.Duration, fn TxFn) error {
-	// Create a context with timeout
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	// Create a done channel to signal completion
-	done := make(chan error, 1)
-
-	// Run the transaction in a goroutine
-	go func() {
-		done <- db.WithTransaction(fn)
-	}()
-
-	// Wait for either context timeout or transaction completion
-	select {
-	case <-ctx.Done():
-		// Context timed out
-		return fmt.Errorf("transaction timed out after %v: %w", timeout, ctx.Err())
-	case err := <-done:
-		// Transaction completed
-		return err
+	err := db.withTx(ctx, fn)
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("transaction timed out after %v: %w", timeout, err)
 	}
+	return err
 }

@@ -48,7 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
-- Around a thousand lines of unreachable code: duplicate database accessors, two sets of transaction helpers, a parallel cleanup manager, the generator's abandoned router and service builders, and unused identifier helpers. Nothing on the Traefik configuration contract was touched.
+- Around a thousand lines of unreachable code: duplicate database accessors, two sets of transaction helpers, a parallel cleanup manager, the generator's abandoned router and service builders, unused identifier helpers, a service schema step that looked for a file no release has shipped, and a second creation of the external middleware table. Nothing on the Traefik configuration contract was touched.
 
 - The `docs/` directory and the Next.js documentation site it built are gone; the README carries the quick start and the environment-variable reference, and maintainer documentation lives in a private repository.
 
@@ -76,6 +76,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A client certificate bundle downloads under its own name whatever that name contains. The name went into the `Content-Disposition` header unquoted, so one with a quote or a semicolon in it produced a header browsers could not read or read as a different filename; it is now encoded as the header format requires.
 - A resource keeps its custom service when the startup cleanup merges duplicate services. The cleanup deleted every assignment that pointed at the copy it removed, so a service chosen in the UI was silently dropped on the next start; the assignment now moves to the copy that stays.
 - The startup cleanup keeps the same copy of a duplicate service or resource on every start. When two copies were equally good, the one kept was whichever the database happened to return first; it is now the one whose id sorts first.
+- A database transaction that runs past its time limit is rolled back. The caller was told it had timed out while the work carried on in the background and could still commit afterwards; the limit is now on the transaction itself.
+- An upgrade from an older database stops with the reason when a schema step fails, instead of starting with columns missing. Copying each resource's id into the new `pangolin_router_id` column could fail with only a warning, after which the column existed but was never filled, so existing resources were no longer recognised. The column and its contents are now added together or not at all, and the copy taken before migrating is left in place.
 
 ### Security
 

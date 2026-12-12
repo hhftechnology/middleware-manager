@@ -113,15 +113,12 @@ func InitDB(dbPath string) (*DB, error) {
 	// Create a DB wrapper
 	dbWrapper := &DB{db}
 
-	// Run service migrations
-	if err := runServiceMigrations(dbWrapper); err != nil {
-		log.Printf("Warning: Error running service migrations: %v", err)
-		// Continue despite errors to avoid breaking existing functionality
-	}
-
-	// Run post-migration updates
+	// Add the columns an older database is missing. A database left half
+	// upgraded would fail later on whichever query needed the missing column,
+	// so stop here with the reason instead; the copy taken above is intact.
 	if err := runPostMigrationUpdates(db); err != nil {
-		log.Printf("Warning: Error running post-migration updates: %v", err)
+		db.Close()
+		return nil, fmt.Errorf("failed to upgrade the database schema: %w", err)
 	}
 
 	// Note which release this database has been migrated for, so the next
@@ -171,67 +168,6 @@ func runMigrations(db *sql.DB) error {
 	}
 
 	log.Println("Migrations completed successfully")
-	return nil
-}
-
-// runServiceMigrations runs the service-specific migrations
-func runServiceMigrations(db *DB) error {
-	// Check if services table exists
-	var hasServicesTable bool
-	err := db.QueryRow(`
-		SELECT COUNT(*) > 0 
-		FROM sqlite_master 
-		WHERE type='table' AND name='services'
-	`).Scan(&hasServicesTable)
-
-	if err != nil {
-		return fmt.Errorf("failed to check if services table exists: %w", err)
-	}
-
-	// If the table doesn't exist, create it
-	if !hasServicesTable {
-		log.Println("Services table doesn't exist, running service migrations")
-
-		// Find the migrations file
-		migrationsFile := findServiceMigrationsFile()
-		if migrationsFile == "" {
-			return fmt.Errorf("service migrations file not found")
-		}
-
-		// Read migrations file
-		migrations, err := os.ReadFile(migrationsFile)
-		if err != nil {
-			return fmt.Errorf("failed to read service migrations file: %w", err)
-		}
-
-		// Execute migrations in a transaction
-		tx, err := db.Begin()
-		if err != nil {
-			return fmt.Errorf("failed to begin transaction: %w", err)
-		}
-
-		var txErr error
-		defer func() {
-			if txErr != nil {
-				tx.Rollback()
-			}
-		}()
-
-		// Execute migrations
-		if _, txErr = tx.Exec(string(migrations)); txErr != nil {
-			return fmt.Errorf("failed to execute service migrations: %w", txErr)
-		}
-
-		// Commit the transaction
-		if txErr = tx.Commit(); txErr != nil {
-			return fmt.Errorf("failed to commit transaction: %w", txErr)
-		}
-
-		log.Println("Service migrations completed successfully")
-	} else {
-		log.Println("Services table already exists, skipping service migrations")
-	}
-
 	return nil
 }
 
@@ -565,25 +501,21 @@ func runPostMigrationUpdates(db *sql.DB) error {
 	}
 	if !hasPangolinRouterIDColumn {
 		log.Println("Adding pangolin_router_id column to resources table")
-		if _, err := db.Exec("ALTER TABLE resources ADD COLUMN pangolin_router_id TEXT"); err != nil {
-			return fmt.Errorf("failed to add pangolin_router_id column: %w", err)
+		if err := addPangolinRouterID(db); err != nil {
+			return err
 		}
-
-		// Migrate existing data: copy current id to pangolin_router_id
-		// This preserves the Pangolin router ID for existing resources
-		log.Println("Migrating existing resources: copying id to pangolin_router_id")
-		if _, err := db.Exec("UPDATE resources SET pangolin_router_id = id WHERE pangolin_router_id IS NULL"); err != nil {
-			log.Printf("Warning: Could not migrate existing pangolin_router_id: %v", err)
-		}
-
 		log.Println("Successfully added pangolin_router_id column and migrated existing data")
 	}
 
-	// Create index on pangolin_router_id for faster lookups
-	_, _ = db.Exec("CREATE INDEX IF NOT EXISTS idx_resources_pangolin_router_id ON resources(pangolin_router_id)")
-
-	// Create index on host for faster lookups when matching by host
-	_, _ = db.Exec("CREATE INDEX IF NOT EXISTS idx_resources_host ON resources(host)")
+	// Indexes for the lookups by Pangolin router id and by host.
+	for _, stmt := range []string{
+		"CREATE INDEX IF NOT EXISTS idx_resources_pangolin_router_id ON resources(pangolin_router_id)",
+		"CREATE INDEX IF NOT EXISTS idx_resources_host ON resources(host)",
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			return fmt.Errorf("failed to create index: %w", err)
+		}
+	}
 
 	// Check for status column in services table (for tracking sync state)
 	var hasServicesStatusColumn bool
@@ -622,37 +554,34 @@ func runPostMigrationUpdates(db *sql.DB) error {
 	}
 
 	// Create index on services status for faster filtering
-	_, _ = db.Exec("CREATE INDEX IF NOT EXISTS idx_services_status ON services(status)")
+	if _, err := db.Exec("CREATE INDEX IF NOT EXISTS idx_services_status ON services(status)"); err != nil {
+		return fmt.Errorf("failed to create index: %w", err)
+	}
 
-	// Check for resource_external_middlewares table (for Traefik-native middleware references)
-	var hasExternalMiddlewaresTable bool
-	err = db.QueryRow(`
-		SELECT COUNT(*) > 0
-		FROM sqlite_master
-		WHERE type='table' AND name='resource_external_middlewares'
-	`).Scan(&hasExternalMiddlewaresTable)
+	return nil
+}
+
+// addPangolinRouterID adds the pangolin_router_id column and fills it with
+// each existing resource's id, which is the router id it was created from.
+// Both happen in one transaction: a column added but left empty would never
+// be filled, because the next start sees the column and skips this step,
+// and the watcher would then not recognise any existing resource.
+func addPangolinRouterID(db *sql.DB) error {
+	tx, err := db.Begin()
 	if err != nil {
-		return fmt.Errorf("failed to check if resource_external_middlewares table exists: %w", err)
+		return fmt.Errorf("failed to begin transaction: %w", err)
 	}
-	if !hasExternalMiddlewaresTable {
-		log.Println("Creating resource_external_middlewares table")
-		_, err = db.Exec(`
-			CREATE TABLE IF NOT EXISTS resource_external_middlewares (
-				resource_id TEXT NOT NULL,
-				middleware_name TEXT NOT NULL,
-				priority INTEGER NOT NULL DEFAULT 100,
-				provider TEXT DEFAULT '',
-				created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-				PRIMARY KEY (resource_id, middleware_name),
-				FOREIGN KEY (resource_id) REFERENCES resources(id) ON DELETE CASCADE
-			)
-		`)
-		if err != nil {
-			return fmt.Errorf("failed to create resource_external_middlewares table: %w", err)
-		}
-		log.Println("Successfully created resource_external_middlewares table")
+	if _, err := tx.Exec("ALTER TABLE resources ADD COLUMN pangolin_router_id TEXT"); err != nil {
+		_ = tx.Rollback()
+		return fmt.Errorf("failed to add pangolin_router_id column: %w", err)
 	}
-
+	if _, err := tx.Exec("UPDATE resources SET pangolin_router_id = id WHERE pangolin_router_id IS NULL"); err != nil {
+		_ = tx.Rollback()
+		return fmt.Errorf("failed to copy resource ids into pangolin_router_id: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("failed to commit pangolin_router_id: %w", err)
+	}
 	return nil
 }
 
@@ -665,26 +594,6 @@ func findMigrationsFile() string {
 		"../../database/migrations.sql",
 		"/app/database/migrations.sql",
 		"/app/migrations.sql",
-	}
-
-	for _, path := range possiblePaths {
-		if _, err := os.Stat(path); err == nil {
-			return path
-		}
-	}
-
-	return ""
-}
-
-// findServiceMigrationsFile tries to find the service migrations file in different locations
-func findServiceMigrationsFile() string {
-	possiblePaths := []string{
-		"database/migrations_service.sql",
-		"migrations_service.sql",
-		"../database/migrations_service.sql",
-		"../../database/migrations_service.sql",
-		"/app/database/migrations_service.sql",
-		"/app/migrations_service.sql",
 	}
 
 	for _, path := range possiblePaths {

@@ -1,0 +1,204 @@
+package database
+
+import (
+	"database/sql"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// olderSchema is the shape of a database written by an earlier release,
+// before the columns runPostMigrationUpdates adds existed.
+const olderSchema = `
+CREATE TABLE resources (
+    id TEXT PRIMARY KEY,
+    host TEXT NOT NULL,
+    service_id TEXT NOT NULL,
+    org_id TEXT NOT NULL,
+    site_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE services (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    type TEXT NOT NULL,
+    config TEXT NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE mtls_config (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    enabled INTEGER DEFAULT 0,
+    ca_cert TEXT DEFAULT '',
+    ca_key TEXT DEFAULT '',
+    ca_cert_path TEXT DEFAULT '',
+    ca_subject TEXT DEFAULT '',
+    ca_expiry TIMESTAMP,
+    certs_base_path TEXT DEFAULT '/etc/traefik/certs',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+INSERT INTO resources (id, host, service_id, org_id, site_id) VALUES ('r1', 'app.example.com', 's1', 'org', 'site');
+INSERT INTO services (id, name, type, config) VALUES ('s1', 's1', 'loadBalancer', '{}');
+INSERT INTO mtls_config (id) VALUES (1);
+`
+
+// writeOlderDatabase creates a database at path as an earlier release left
+// it, plus any extra statements.
+func writeOlderDatabase(t *testing.T, path string, extra string) {
+	t.Helper()
+	raw, err := sql.Open("sqlite3", sqliteDSN(path))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(olderSchema + extra); err != nil {
+		t.Fatalf("write older schema: %v", err)
+	}
+}
+
+func columnsOf(t *testing.T, db *DB, table string) map[string]bool {
+	t.Helper()
+	rows, err := db.Query(`SELECT name FROM pragma_table_info(?)`, table)
+	if err != nil {
+		t.Fatalf("table info %s: %v", table, err)
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatalf("scan column: %v", err)
+		}
+		out[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate columns: %v", err)
+	}
+	return out
+}
+
+func TestInitDB_UpgradesAnOlderSchema(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "older.db")
+	writeOlderDatabase(t, path, "")
+
+	added := map[string][]string{
+		"resources": {
+			"custom_headers", "router_priority", "router_priority_manual", "source_type",
+			"entrypoints", "tls_domains", "tcp_enabled", "tcp_entrypoints", "tcp_sni_rule",
+			"mtls_enabled", "mtls_rules", "mtls_request_headers", "mtls_reject_message",
+			"mtls_reject_code", "mtls_refresh_interval", "mtls_external_data",
+			"tls_hardening_enabled", "secure_headers_enabled", "pangolin_router_id",
+		},
+		"services":    {"status", "source_type"},
+		"mtls_config": {"middleware_rules", "middleware_request_headers", "middleware_reject_message", "middleware_refresh_interval"},
+	}
+
+	// The second start finds everything in place and must change nothing.
+	for _, start := range []string{"first start", "second start"} {
+		t.Run(start, func(t *testing.T) {
+			db, err := InitDB(path)
+			if err != nil {
+				t.Fatalf("InitDB: %v", err)
+			}
+			defer db.Close()
+
+			for table, cols := range added {
+				have := columnsOf(t, db, table)
+				for _, c := range cols {
+					if !have[c] {
+						t.Errorf("%s.%s is missing", table, c)
+					}
+				}
+			}
+
+			var routerID string
+			var priority int
+			var entrypoints string
+			if err := db.QueryRow(`SELECT pangolin_router_id, router_priority, entrypoints FROM resources WHERE id = 'r1'`).
+				Scan(&routerID, &priority, &entrypoints); err != nil {
+				t.Fatalf("read r1: %v", err)
+			}
+			if routerID != "r1" || priority != 100 || entrypoints != "websecure" {
+				t.Errorf("r1 = (%q, %d, %q), want (r1, 100, websecure)", routerID, priority, entrypoints)
+			}
+			var status string
+			if err := db.QueryRow(`SELECT status FROM services WHERE id = 's1'`).Scan(&status); err != nil {
+				t.Fatalf("read s1: %v", err)
+			}
+			if status != "active" {
+				t.Errorf("s1 status = %q, want active", status)
+			}
+
+			for _, index := range []string{"idx_resources_pangolin_router_id", "idx_resources_host", "idx_services_status"} {
+				var n int
+				if err := db.QueryRow(`SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?`, index).Scan(&n); err != nil {
+					t.Fatalf("look up %s: %v", index, err)
+				}
+				if n != 1 {
+					t.Errorf("index %s is missing", index)
+				}
+			}
+		})
+	}
+}
+
+func TestInitDB_StopsWhenTheUpgradeFails(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "older.db")
+	// Refuse the one UPDATE the upgrade makes, copying ids into the new
+	// pangolin_router_id column.
+	writeOlderDatabase(t, path, `CREATE TRIGGER refuse_updates BEFORE UPDATE ON resources BEGIN SELECT RAISE(ABORT, 'refused'); END;`)
+
+	db, err := InitDB(path)
+	if err == nil {
+		_ = db.Close()
+		t.Fatal("InitDB succeeded on a database whose upgrade failed")
+	}
+	if !strings.HasPrefix(err.Error(), "failed to upgrade the database schema") || !strings.Contains(err.Error(), "refused") {
+		t.Errorf("err = %v, want the upgrade failure and its cause", err)
+	}
+	// The column must not be left behind empty, or the next start would
+	// skip filling it.
+	raw, err := sql.Open("sqlite3", sqliteDSN(path))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer raw.Close()
+	if cols := columnsOf(t, &DB{raw}, "resources"); cols["pangolin_router_id"] {
+		t.Error("pangolin_router_id was added although filling it failed")
+	}
+	// The copy taken before migrating is what the operator goes back to.
+	if backups := listBackups(t, dir); len(backups) != 1 {
+		t.Errorf("backups = %v, want the one taken before migrating", backups)
+	}
+}
+
+func TestInitDB_CannotOpen(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "a-file")
+	if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name, path, wantPrefix string
+	}{
+		{"a parent that is a file", filepath.Join(file, "db.sqlite"), "failed to create directory"},
+		{"a path that is a directory", dir, "failed to ping database"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db, err := InitDB(tc.path)
+			if err == nil {
+				_ = db.Close()
+				t.Fatalf("InitDB(%s) succeeded", tc.path)
+			}
+			if !strings.HasPrefix(err.Error(), tc.wantPrefix) {
+				t.Errorf("err = %v, want prefix %q", err, tc.wantPrefix)
+			}
+		})
+	}
+}

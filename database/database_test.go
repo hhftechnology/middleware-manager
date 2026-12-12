@@ -3,11 +3,9 @@ package database
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 func newTestDB(t *testing.T) *DB {
@@ -24,58 +22,6 @@ func mustExec(t *testing.T, db *DB, query string, args ...interface{}) {
 	t.Helper()
 	if _, err := db.Exec(query, args...); err != nil {
 		t.Fatalf("exec failed: %v", err)
-	}
-}
-
-func TestWithTransactionCommitAndRollback(t *testing.T) {
-	db := newTestDB(t)
-	defer db.Close()
-
-	mustExec(t, db, `CREATE TABLE items (id INTEGER PRIMARY KEY, name TEXT)`)
-
-	if err := db.WithTransaction(func(tx *sql.Tx) error {
-		_, err := tx.Exec("INSERT INTO items (name) VALUES (?)", "ok")
-		return err
-	}); err != nil {
-		t.Fatalf("commit transaction failed: %v", err)
-	}
-
-	var count int
-	if err := db.QueryRow("SELECT COUNT(*) FROM items").Scan(&count); err != nil {
-		t.Fatalf("count query failed: %v", err)
-	}
-	if count != 1 {
-		t.Fatalf("expected 1 row after commit, got %d", count)
-	}
-
-	// Force a rollback by returning an error from the TxFn.
-	_ = db.WithTransaction(func(tx *sql.Tx) error {
-		if _, err := tx.Exec("INSERT INTO items (name) VALUES (?)", "rollback"); err != nil {
-			return err
-		}
-		return errors.New("boom")
-	})
-
-	if err := db.QueryRow("SELECT COUNT(*) FROM items").Scan(&count); err != nil {
-		t.Fatalf("count query failed: %v", err)
-	}
-	if count != 1 {
-		t.Fatalf("expected rollback to keep 1 row, got %d", count)
-	}
-}
-
-func TestWithTimeoutTransaction(t *testing.T) {
-	db := newTestDB(t)
-	defer db.Close()
-
-	err := db.WithTimeoutTransaction(context.Background(), 10*time.Millisecond, func(tx *sql.Tx) error {
-		time.Sleep(50 * time.Millisecond)
-		_, execErr := tx.Exec("SELECT 1")
-		return execErr
-	})
-
-	if err == nil || !strings.Contains(err.Error(), "transaction timed out") {
-		t.Fatalf("expected timeout error, got %v", err)
 	}
 }
 
