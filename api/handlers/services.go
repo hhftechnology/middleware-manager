@@ -297,7 +297,7 @@ func (h *ServiceHandler) UpdateService(c *gin.Context) {
 	log.Printf("Attempting to update service %s with name=%s, type=%s",
 		id, service.Name, service.Type)
 
-	result, err := tx.Exec(
+	_, err = tx.Exec(
 		"UPDATE services SET name = ?, type = ?, config = ?, updated_at = ? WHERE id = ?",
 		service.Name, service.Type, string(configJSON), time.Now(), rec.ID,
 	)
@@ -308,30 +308,11 @@ func (h *ServiceHandler) UpdateService(c *gin.Context) {
 		return
 	}
 
-	rowsAffected, err := result.RowsAffected()
-	if err == nil {
-		log.Printf("Update affected %d rows", rowsAffected)
-		if rowsAffected == 0 {
-			log.Printf("Warning: Update query succeeded but no rows were affected")
-		}
-	}
-
 	// Commit the transaction
 	if err = tx.Commit(); err != nil {
 		log.Printf("Error committing transaction: %v", err)
 		ResponseWithError(c, http.StatusInternalServerError, "Database error")
 		return
-	}
-
-	// Double-check that the service was updated
-	var updatedName string
-	err = h.DB.QueryRow("SELECT name FROM services WHERE id = ?", rec.ID).Scan(&updatedName)
-	if err != nil {
-		log.Printf("Warning: Could not verify service update: %v", err)
-	} else if updatedName != service.Name {
-		log.Printf("Warning: Name mismatch after update. Expected '%s', got '%s'", service.Name, updatedName)
-	} else {
-		log.Printf("Successfully verified service update for %s", rec.ID)
 	}
 
 	// Return the updated service

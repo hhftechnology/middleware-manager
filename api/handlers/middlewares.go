@@ -272,7 +272,7 @@ func (h *MiddlewareHandler) UpdateMiddleware(c *gin.Context) {
 	log.Printf("Attempting to update middleware %s with name=%s, type=%s",
 		id, middleware.Name, middleware.Type)
 
-	result, err := tx.Exec(
+	_, err = tx.Exec(
 		"UPDATE middlewares SET name = ?, type = ?, config = ?, updated_at = ? WHERE id = ?",
 		middleware.Name, middleware.Type, string(configJSON), time.Now(), id,
 	)
@@ -283,30 +283,11 @@ func (h *MiddlewareHandler) UpdateMiddleware(c *gin.Context) {
 		return
 	}
 
-	rowsAffected, err := result.RowsAffected()
-	if err == nil {
-		log.Printf("Update affected %d rows", rowsAffected)
-		if rowsAffected == 0 {
-			log.Printf("Warning: Update query succeeded but no rows were affected")
-		}
-	}
-
 	// Commit the transaction
 	if err = tx.Commit(); err != nil {
 		log.Printf("Error committing transaction: %v", err)
 		ResponseWithError(c, http.StatusInternalServerError, "Database error")
 		return
-	}
-
-	// Double-check that the middleware was updated
-	var updatedName string
-	err = h.DB.QueryRow("SELECT name FROM middlewares WHERE id = ?", id).Scan(&updatedName)
-	if err != nil {
-		log.Printf("Warning: Could not verify middleware update: %v", err)
-	} else if updatedName != middleware.Name {
-		log.Printf("Warning: Name mismatch after update. Expected '%s', got '%s'", middleware.Name, updatedName)
-	} else {
-		log.Printf("Successfully verified middleware update for %s", id)
 	}
 
 	// Return the updated middleware
