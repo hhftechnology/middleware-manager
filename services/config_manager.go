@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -130,25 +131,49 @@ func (cm *ConfigManager) EnsureDefaultDataSources(pangolinURL, traefikURL string
 		cm.config.ActiveDataSource = "pangolin"
 	}
 
-	// Try to determine if Traefik is available
+	// Say so when Traefik answers but is not the source in use: the most
+	// common misconfiguration is a deployment that has Traefik and expects
+	// this service to be reading it.
 	if cm.config.ActiveDataSource == "pangolin" {
-		client := HTTPClientWithTimeout(2 * time.Second)
-		traefikConfig := cm.config.DataSources["traefik"]
-
-		// Try the Traefik URL
-		resp, err := client.Get(traefikConfig.URL + "/api/version")
-		if err == nil && resp.StatusCode == http.StatusOK {
-			resp.Body.Close()
-			// Traefik is available, but not active - log a message
-			log.Printf("Note: Traefik API appears to be available at %s but is not the active source", traefikConfig.URL)
-		}
-		if resp != nil {
-			resp.Body.Close()
-		}
+		noteTraefikAvailability(cm.config.DataSources["traefik"])
 	}
 
 	// Save the updated configuration
 	return cm.saveConfig()
+}
+
+// availabilityProbeTimeout bounds the one probe made while the configuration
+// is being written. It is short because nothing depends on the answer: it only
+// decides whether a line is logged, and startup must not wait on an upstream
+// to get there.
+const availabilityProbeTimeout = 2 * time.Second
+
+// noteTraefikAvailability logs one line if the Traefik API answers while
+// something else is the active data source.
+func noteTraefikAvailability(config models.DataSourceConfig) {
+	if config.URL == "" {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), availabilityProbeTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, config.URL+"/api/version", nil)
+	if err != nil {
+		return
+	}
+	applyDataSourceCredentials(req, config)
+
+	resp, err := ClientFor(config).Do(req)
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusOK {
+		slog.Info("the traefik api answers but is not the active data source",
+			slog.String("url", config.URL))
+	}
 }
 
 // saveConfig saves configuration to file

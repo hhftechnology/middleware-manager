@@ -39,6 +39,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `LOG_LEVEL` is read. It was documented and never consulted, so a deployment that set `warn` or `debug` saw no difference; `debug`, `info`, `warn` and `error` now take effect, `DEBUG=true` still means debug whatever it says, and an unrecognised value is reported instead of being treated as `info` in silence.
 - A failed request is logged with its request id, method, path, status, duration and client address, so the line can be matched to the error body the caller holds.
 - Shutdown has one owner and one order. The listener stops accepting and the requests already in flight are given fifteen seconds, then each background loop is stopped and waited for, and only then is the database closed.
+- One place decides whether an upstream's certificate is verified, so `skip_tls_verify` now applies to every data source rather than only to Traefik, and a line is logged once when verification is off.
+- One cap applies to every response this service reads from an upstream: 10 MiB, down from the 50 MiB some reads allowed, and a response over it is reported as too large instead of being truncated and then reported as a parse error.
+- Every outbound request carries a deadline, including the two startup probes that had only a client timeout: the Traefik address discovery and the note about Traefik being reachable while another source is active.
 
 ### Removed
 

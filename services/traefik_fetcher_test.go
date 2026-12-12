@@ -36,44 +36,6 @@ func TestNewTraefikFetcher(t *testing.T) {
 	}
 }
 
-// TestCreateTraefikHTTPClient tests HTTP client creation with TLS settings
-func TestCreateTraefikHTTPClient(t *testing.T) {
-	tests := []struct {
-		name          string
-		skipTLSVerify bool
-	}{
-		{"with TLS verification", false},
-		{"skip TLS verification", true},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			config := models.DataSourceConfig{
-				SkipTLSVerify: tt.skipTLSVerify,
-			}
-
-			client := createTraefikHTTPClient(config)
-
-			if client == nil {
-				t.Fatal("createTraefikHTTPClient() returned nil")
-			}
-			if client.Timeout != 5*time.Second {
-				t.Errorf("client.Timeout = %v, want %v", client.Timeout, 5*time.Second)
-			}
-
-			transport, ok := client.Transport.(*http.Transport)
-			if !ok {
-				t.Fatal("client.Transport is not *http.Transport")
-			}
-
-			if transport.TLSClientConfig.InsecureSkipVerify != tt.skipTLSVerify {
-				t.Errorf("InsecureSkipVerify = %v, want %v",
-					transport.TLSClientConfig.InsecureSkipVerify, tt.skipTLSVerify)
-			}
-		})
-	}
-}
-
 // TestTraefikFetcher_FetchResources tests fetching resources from mock Traefik API
 func TestTraefikFetcher_FetchResources(t *testing.T) {
 	t.Skip("skipping pending Traefik fetcher behavior alignment")

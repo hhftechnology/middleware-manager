@@ -2,10 +2,8 @@ package services
 
 import (
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log"
 	"net/http"
 	"strings"
@@ -46,30 +44,12 @@ type fetchResult struct {
 // NewTraefikFetcher creates a new Traefik API fetcher with connection pooling
 func NewTraefikFetcher(config models.DataSourceConfig) *TraefikFetcher {
 	// Use the shared HTTP client pool but allow TLS configuration
-	httpClient := createTraefikHTTPClient(config)
+	httpClient := ClientFor(config)
 
 	return &TraefikFetcher{
 		config:      config,
 		httpClient:  httpClient,
 		minInterval: 5 * time.Second, // Rate limit: minimum 5 seconds between fetches
-	}
-}
-
-// createTraefikHTTPClient creates an HTTP client with proper TLS settings
-// Following Mantrae's pattern: 5-second timeout, connection pooling (100 max idle, 10 per-host)
-func createTraefikHTTPClient(config models.DataSourceConfig) *http.Client {
-	transport := &http.Transport{
-		MaxIdleConns:        100,
-		MaxIdleConnsPerHost: 10,
-		IdleConnTimeout:     10 * time.Second,
-		TLSClientConfig: &tls.Config{
-			InsecureSkipVerify: config.SkipTLSVerify,
-		},
-	}
-
-	return &http.Client{
-		Transport: transport,
-		Timeout:   5 * time.Second, // Mantrae uses 5 seconds
 	}
 }
 
@@ -477,7 +457,7 @@ func (f *TraefikFetcher) fetch(ctx context.Context, url string) ([]byte, error) 
 	}
 
 	// Use limited reader to prevent memory issues (10MB limit)
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 10*1024*1024))
+	body, err := readUpstreamBody(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}

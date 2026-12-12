@@ -44,11 +44,18 @@ type Configuration struct {
 	TraefikStaticConfigPath string
 }
 
-// DiscoverTraefikAPI attempts to discover the Traefik API by trying common URLs
-func DiscoverTraefikAPI() (string, error) {
-	client := &http.Client{
-		Timeout: 2 * time.Second,
-	}
+// discoveryProbeTimeout bounds each address tried below. Four addresses are
+// tried in turn, and startup waits for all of them, so the total is what
+// matters: four short probes rather than one long one.
+const discoveryProbeTimeout = 2 * time.Second
+
+// DiscoverTraefikAPI tries the addresses Traefik is usually reachable at when
+// TRAEFIK_API_URL was not set, and returns the first that answers.
+//
+// ctx bounds the whole search: a shutdown arriving during startup stops it
+// instead of being made to wait for every address.
+func DiscoverTraefikAPI(ctx context.Context) (string, error) {
+	client := &http.Client{Timeout: discoveryProbeTimeout}
 
 	urls := []string{
 		"http://host.docker.internal:8080",
@@ -58,18 +65,34 @@ func DiscoverTraefikAPI() (string, error) {
 	}
 
 	for _, url := range urls {
-		testURL := url + "/api/version"
-		resp, err := client.Get(testURL)
-		if err == nil && resp.StatusCode == http.StatusOK {
-			resp.Body.Close()
-			log.Printf("Discovered Traefik API at %s", url)
-			return url, nil
+		if ctx.Err() != nil {
+			return "", ctx.Err()
 		}
-		if resp != nil {
-			resp.Body.Close()
+		if probeTraefik(ctx, client, url) {
+			slog.Info("discovered the traefik api", slog.String("url", url))
+			return url, nil
 		}
 	}
 	return "", nil
+}
+
+// probeTraefik reports whether Traefik's version endpoint answers at url.
+func probeTraefik(ctx context.Context, client *http.Client, url string) bool {
+	ctx, cancel := context.WithTimeout(ctx, discoveryProbeTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url+"/api/version", nil)
+	if err != nil {
+		return false
+	}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+
+	return resp.StatusCode == http.StatusOK
 }
 
 // shutdownTimeout is how long requests already in flight are given once the
@@ -106,7 +129,10 @@ func main() {
 	)
 
 	if os.Getenv("TRAEFIK_API_URL") == "" {
-		if discoveredURL, err := DiscoverTraefikAPI(); err == nil && discoveredURL != "" {
+		discoveryCtx, cancelDiscovery := context.WithTimeout(context.Background(), 4*discoveryProbeTimeout)
+		discoveredURL, err := DiscoverTraefikAPI(discoveryCtx)
+		cancelDiscovery()
+		if err == nil && discoveredURL != "" {
 			log.Printf("Auto-discovered Traefik API URL: %s", discoveredURL)
 			cfg.TraefikAPIURL = discoveredURL
 		}

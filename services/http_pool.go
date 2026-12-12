@@ -1,15 +1,40 @@
 package services
 
 import (
+	"crypto/tls"
+	"fmt"
+	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"sync"
 	"time"
+
+	"github.com/hhftechnology/middleware-manager/models"
 )
+
+// maxUpstreamResponse caps a response this service reads from Pangolin,
+// Traefik or the plugin catalogue before parsing it.
+//
+// The caps used to be written at each read and had drifted to three different
+// values, the largest of which was 50 MiB — a body that size is parsed into
+// memory several times over by the time it is a configuration. Ten megabytes
+// is far more than any of these endpoints returns; a response that exceeds it
+// is reported as too large rather than silently truncated, because a truncated
+// body is reported as a parse error, which sends a reader looking for a syntax
+// mistake in a document that was never delivered whole.
+const maxUpstreamResponse = 10 << 20
+
+// maxErrorBody caps how much of a failed response is read for the sake of the
+// message. Nothing useful is further in.
+const maxErrorBody = 64 << 10
 
 var (
 	defaultHTTPClient *http.Client
 	httpClientOnce    sync.Once
+
+	insecureHTTPClient *http.Client
+	insecureClientOnce sync.Once
 )
 
 // HTTPClientConfig contains configuration for the HTTP client pool
@@ -73,4 +98,53 @@ func HTTPClientWithTimeout(timeout time.Duration) *http.Client {
 		Transport: client.Transport,
 		Timeout:   timeout,
 	}
+}
+
+// ClientFor returns the client to use for a data source.
+//
+// It exists because skip_tls_verify was honoured by one fetcher and ignored by
+// the others: the Traefik fetcher built its own client from the setting while
+// the Pangolin and service fetchers used the shared one, so the same source
+// was verified or not depending on which part of this service was talking to
+// it. Both answers are now decided here, once.
+func ClientFor(config models.DataSourceConfig) *http.Client {
+	if !config.SkipTLSVerify {
+		return GetHTTPClient()
+	}
+
+	insecureClientOnce.Do(func() {
+		client := NewHTTPClient(DefaultHTTPClientConfig())
+		if transport, ok := client.Transport.(*http.Transport); ok {
+			// The operator asked for this, per data source, and it is the only
+			// way to reach an upstream with a self-signed certificate.
+			transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} // #nosec G402 -- opt-in per data source
+		}
+		insecureHTTPClient = client
+		slog.Warn("certificate verification is disabled for data sources that set skip_tls_verify")
+	})
+	return insecureHTTPClient
+}
+
+// readUpstreamBody reads a response body that is about to be parsed, up to
+// maxUpstreamResponse, and reports a body that exceeds it.
+func readUpstreamBody(body io.Reader) ([]byte, error) {
+	// One byte past the cap, so a body exactly at the cap is accepted and
+	// anything larger is known to be larger rather than assumed.
+	data, err := io.ReadAll(io.LimitReader(body, maxUpstreamResponse+1))
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the response: %w", err)
+	}
+	if len(data) > maxUpstreamResponse {
+		return nil, fmt.Errorf("the response is larger than the %d byte limit this service reads", maxUpstreamResponse)
+	}
+	return data, nil
+}
+
+// readErrorBody reads as much of a failed response as is worth quoting.
+func readErrorBody(body io.Reader) []byte {
+	data, err := io.ReadAll(io.LimitReader(body, maxErrorBody))
+	if err != nil {
+		return nil
+	}
+	return data
 }
