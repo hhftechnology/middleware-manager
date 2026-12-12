@@ -3,7 +3,7 @@ package services
 import (
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"strings"
 
 	"github.com/hhftechnology/middleware-manager/models"
@@ -32,7 +32,8 @@ func (cp *ConfigProxy) mergeMiddlewareManagerConfig(config *ProxiedTraefikConfig
 	// Load global security config
 	securityCfg, err := cp.loadSecurityConfig()
 	if err != nil {
-		log.Printf("Warning: failed to load security config: %v", err)
+		notice(&cp.notices, "security-config", "the security settings could not be read, so hardened TLS and secure headers are not applied",
+			slog.String("error", err.Error()))
 		securityCfg = nil
 	}
 
@@ -100,7 +101,7 @@ func (cp *ConfigProxy) mergeMiddlewareManagerConfig(config *ProxiedTraefikConfig
 // watcher recorded from the upstream are left out: they are Traefik's own, and
 // serving them again under this provider would only shadow them.
 func (cp *ConfigProxy) addStandaloneDefinitions(middlewareIDs, serviceIDs map[string]struct{}) error {
-	records, _, err := loadMiddlewareRecords(cp.db)
+	records, _, err := loadMiddlewareRecords(cp.db, &cp.notices)
 	if err != nil {
 		return err
 	}
@@ -128,7 +129,7 @@ func (cp *ConfigProxy) addStandaloneDefinitions(middlewareIDs, serviceIDs map[st
 
 // applyMiddlewares adds custom middlewares from the database
 func (cp *ConfigProxy) applyMiddlewares(config *ProxiedTraefikConfig, state *mergeState, allowedIDs map[string]struct{}) error {
-	records, index, err := loadMiddlewareRecords(cp.db)
+	records, index, err := loadMiddlewareRecords(cp.db, &cp.notices)
 	if err != nil {
 		return err
 	}
@@ -149,9 +150,8 @@ func (cp *ConfigProxy) applyMiddlewares(config *ProxiedTraefikConfig, state *mer
 			warnFileReferences(state, rec, index)
 		}
 
-		if shouldLog() {
-			log.Printf("Added middleware %s [%s] (%s) to config as %q", rec.Name, rec.ID, rec.Type, rec.ObjectName)
-		}
+		slog.Debug("added a middleware to the configuration", slog.String("middleware", rec.Name),
+			slog.String("id", rec.ID), slog.String("type", rec.Type), slog.String("object", rec.ObjectName))
 	}
 
 	return nil
@@ -199,7 +199,7 @@ func (cp *ConfigProxy) applyServices(config *ProxiedTraefikConfig, state *mergeS
 	for rows.Next() {
 		var id, name, typ, configStr string
 		if err := rows.Scan(&id, &name, &typ, &configStr); err != nil {
-			log.Printf("Failed to scan service: %v", err)
+			notice(&cp.notices, "service-scan", "a stored service could not be read, so it is left out", slog.String("error", err.Error()))
 			continue
 		}
 
@@ -209,7 +209,8 @@ func (cp *ConfigProxy) applyServices(config *ProxiedTraefikConfig, state *mergeS
 
 		var serviceConfig map[string]interface{}
 		if err := json.Unmarshal([]byte(configStr), &serviceConfig); err != nil {
-			log.Printf("Failed to parse service config for %s: %v", name, err)
+			notice(&cp.notices, "service-config:"+id, "a custom service's stored configuration is not valid JSON, so it is left out; save it again in the services screen",
+				slog.String("service", name), slog.String("id", id), slog.String("error", err.Error()))
 			continue
 		}
 
@@ -232,9 +233,7 @@ func (cp *ConfigProxy) applyServices(config *ProxiedTraefikConfig, state *mergeS
 			continue
 		}
 
-		if shouldLog() {
-			log.Printf("Added service %s (%s, %s) to config", id, typ, protocol)
-		}
+		slog.Debug("added a service to the configuration", slog.String("id", id), slog.String("type", typ), slog.String("protocol", protocol))
 	}
 
 	return rows.Err()

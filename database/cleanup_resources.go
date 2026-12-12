@@ -3,7 +3,7 @@ package database
 import (
 	"database/sql"
 	"fmt"
-	"log"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -12,9 +12,6 @@ import (
 
 // CleanupDuplicateResources removes resource duplication from the database
 func (db *DB) CleanupDuplicateResources(opts CleanupOptions) error {
-	if opts.LogLevel >= 1 {
-		log.Println("Starting cleanup of duplicate resources...")
-	}
 
 	// Get all resources
 	// Ordered for the same reason as the services: ties are broken by
@@ -65,9 +62,7 @@ func (db *DB) CleanupDuplicateResources(opts CleanupOptions) error {
 			continue // No duplicates
 		}
 
-		if opts.LogLevel >= 2 {
-			log.Printf("Found %d resources for host %s", len(resources), host)
-		}
+		slog.Debug("several resources share a host", "count", len(resources), "host", host)
 
 		// Sort resources by status (active first) and then by ID complexity
 		// We'll keep the active one with the simplest ID
@@ -114,12 +109,10 @@ func (db *DB) CleanupDuplicateResources(opts CleanupOptions) error {
 			// Keep the best one, mark others for deletion
 			for i, res := range activeResources {
 				if i != bestIdx {
-					if opts.LogLevel >= 2 {
-						log.Printf("  - Will disable duplicate active resource: %s", res.ID)
-					}
+					slog.Debug("duplicate active resource will be disabled", "id", res.ID)
 					resourcesToDelete = append(resourcesToDelete, res.ID)
-				} else if opts.LogLevel >= 2 {
-					log.Printf("  - Keeping active resource: %s", res.ID)
+				} else {
+					slog.Debug("active resource kept", "id", res.ID)
 				}
 			}
 		} else if len(activeResources) == 0 && len(disabledResources) > 0 && opts.RecoverCorrupted {
@@ -141,18 +134,14 @@ func (db *DB) CleanupDuplicateResources(opts CleanupOptions) error {
 			}
 
 			// Activate the best one
-			if opts.LogLevel >= 2 {
-				log.Printf("  - Will activate resource: %s", disabledResources[bestIdx].ID)
-			}
+			slog.Debug("resource will be activated", "id", disabledResources[bestIdx].ID)
 			resourcesToActivate = append(resourcesToActivate, disabledResources[bestIdx].ID)
 
 			// If reaping disabled resources, delete the rest
 			if opts.ReapDisabled {
 				for i, res := range disabledResources {
 					if i != bestIdx {
-						if opts.LogLevel >= 2 {
-							log.Printf("  - Will delete disabled resource: %s", res.ID)
-						}
+						slog.Debug("disabled duplicate resource will be deleted", "id", res.ID)
 						resourcesToDelete = append(resourcesToDelete, res.ID)
 					}
 				}
@@ -160,24 +149,18 @@ func (db *DB) CleanupDuplicateResources(opts CleanupOptions) error {
 		} else if opts.ReapDisabled {
 			// Delete all disabled resources if ReapDisabled is true
 			for _, res := range disabledResources {
-				if opts.LogLevel >= 2 {
-					log.Printf("  - Will delete disabled resource: %s", res.ID)
-				}
+				slog.Debug("disabled duplicate resource will be deleted", "id", res.ID)
 				resourcesToDelete = append(resourcesToDelete, res.ID)
 			}
 		}
 	}
 
 	if len(resourcesToDelete) == 0 && len(resourcesToActivate) == 0 {
-		if opts.LogLevel >= 1 {
-			log.Println("No resources need cleanup.")
-		}
 		return nil
 	}
 
 	if opts.DryRun {
-		log.Printf("DRY RUN: Would delete %d resources and activate %d resources",
-			len(resourcesToDelete), len(resourcesToActivate))
+		slog.Info("dry run: duplicate resources would be cleaned up", "delete", len(resourcesToDelete), "activate", len(resourcesToActivate))
 		return nil
 	}
 
@@ -185,9 +168,7 @@ func (db *DB) CleanupDuplicateResources(opts CleanupOptions) error {
 	return db.WithTransaction(func(tx *sql.Tx) error {
 		// Activate resources that need activation
 		for _, id := range resourcesToActivate {
-			if opts.LogLevel >= 1 {
-				log.Printf("Activating resource: %s", id)
-			}
+			slog.Info("resource activated, as the only one left for its host", "id", id)
 
 			_, err := tx.Exec(
 				"UPDATE resources SET status = 'active', updated_at = ? WHERE id = ?",
@@ -203,9 +184,7 @@ func (db *DB) CleanupDuplicateResources(opts CleanupOptions) error {
 		for _, id := range resourcesToDelete {
 			if opts.ReapDisabled {
 				// Physically delete the resource
-				if opts.LogLevel >= 1 {
-					log.Printf("Deleting resource: %s", id)
-				}
+				slog.Info("duplicate resource deleted", "id", id)
 
 				// First delete any middleware relationships
 				if _, err := tx.Exec("DELETE FROM resource_middlewares WHERE resource_id = ?", id); err != nil {
@@ -223,9 +202,7 @@ func (db *DB) CleanupDuplicateResources(opts CleanupOptions) error {
 				}
 			} else {
 				// Just mark as disabled
-				if opts.LogLevel >= 1 {
-					log.Printf("Disabling resource: %s", id)
-				}
+				slog.Info("duplicate resource disabled", "id", id)
 
 				_, err := tx.Exec(
 					"UPDATE resources SET status = 'disabled', updated_at = ? WHERE id = ?",
@@ -238,10 +215,7 @@ func (db *DB) CleanupDuplicateResources(opts CleanupOptions) error {
 			}
 		}
 
-		if opts.LogLevel >= 1 {
-			log.Printf("Resource cleanup complete. Deleted/disabled %d resources, activated %d resources",
-				len(resourcesToDelete), len(resourcesToActivate))
-		}
+		slog.Info("duplicate resources cleaned up", "deleted_or_disabled", len(resourcesToDelete), "activated", len(resourcesToActivate))
 		return nil
 	})
 }

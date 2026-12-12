@@ -4,7 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -25,8 +25,7 @@ func (h *ResourceHandler) DeleteResource(w http.ResponseWriter, r *http.Request)
 		ResponseWithError(w, r, http.StatusNotFound, "Resource not found")
 		return
 	} else if err != nil {
-		log.Printf("Error checking resource existence: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("checking resource existence: %w", err))
 		return
 	}
 
@@ -39,8 +38,7 @@ func (h *ResourceHandler) DeleteResource(w http.ResponseWriter, r *http.Request)
 	// Delete the resource using a transaction
 	tx, err := h.DB.Begin()
 	if err != nil {
-		log.Printf("Error beginning transaction: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("beginning transaction: %w", err))
 		return
 	}
 
@@ -50,27 +48,22 @@ func (h *ResourceHandler) DeleteResource(w http.ResponseWriter, r *http.Request)
 	defer func() { _ = tx.Rollback() }()
 
 	// First delete any middleware relationships
-	log.Printf("Removing middleware relationships for resource %s", id)
 	_, err = tx.Exec("DELETE FROM resource_middlewares WHERE resource_id = ?", id)
 	if err != nil {
-		log.Printf("Error removing resource middlewares: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Failed to delete resource")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to delete resource", fmt.Errorf("removing resource middlewares: %w", err))
 		return
 	}
 
 	// Then delete the resource
-	log.Printf("Deleting resource %s", id)
 	result, err := tx.Exec("DELETE FROM resources WHERE id = ?", id)
 	if err != nil {
-		log.Printf("Error deleting resource: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Failed to delete resource")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to delete resource", fmt.Errorf("deleting resource: %w", err))
 		return
 	}
 
 	rowsAffected, err := result.RowsAffected()
 	if err != nil {
-		log.Printf("Error getting rows affected: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("getting rows affected: %w", err))
 		return
 	}
 
@@ -79,16 +72,13 @@ func (h *ResourceHandler) DeleteResource(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	log.Printf("Delete affected %d rows", rowsAffected)
-
 	// Commit the transaction
 	if err = tx.Commit(); err != nil {
-		log.Printf("Error committing transaction: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("committing transaction: %w", err))
 		return
 	}
 
-	log.Printf("Successfully deleted resource %s", id)
+	slog.Info("resource deleted", "id", id)
 	httpjson.Write(w, http.StatusOK, map[string]interface{}{"message": "Resource deleted successfully"})
 }
 
@@ -106,8 +96,7 @@ func (h *ResourceHandler) DeleteDisabledResources(w http.ResponseWriter, r *http
 	// Use a transaction to remove relationships then resources
 	tx, err := h.DB.Begin()
 	if err != nil {
-		log.Printf("Error beginning transaction: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("beginning transaction: %w", err))
 		return
 	}
 
@@ -128,8 +117,7 @@ func (h *ResourceHandler) DeleteDisabledResources(w http.ResponseWriter, r *http
 
 	rows, err := tx.Query(query, args...)
 	if err != nil {
-		log.Printf("Error checking resource statuses: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("checking resource statuses: %w", err))
 		return
 	}
 	defer rows.Close()
@@ -138,8 +126,7 @@ func (h *ResourceHandler) DeleteDisabledResources(w http.ResponseWriter, r *http
 	for rows.Next() {
 		var rid, status string
 		if err := rows.Scan(&rid, &status); err != nil {
-			log.Printf("Error scanning resource row: %v", err)
-			ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+			ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("scanning resource row: %w", err))
 			return
 		}
 		if status == "disabled" {
@@ -149,8 +136,7 @@ func (h *ResourceHandler) DeleteDisabledResources(w http.ResponseWriter, r *http
 	// This decides which resources are allowed to be deleted, so a truncated
 	// read must not be mistaken for "none of them qualify".
 	if err := rows.Err(); err != nil {
-		log.Printf("Error reading resource statuses: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("reading resource statuses: %w", err))
 		return
 	}
 
@@ -178,8 +164,7 @@ func (h *ResourceHandler) DeleteDisabledResources(w http.ResponseWriter, r *http
 	// Delete resource_middlewares first
 	rmQuery := fmt.Sprintf("DELETE FROM resource_middlewares WHERE resource_id IN (%s)", dPlaceholders)
 	if _, err = tx.Exec(rmQuery, dArgs...); err != nil {
-		log.Printf("Error deleting resource_middlewares: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Failed to delete resources")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to delete resources", fmt.Errorf("deleting resource_middlewares: %w", err))
 		return
 	}
 
@@ -187,21 +172,18 @@ func (h *ResourceHandler) DeleteDisabledResources(w http.ResponseWriter, r *http
 	resQuery := fmt.Sprintf("DELETE FROM resources WHERE id IN (%s) AND status = 'disabled'", dPlaceholders)
 	result, err := tx.Exec(resQuery, dArgs...)
 	if err != nil {
-		log.Printf("Error deleting resources: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Failed to delete resources")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to delete resources", fmt.Errorf("deleting resources: %w", err))
 		return
 	}
 
 	rowsAffected, err := result.RowsAffected()
 	if err != nil {
-		log.Printf("Error getting rows affected: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("getting rows affected: %w", err))
 		return
 	}
 
 	if err = tx.Commit(); err != nil {
-		log.Printf("Error committing transaction: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("committing transaction: %w", err))
 		return
 	}
 

@@ -1,7 +1,7 @@
 package api
 
 import (
-	"log"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -50,7 +50,7 @@ func corsConfigFor(originList string) corsConfig {
 		return config
 	}
 
-	log.Println("Warning: ALLOW_CORS is set with no CORS_ORIGIN, so any origin may call this API; credentials are refused in that mode")
+	slog.Warn("ALLOW_CORS is set with no CORS_ORIGIN, so any origin may call this API; credentials are refused in that mode")
 	config.AllowAllOrigins = true
 	config.AllowCredentials = false
 	return config
@@ -67,7 +67,7 @@ func parseOrigins(originList string) []string {
 			continue
 		}
 		if candidate == "*" {
-			log.Println("Warning: CORS_ORIGIN=\"*\" is ignored; leave it empty to allow any origin without credentials")
+			slog.Warn("CORS_ORIGIN=\"*\" is ignored; leave it empty to allow any origin without credentials")
 			continue
 		}
 		origins = append(origins, candidate)

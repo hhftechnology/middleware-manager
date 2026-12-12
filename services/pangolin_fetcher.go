@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
@@ -68,11 +68,9 @@ func (f *PangolinFetcher) fetchResourcesInternal(ctx context.Context) (*models.R
 	f.lastFetchMu.RUnlock()
 
 	if timeSinceLastFetch < f.minInterval && f.cachedConfig != nil {
-		log.Printf("Rate limiting: using cached config, last fetch was %v ago", timeSinceLastFetch)
+		slog.Debug("pangolin resources served from cache", slog.Duration("age", timeSinceLastFetch))
 		return f.convertConfigToResources(f.cachedConfig), nil
 	}
-
-	log.Println("Fetching resources from Pangolin API...")
 
 	// Fetch the traefik-config endpoint
 	config, err := f.fetchTraefikConfig(ctx)
@@ -93,10 +91,8 @@ func (f *PangolinFetcher) fetchResourcesInternal(ctx context.Context) (*models.R
 	// Convert to resources
 	resources := f.convertConfigToResources(config)
 
-	log.Printf("Fetched %d resources, %d services, %d middlewares from Pangolin API",
-		len(resources.Resources),
-		len(config.HTTP.Services),
-		len(config.HTTP.Middlewares))
+	slog.Debug("pangolin configuration read", slog.Int("resources", len(resources.Resources)),
+		slog.Int("services", len(config.HTTP.Services)), slog.Int("middlewares", len(config.HTTP.Middlewares)))
 
 	return resources, nil
 }

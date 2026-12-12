@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
@@ -70,8 +70,6 @@ func (f *PluginFetcher) fetchPluginsInternal(ctx context.Context) ([]models.Plug
 		}
 	}
 
-	log.Println("Fetching plugins from Traefik API...")
-
 	// The middlewares are where the plugins are found, so without them there
 	// is no answer. Reporting an empty list instead would tell the caller no
 	// plugin is in use, and stop it falling back to the local configuration.
@@ -83,7 +81,7 @@ func (f *PluginFetcher) fetchPluginsInternal(ctx context.Context) ([]models.Plug
 	// Get overview for plugin status
 	overview, err := f.fetchOverview(ctx)
 	if err != nil {
-		log.Printf("Warning: Failed to fetch overview for plugin status: %v", err)
+		slog.Debug("traefik overview not read; plugin load status is left unknown", slog.String("error", err.Error()))
 	}
 
 	// Build plugin responses from middleware data
@@ -98,7 +96,7 @@ func (f *PluginFetcher) fetchPluginsInternal(ctx context.Context) ([]models.Plug
 	f.lastFetch = time.Now()
 	f.lastFetchMu.Unlock()
 
-	log.Printf("Fetched %d plugins from Traefik API", len(plugins))
+	slog.Debug("plugins read from traefik", slog.Int("plugins", len(plugins)))
 	return plugins, nil
 }
 

@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
 	"log/slog"
 	"net/http"
 	"os"
@@ -112,7 +111,7 @@ func (cm *ConfigManager) EnsureDefaultDataSources(pangolinURL, traefikURL string
 				pConfig.URL = pangolinURL
 			}
 			cm.config.DataSources["pangolin"] = pConfig
-			log.Printf("Fixed missing Type for pangolin data source")
+			slog.Info("the stored pangolin data source had no type, so it is set to pangolin")
 		}
 	}
 
@@ -127,11 +126,11 @@ func (cm *ConfigManager) EnsureDefaultDataSources(pangolinURL, traefikURL string
 		tConfig := cm.config.DataSources["traefik"]
 		if tConfig.Type == "" {
 			tConfig.Type = models.TraefikAPI
-			log.Printf("Fixed missing Type for traefik data source")
+			slog.Info("the stored traefik data source had no type, so it is set to traefik")
 		}
 		// Update Traefik URL if provided (could be auto-discovered)
 		if traefikURL != "" && tConfig.URL != traefikURL {
-			log.Printf("Updating Traefik URL from %s to %s", tConfig.URL, traefikURL)
+			slog.Info("the traefik data source address changed to the configured one", "from", tConfig.URL, "to", traefikURL)
 			tConfig.URL = traefikURL
 		}
 		cm.config.DataSources["traefik"] = tConfig
@@ -264,7 +263,7 @@ func (cm *ConfigManager) SetActiveDataSource(name string) error {
 	cm.config.ActiveDataSource = name
 
 	// Log the change
-	log.Printf("Changed active data source from %s to %s", oldSource, name)
+	slog.Info("active data source changed", "from", oldSource, "to", name)
 
 	return cm.saveConfig()
 }
@@ -339,7 +338,7 @@ func (cm *ConfigManager) UpdateDataSource(name string, config models.DataSourceC
 
 	// If this is the active data source, log a special message
 	if cm.config.ActiveDataSource == name {
-		log.Printf("Updated active data source '%s'", name)
+		slog.Info("active data source settings changed", "data_source", name)
 	}
 
 	return cm.saveConfig()

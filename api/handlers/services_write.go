@@ -5,12 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"time"
 
 	"github.com/hhftechnology/middleware-manager/internal/httpjson"
-
 	"github.com/hhftechnology/middleware-manager/models"
 )
 
@@ -36,8 +35,7 @@ func (h *ServiceHandler) CreateService(w http.ResponseWriter, r *http.Request) {
 	// Generate a unique ID
 	id, err := generateID()
 	if err != nil {
-		log.Printf("Error generating ID: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Failed to generate ID")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to generate ID", fmt.Errorf("generating ID: %w", err))
 		return
 	}
 
@@ -47,16 +45,14 @@ func (h *ServiceHandler) CreateService(w http.ResponseWriter, r *http.Request) {
 	// Convert config to JSON string
 	configJSON, err := json.Marshal(service.Config)
 	if err != nil {
-		log.Printf("Error encoding config: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Failed to encode config")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to encode config", fmt.Errorf("encoding config: %w", err))
 		return
 	}
 
 	// Insert into database using a transaction
 	tx, err := h.DB.Begin()
 	if err != nil {
-		log.Printf("Error beginning transaction: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("beginning transaction: %w", err))
 		return
 	}
 
@@ -65,23 +61,14 @@ func (h *ServiceHandler) CreateService(w http.ResponseWriter, r *http.Request) {
 	// After a commit the rollback does nothing.
 	defer func() { _ = tx.Rollback() }()
 
-	log.Printf("Attempting to insert service with ID=%s, name=%s, type=%s",
-		id, service.Name, service.Type)
-
-	result, err := tx.Exec(
+	_, err = tx.Exec(
 		"INSERT INTO services (id, name, type, config, status, source_type) VALUES (?, ?, ?, ?, 'active', 'manual')",
 		id, service.Name, service.Type, string(configJSON),
 	)
 
 	if err != nil {
-		log.Printf("Error inserting service: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Failed to save service")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to save service", fmt.Errorf("inserting service: %w", err))
 		return
-	}
-
-	rowsAffected, err := result.RowsAffected()
-	if err == nil {
-		log.Printf("Insert affected %d rows", rowsAffected)
 	}
 
 	// Remove from deleted_templates if it was previously deleted (user is re-creating it)
@@ -89,12 +76,11 @@ func (h *ServiceHandler) CreateService(w http.ResponseWriter, r *http.Request) {
 
 	// Commit the transaction
 	if err = tx.Commit(); err != nil {
-		log.Printf("Error committing transaction: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("committing transaction: %w", err))
 		return
 	}
 
-	log.Printf("Successfully created service %s (%s)", service.Name, id)
+	slog.Info("service created", "name", service.Name, "id", id)
 	httpjson.Write(w, http.StatusCreated, map[string]interface{}{
 		"id":     id,
 		"name":   service.Name,
@@ -132,8 +118,7 @@ func (h *ServiceHandler) UpdateService(w http.ResponseWriter, r *http.Request) {
 		ResponseWithError(w, r, http.StatusNotFound, "Service not found")
 		return
 	} else if err != nil {
-		log.Printf("Error checking service existence: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("checking service existence: %w", err))
 		return
 	}
 
@@ -143,16 +128,14 @@ func (h *ServiceHandler) UpdateService(w http.ResponseWriter, r *http.Request) {
 	// Convert config to JSON string
 	configJSON, err := json.Marshal(service.Config)
 	if err != nil {
-		log.Printf("Error encoding config: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Failed to encode config")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to encode config", fmt.Errorf("encoding config: %w", err))
 		return
 	}
 
 	// Update in database using a transaction
 	tx, err := h.DB.Begin()
 	if err != nil {
-		log.Printf("Error beginning transaction: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("beginning transaction: %w", err))
 		return
 	}
 
@@ -161,24 +144,19 @@ func (h *ServiceHandler) UpdateService(w http.ResponseWriter, r *http.Request) {
 	// After a commit the rollback does nothing.
 	defer func() { _ = tx.Rollback() }()
 
-	log.Printf("Attempting to update service %s with name=%s, type=%s",
-		id, service.Name, service.Type)
-
 	_, err = tx.Exec(
 		"UPDATE services SET name = ?, type = ?, config = ?, updated_at = ? WHERE id = ?",
 		service.Name, service.Type, string(configJSON), time.Now(), rec.ID,
 	)
 
 	if err != nil {
-		log.Printf("Error updating service: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Failed to update service")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to update service", fmt.Errorf("updating service: %w", err))
 		return
 	}
 
 	// Commit the transaction
 	if err = tx.Commit(); err != nil {
-		log.Printf("Error committing transaction: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("committing transaction: %w", err))
 		return
 	}
 
@@ -203,8 +181,7 @@ func (h *ServiceHandler) DeleteService(w http.ResponseWriter, r *http.Request) {
 		ResponseWithError(w, r, http.StatusNotFound, "Service not found")
 		return
 	} else if err != nil {
-		log.Printf("Error fetching service for delete: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("fetching service for delete: %w", err))
 		return
 	}
 
@@ -212,8 +189,7 @@ func (h *ServiceHandler) DeleteService(w http.ResponseWriter, r *http.Request) {
 	var count int
 	err = h.DB.QueryRow("SELECT COUNT(*) FROM resource_services WHERE service_id = ?", rec.ID).Scan(&count)
 	if err != nil {
-		log.Printf("Error checking service dependencies: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("checking service dependencies: %w", err))
 		return
 	}
 
@@ -225,8 +201,7 @@ func (h *ServiceHandler) DeleteService(w http.ResponseWriter, r *http.Request) {
 	// Delete from database using a transaction
 	tx, err := h.DB.Begin()
 	if err != nil {
-		log.Printf("Error beginning transaction: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("beginning transaction: %w", err))
 		return
 	}
 
@@ -235,19 +210,15 @@ func (h *ServiceHandler) DeleteService(w http.ResponseWriter, r *http.Request) {
 	// After a commit the rollback does nothing.
 	defer func() { _ = tx.Rollback() }()
 
-	log.Printf("Attempting to delete service %s", rec.ID)
-
 	result, err := tx.Exec("DELETE FROM services WHERE id = ?", rec.ID)
 	if err != nil {
-		log.Printf("Error deleting service: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Failed to delete service")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to delete service", fmt.Errorf("deleting service: %w", err))
 		return
 	}
 
 	rowsAffected, err := result.RowsAffected()
 	if err != nil {
-		log.Printf("Error getting rows affected: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("getting rows affected: %w", err))
 		return
 	}
 
@@ -259,19 +230,16 @@ func (h *ServiceHandler) DeleteService(w http.ResponseWriter, r *http.Request) {
 	// Track deletion to prevent template from being re-created on restart
 	_, err = tx.Exec("INSERT OR REPLACE INTO deleted_templates (id, type) VALUES (?, 'service')", rec.ID)
 	if err != nil {
-		log.Printf("Warning: Failed to track deleted template: %v", err)
+		slog.Warn("a deleted template could not be recorded, so it comes back the next time templates load; delete it again", "error", err)
 		// Continue anyway - this is not critical
 	}
 
-	log.Printf("Delete affected %d rows", rowsAffected)
-
 	// Commit the transaction
 	if err = tx.Commit(); err != nil {
-		log.Printf("Error committing transaction: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("committing transaction: %w", err))
 		return
 	}
 
-	log.Printf("Successfully deleted service %s", rec.ID)
+	slog.Info("service deleted", "id", rec.ID)
 	httpjson.Write(w, http.StatusOK, map[string]interface{}{"message": "Service deleted successfully"})
 }

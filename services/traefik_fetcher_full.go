@@ -4,12 +4,23 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
 
+	"github.com/hhftechnology/middleware-manager/internal/logging"
 	"github.com/hhftechnology/middleware-manager/models"
+)
+
+// traefikVersions and traefikEndpointFailures keep the Traefik reads to what
+// changed. Every page that shows Traefik's data reads it again, so the version
+// is written when it is first seen or changes, and an endpoint that cannot be
+// read is written once rather than on every read.
+var (
+	traefikVersions         logging.Changes
+	traefikEndpointFailures logging.Failures
 )
 
 // fetchAllEndpointsConcurrently fetches multiple Traefik API endpoints in parallel
@@ -57,7 +68,8 @@ func (f *TraefikFetcher) fetchAllEndpointsConcurrently(ctx context.Context, base
 	// Collect results
 	response := &models.FullTraefikData{}
 	var criticalErrors []string
-	var nonCriticalErrors []string
+	// failed holds the endpoints that could be done without but were not read.
+	failed := map[string]error{}
 
 	for result := range results {
 		if result.err != nil {
@@ -65,8 +77,7 @@ func (f *TraefikFetcher) fetchAllEndpointsConcurrently(ctx context.Context, base
 			if result.name == "http_routers" || result.name == "version" {
 				criticalErrors = append(criticalErrors, fmt.Sprintf("%s: %v", result.name, result.err))
 			} else {
-				nonCriticalErrors = append(nonCriticalErrors, fmt.Sprintf("%s: %v", result.name, result.err))
-				log.Printf("Warning: non-critical endpoint failed: %s: %v", result.name, result.err)
+				failed[result.name] = result.err
 			}
 			continue
 		}
@@ -85,7 +96,7 @@ func (f *TraefikFetcher) fetchAllEndpointsConcurrently(ctx context.Context, base
 		case "http_services":
 			services, err := f.decodeHTTPServices(result.data)
 			if err != nil {
-				log.Printf("Warning: failed to decode http_services: %v", err)
+				failed["http_services"] = err
 			} else {
 				response.HTTPServices = services
 			}
@@ -93,7 +104,7 @@ func (f *TraefikFetcher) fetchAllEndpointsConcurrently(ctx context.Context, base
 		case "http_middlewares":
 			middlewares, err := f.decodeHTTPMiddlewares(result.data)
 			if err != nil {
-				log.Printf("Warning: failed to decode http_middlewares: %v", err)
+				failed["http_middlewares"] = err
 			} else {
 				response.HTTPMiddlewares = middlewares
 			}
@@ -102,7 +113,7 @@ func (f *TraefikFetcher) fetchAllEndpointsConcurrently(ctx context.Context, base
 		case "tcp_routers":
 			routers, err := f.decodeTCPRouters(result.data)
 			if err != nil {
-				log.Printf("Warning: failed to decode tcp_routers: %v", err)
+				failed["tcp_routers"] = err
 			} else {
 				response.TCPRouters = routers
 			}
@@ -110,7 +121,7 @@ func (f *TraefikFetcher) fetchAllEndpointsConcurrently(ctx context.Context, base
 		case "tcp_services":
 			services, err := f.decodeTCPServices(result.data)
 			if err != nil {
-				log.Printf("Warning: failed to decode tcp_services: %v", err)
+				failed["tcp_services"] = err
 			} else {
 				response.TCPServices = services
 			}
@@ -118,7 +129,7 @@ func (f *TraefikFetcher) fetchAllEndpointsConcurrently(ctx context.Context, base
 		case "tcp_middlewares":
 			middlewares, err := f.decodeTCPMiddlewares(result.data)
 			if err != nil {
-				log.Printf("Warning: failed to decode tcp_middlewares: %v", err)
+				failed["tcp_middlewares"] = err
 			} else {
 				response.TCPMiddlewares = middlewares
 			}
@@ -127,7 +138,7 @@ func (f *TraefikFetcher) fetchAllEndpointsConcurrently(ctx context.Context, base
 		case "udp_routers":
 			routers, err := f.decodeUDPRouters(result.data)
 			if err != nil {
-				log.Printf("Warning: failed to decode udp_routers: %v", err)
+				failed["udp_routers"] = err
 			} else {
 				response.UDPRouters = routers
 			}
@@ -135,7 +146,7 @@ func (f *TraefikFetcher) fetchAllEndpointsConcurrently(ctx context.Context, base
 		case "udp_services":
 			services, err := f.decodeUDPServices(result.data)
 			if err != nil {
-				log.Printf("Warning: failed to decode udp_services: %v", err)
+				failed["udp_services"] = err
 			} else {
 				response.UDPServices = services
 			}
@@ -144,7 +155,7 @@ func (f *TraefikFetcher) fetchAllEndpointsConcurrently(ctx context.Context, base
 		case "overview":
 			var overview models.TraefikOverview
 			if err := json.Unmarshal(result.data, &overview); err != nil {
-				log.Printf("Warning: failed to decode overview: %v", err)
+				failed["overview"] = err
 			} else {
 				response.Overview = &overview
 			}
@@ -152,16 +163,17 @@ func (f *TraefikFetcher) fetchAllEndpointsConcurrently(ctx context.Context, base
 		case "version":
 			var version models.TraefikVersion
 			if err := json.Unmarshal(result.data, &version); err != nil {
-				log.Printf("Warning: failed to decode version: %v", err)
+				failed["version"] = err
 			} else {
 				response.Version = &version
-				log.Printf("Connected to Traefik %s (%s)", version.Version, version.Codename)
+				slog.Log(ctx, traefikVersions.Level(baseURL, version.Version, slog.LevelInfo), "connected to traefik",
+					slog.String("url", baseURL), slog.String("version", version.Version), slog.String("codename", version.Codename))
 			}
 
 		case "entrypoints":
 			entrypoints, err := f.decodeEntrypoints(result.data)
 			if err != nil {
-				log.Printf("Warning: failed to decode entrypoints: %v", err)
+				failed["entrypoints"] = err
 			} else {
 				response.Entrypoints = entrypoints
 			}
@@ -173,9 +185,14 @@ func (f *TraefikFetcher) fetchAllEndpointsConcurrently(ctx context.Context, base
 		return nil, joinCriticalErrors(criticalErrors)
 	}
 
-	// Log non-critical errors summary
-	if len(nonCriticalErrors) > 0 {
-		log.Printf("Note: %d non-critical endpoints failed but continuing with available data", len(nonCriticalErrors))
+	for _, name := range slices.Sorted(maps.Keys(endpoints)) {
+		if name == "http_routers" {
+			continue
+		}
+		logOutcome(&traefikEndpointFailures, baseURL+" "+name, failed[name],
+			"part of the Traefik API could not be read; the rest is still used",
+			"that part of the Traefik API is read again",
+			slog.String("url", baseURL), slog.String("endpoint", endpoints[name]))
 	}
 
 	return response, nil

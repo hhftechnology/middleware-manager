@@ -16,9 +16,14 @@ import (
 // captureLogs sends slog's default output to a buffer for one test.
 func captureLogs(t *testing.T) *bytes.Buffer {
 	t.Helper()
+	return captureLogsAt(t, slog.LevelInfo)
+}
+
+func captureLogsAt(t *testing.T, level slog.Level) *bytes.Buffer {
+	t.Helper()
 	var buf bytes.Buffer
 	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, nil)))
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&buf, &slog.HandlerOptions{Level: level})))
 	t.Cleanup(func() { slog.SetDefault(previous) })
 	return &buf
 }
@@ -89,24 +94,27 @@ func TestRecoveryPassesOnAnAbort(t *testing.T) {
 }
 
 func TestRequestLogger(t *testing.T) {
+	// A failure answered with the error envelope is logged there, once, with
+	// its cause; the request log is for following traffic at debug.
 	tests := []struct {
 		name    string
-		all     bool
+		level   slog.Level
 		path    string
 		status  int
 		write   bool
 		wantLog string
 	}{
-		{"a failure is logged", false, "/api/x", http.StatusNotFound, false, "request failed"},
-		{"a success is not logged", false, "/api/x", http.StatusOK, false, ""},
-		{"a body with no status is a success", false, "/api/x", 0, true, ""},
-		{"a failing probe is not logged", false, "/ready", http.StatusServiceUnavailable, false, ""},
-		{"debug logs a success", true, "/api/x", http.StatusOK, false, "request served"},
-		{"debug logs a probe", true, "/health", 0, false, "request served"},
+		{"at info a failure is not logged twice", slog.LevelInfo, "/api/x", http.StatusNotFound, false, ""},
+		{"at info a success is not logged", slog.LevelInfo, "/api/x", http.StatusOK, false, ""},
+		{"at info a failing probe is not logged", slog.LevelInfo, "/ready", http.StatusServiceUnavailable, false, ""},
+		{"debug logs a success", slog.LevelDebug, "/api/x", http.StatusOK, false, `"status":200`},
+		{"debug logs a body with no status as a success", slog.LevelDebug, "/api/x", 0, true, `"status":200`},
+		{"debug logs a failure with its status", slog.LevelDebug, "/api/x", http.StatusNotFound, false, `"status":404`},
+		{"debug logs a probe", slog.LevelDebug, "/health", 0, false, `"msg":"request served"`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			logs := captureLogs(t)
+			logs := captureLogsAt(t, tt.level)
 			handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				if tt.status != 0 {
 					w.WriteHeader(tt.status)
@@ -116,7 +124,7 @@ func TestRequestLogger(t *testing.T) {
 				}
 			})
 			req := httptest.NewRequest(http.MethodGet, tt.path, nil)
-			chain(handler, requestID, requestLogger(tt.all)).ServeHTTP(httptest.NewRecorder(), req)
+			chain(handler, requestID, requestLogger).ServeHTTP(httptest.NewRecorder(), req)
 			got := logs.String()
 			if tt.wantLog == "" && got != "" {
 				t.Errorf("logged %s, want nothing", got)

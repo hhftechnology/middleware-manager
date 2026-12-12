@@ -1,11 +1,12 @@
 package services
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -24,7 +25,7 @@ func shouldUpdateService(db *database.DB, newService models.Service, normalizedI
 
 	if err != nil {
 		// If there's an error, assume we should update
-		log.Printf("Error checking existing service %s: %v", normalizedID, err)
+		slog.Debug("stored service could not be read for comparison; updating it", slog.String("service", normalizedID), slog.String("error", err.Error()))
 		return true
 	}
 
@@ -39,12 +40,12 @@ func shouldUpdateService(db *database.DB, newService models.Service, normalizedI
 	var newConfigMap map[string]interface{}
 
 	if err := json.Unmarshal([]byte(existingConfig), &existingConfigMap); err != nil {
-		log.Printf("Error parsing existing config for %s: %v", normalizedID, err)
+		slog.Debug("stored service configuration is not valid JSON; replacing it", slog.String("service", normalizedID), slog.String("error", err.Error()))
 		return true
 	}
 
 	if err := json.Unmarshal([]byte(newService.Config), &newConfigMap); err != nil {
-		log.Printf("Error parsing new config for %s: %v", normalizedID, err)
+		slog.Debug("service configuration from the data source is not valid JSON", slog.String("service", normalizedID), slog.String("error", err.Error()))
 		return true
 	}
 
@@ -166,7 +167,7 @@ func (sw *ServiceWatcher) createService(service models.Service) error {
 	// Process the service configuration
 	var configMap map[string]interface{}
 	if err := json.Unmarshal([]byte(service.Config), &configMap); err != nil {
-		log.Printf("Error parsing service config for %s: %v, using empty config", service.ID, err)
+		sw.warnUnreadableConfig(service.ID, err)
 		configMap = make(map[string]interface{})
 	}
 
@@ -176,7 +177,7 @@ func (sw *ServiceWatcher) createService(service models.Service) error {
 	// Convert processed config back to JSON
 	configJSON, err := json.Marshal(configMap)
 	if err != nil {
-		log.Printf("Error marshaling processed config for %s: %v", service.ID, err)
+		sw.warnUnreadableConfig(service.ID, err)
 		configJSON = []byte("{}")
 	}
 
@@ -187,8 +188,6 @@ func (sw *ServiceWatcher) createService(service models.Service) error {
 
 	// Use a database transaction for insert
 	return sw.db.WithTransaction(func(tx *sql.Tx) error {
-		log.Printf("Creating new service: %s", service.ID)
-
 		// Check for existing service one more time within transaction
 		var exists int
 		err := tx.QueryRow("SELECT 1 FROM services WHERE id = ?", service.ID).Scan(&exists)
@@ -210,13 +209,13 @@ func (sw *ServiceWatcher) createService(service models.Service) error {
 			// Check if it's a duplicate key error
 			if strings.Contains(err.Error(), "UNIQUE constraint") {
 				// Log but don't return error to continue processing other services
-				log.Printf("Service %s already exists, skipping", service.ID)
+				slog.Debug("service was stored by another pass first", slog.String("service", service.ID))
 				return nil
 			}
 			return fmt.Errorf("failed to insert service %s: %w", service.ID, err)
 		}
 
-		log.Printf("Created new service: %s", service.ID)
+		slog.Info("new service from the data source", slog.String("service", service.ID), slog.String("type", service.Type))
 		return nil
 	})
 }
@@ -228,7 +227,7 @@ func (sw *ServiceWatcher) updateService(service models.Service, existingID strin
 	err := sw.db.QueryRow("SELECT name FROM services WHERE id = ?", existingID).Scan(&existingName)
 
 	if err != nil {
-		log.Printf("Error fetching existing service name for %s: %v, using provided name", existingID, err)
+		slog.Debug("stored service name could not be read; using the name from the data source", slog.String("service", existingID), slog.String("error", err.Error()))
 	} else if existingName != "" {
 		// Preserve existing name unless the new name is meaningful
 		if service.Name == service.ID || service.Name == "" {
@@ -239,7 +238,7 @@ func (sw *ServiceWatcher) updateService(service models.Service, existingID strin
 	// Process the service configuration
 	var configMap map[string]interface{}
 	if err := json.Unmarshal([]byte(service.Config), &configMap); err != nil {
-		log.Printf("Error parsing service config for %s: %v, using empty config", service.ID, err)
+		sw.warnUnreadableConfig(service.ID, err)
 		configMap = make(map[string]interface{})
 	}
 
@@ -249,7 +248,7 @@ func (sw *ServiceWatcher) updateService(service models.Service, existingID strin
 	// Convert processed config back to JSON
 	configJSON, err := json.Marshal(configMap)
 	if err != nil {
-		log.Printf("Error marshaling processed config for %s: %v", service.ID, err)
+		sw.warnUnreadableConfig(service.ID, err)
 		configJSON = []byte("{}")
 	}
 
@@ -265,17 +264,25 @@ func (sw *ServiceWatcher) updateService(service models.Service, existingID strin
 			return fmt.Errorf("failed to update service %s: %w", service.ID, err)
 		}
 
-		rowsAffected, err := result.RowsAffected()
-		if err != nil {
-			log.Printf("Error getting rows affected: %v", err)
-		} else if rowsAffected == 0 {
-			log.Printf("Warning: Update did not affect any rows for service %s", existingID)
-		} else {
-			log.Printf("Updated existing service: %s", existingID)
+		if rowsAffected, err := result.RowsAffected(); err == nil && rowsAffected == 0 {
+			slog.Debug("service update matched no stored row", slog.String("service", existingID))
+			return nil
 		}
-
+		// A source whose configuration never compares equal to the stored copy
+		// is rewritten on every pass; only a change in what is written is news.
+		slog.Log(context.Background(), sw.reports.Level("service:"+existingID, service.Type+" "+string(configJSON), slog.LevelInfo),
+			"service updated from the data source", slog.String("service", existingID), slog.String("type", service.Type))
 		return nil
 	})
+}
+
+// warnUnreadableConfig reports a service configuration from the data source
+// that is not valid JSON. The service is stored with an empty configuration;
+// the warning is written once per error, not on every pass.
+func (sw *ServiceWatcher) warnUnreadableConfig(serviceID string, err error) {
+	slog.Log(context.Background(), sw.reports.Level("config:"+serviceID, err.Error(), slog.LevelWarn),
+		"a service configuration from the data source is not valid JSON; it is stored empty until the data source sends a valid one",
+		slog.String("service", serviceID), slog.String("error", err.Error()))
 }
 
 // formatServiceName creates a readable name from a service ID

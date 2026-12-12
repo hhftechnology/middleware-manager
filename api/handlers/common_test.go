@@ -131,12 +131,3 @@ func TestResponseWithError(t *testing.T) {
 		})
 	}
 }
-
-// TestLogError tests error logging (mainly for coverage)
-func TestLogError(t *testing.T) {
-	// Should not panic with nil error
-	LogError("test context", nil)
-
-	// Should not panic with actual error
-	LogError("test context", http.ErrBodyNotAllowed)
-}

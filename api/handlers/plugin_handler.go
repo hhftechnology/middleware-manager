@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"maps"
 	"net/http"
 	"os"
@@ -14,7 +14,7 @@ import (
 	"time"
 
 	"github.com/hhftechnology/middleware-manager/internal/httpjson"
-
+	"github.com/hhftechnology/middleware-manager/internal/logging"
 	"github.com/hhftechnology/middleware-manager/models"
 	"github.com/hhftechnology/middleware-manager/services"
 )
@@ -25,6 +25,10 @@ type PluginHandler struct {
 	TraefikStaticConfigPath string
 	ConfigManager           *services.ConfigManager
 	pluginFetcher           *services.PluginFetcher
+
+	// reads keeps a source that stays unreadable from writing the same
+	// warning each time the plugins screen is opened.
+	reads logging.Failures
 
 	// catalogueURL is where GetPluginCatalogue reads the public catalogue.
 	catalogueURL string
@@ -89,16 +93,26 @@ func (h *PluginHandler) RefreshPluginFetcher() error {
 // GetPlugins fetches plugins from Traefik API
 func (h *PluginHandler) GetPlugins(w http.ResponseWriter, r *http.Request) {
 	// Refresh fetcher if needed
-	if h.pluginFetcher == nil {
-		if err := h.RefreshPluginFetcher(); err != nil {
-			log.Printf("Warning: Failed to refresh plugin fetcher: %v", err)
-		}
-	}
+	h.ensureFetcher(r.Context())
 
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 
 	httpjson.Write(w, http.StatusOK, h.knownPlugins(ctx))
+}
+
+// ensureFetcher builds the plugin fetcher for the active data source if there
+// is none yet. Without one, the plugins come from the Traefik static
+// configuration alone.
+func (h *PluginHandler) ensureFetcher(ctx context.Context) {
+	if h.pluginFetcher != nil {
+		return
+	}
+	if err := h.RefreshPluginFetcher(); err != nil {
+		slog.Log(ctx, h.reads.Failed("fetcher", err), "the plugin list could not be read from the active data source, so only the Traefik static configuration is used; check the data source settings", "error", err)
+		return
+	}
+	h.reads.Succeeded("fetcher")
 }
 
 // knownPlugins is every plugin the active source reports, marked with what
@@ -111,8 +125,10 @@ func (h *PluginHandler) knownPlugins(ctx context.Context) []models.PluginRespons
 		var err error
 		plugins, err = h.pluginFetcher.FetchPlugins(ctx)
 		if err != nil {
-			log.Printf("Error fetching plugins from Traefik API: %v", err)
+			slog.Log(ctx, h.reads.Failed("source", err), "the plugins could not be read from the active data source, so only the Traefik static configuration is used; check that the data source is reachable", "error", err)
 			plugins = h.getPluginsFromLocalConfig()
+		} else {
+			h.reads.Succeeded("source")
 		}
 	} else {
 		plugins = h.getPluginsFromLocalConfig()
@@ -120,9 +136,10 @@ func (h *PluginHandler) knownPlugins(ctx context.Context) []models.PluginRespons
 
 	localPlugins, err := h.getLocalInstalledPlugins()
 	if err != nil {
-		log.Printf("Warning: Could not read local Traefik config: %v", err)
+		slog.Log(ctx, h.reads.Failed("static", err), "the Traefik static configuration could not be read, so installed plugins are not marked; check the static configuration path in the plugins screen", "error", err)
 		return plugins
 	}
+	h.reads.Succeeded("static")
 	return h.mergeWithLocalConfig(plugins, localPlugins)
 }
 
@@ -261,11 +278,7 @@ func (h *PluginHandler) GetPluginUsage(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 
-	if h.pluginFetcher == nil {
-		if err := h.RefreshPluginFetcher(); err != nil {
-			log.Printf("Warning: Failed to refresh plugin fetcher: %v", err)
-		}
-	}
+	h.ensureFetcher(r.Context())
 
 	for _, plugin := range h.knownPlugins(ctx) {
 		if plugin.Name == pluginName {
@@ -282,11 +295,6 @@ func (h *PluginHandler) GetPluginUsage(w http.ResponseWriter, r *http.Request) {
 	ResponseWithError(w, r, http.StatusNotFound, fmt.Sprintf("Plugin '%s' not found", pluginName))
 }
 
-// LogInfo writes an informational line to the log.
-func LogInfo(message string) {
-	log.Println("INFO:", message)
-}
-
 // GetPluginCatalogue fetches the full plugin catalogue from plugins.traefik.io
 func (h *PluginHandler) GetPluginCatalogue(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
@@ -294,8 +302,7 @@ func (h *PluginHandler) GetPluginCatalogue(w http.ResponseWriter, r *http.Reques
 
 	plugins, err := services.FetchPluginCatalogue(ctx, h.catalogueURL)
 	if err != nil {
-		log.Printf("Error fetching plugin catalogue: %v", err)
-		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "The plugin catalogue could not be fetched.", err)
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "The plugin catalogue could not be fetched.", fmt.Errorf("fetching plugin catalogue: %w", err))
 		return
 	}
 

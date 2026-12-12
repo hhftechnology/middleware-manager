@@ -4,7 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -66,7 +66,7 @@ func backupBeforeMigrating(db *sql.DB, dbPath, version string) (string, error) {
 		// A previous start of this release already took one. Taking another
 		// now would overwrite the copy of the pre-upgrade data with a copy of
 		// data this release has already written.
-		log.Printf("Pre-migration backup for %s already exists at %s", version, existing)
+		slog.Debug("the database was already backed up for this release", "version", version, "file", existing)
 		return existing, nil
 	}
 
@@ -75,7 +75,7 @@ func backupBeforeMigrating(db *sql.DB, dbPath, version string) (string, error) {
 		return "", fmt.Errorf("%w: %w", ErrBackupFailed, err)
 	}
 
-	log.Printf("Backed up the database to %s before migrating to %s", backupPath, version)
+	slog.Info("the database was backed up before upgrading it", "file", backupPath, "version", version)
 	return backupPath, nil
 }
 

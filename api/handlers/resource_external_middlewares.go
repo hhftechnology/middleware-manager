@@ -3,7 +3,8 @@ package handlers
 import (
 	"database/sql"
 	"errors"
-	"log"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -48,8 +49,7 @@ func (h *ResourceHandler) AssignExternalMiddleware(w http.ResponseWriter, r *htt
 		ResponseWithError(w, r, http.StatusNotFound, "Resource not found")
 		return
 	} else if err != nil {
-		log.Printf("Error checking resource existence: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("checking resource existence: %w", err))
 		return
 	}
 
@@ -61,8 +61,7 @@ func (h *ResourceHandler) AssignExternalMiddleware(w http.ResponseWriter, r *htt
 	// Insert or update using a transaction
 	tx, err := h.DB.Begin()
 	if err != nil {
-		log.Printf("Error beginning transaction: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("beginning transaction: %w", err))
 		return
 	}
 
@@ -77,8 +76,7 @@ func (h *ResourceHandler) AssignExternalMiddleware(w http.ResponseWriter, r *htt
 		resourceID, input.MiddlewareName,
 	)
 	if err != nil {
-		log.Printf("Error removing existing external middleware: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("removing existing external middleware: %w", err))
 		return
 	}
 
@@ -88,19 +86,16 @@ func (h *ResourceHandler) AssignExternalMiddleware(w http.ResponseWriter, r *htt
 		resourceID, input.MiddlewareName, input.Priority, input.Provider,
 	)
 	if err != nil {
-		log.Printf("Error assigning external middleware: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Failed to assign external middleware")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to assign external middleware", fmt.Errorf("assigning external middleware: %w", err))
 		return
 	}
 
 	if err = tx.Commit(); err != nil {
-		log.Printf("Error committing transaction: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("committing transaction: %w", err))
 		return
 	}
 
-	log.Printf("Successfully assigned external middleware %s to resource %s with priority %d",
-		input.MiddlewareName, resourceID, input.Priority)
+	slog.Info("external middleware assigned", "middleware", input.MiddlewareName, "resource_id", resourceID, "priority", input.Priority)
 	httpjson.Write(w, http.StatusOK, map[string]interface{}{
 		"resource_id":     resourceID,
 		"middleware_name": input.MiddlewareName,
@@ -120,12 +115,9 @@ func (h *ResourceHandler) RemoveExternalMiddleware(w http.ResponseWriter, r *htt
 		return
 	}
 
-	log.Printf("Removing external middleware %s from resource %s", middlewareName, resourceID)
-
 	tx, err := h.DB.Begin()
 	if err != nil {
-		log.Printf("Error beginning transaction: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("beginning transaction: %w", err))
 		return
 	}
 
@@ -139,15 +131,13 @@ func (h *ResourceHandler) RemoveExternalMiddleware(w http.ResponseWriter, r *htt
 		resourceID, middlewareName,
 	)
 	if err != nil {
-		log.Printf("Error removing external middleware: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Failed to remove external middleware")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to remove external middleware", fmt.Errorf("removing external middleware: %w", err))
 		return
 	}
 
 	rowsAffected, err := result.RowsAffected()
 	if err != nil {
-		log.Printf("Error getting rows affected: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("getting rows affected: %w", err))
 		return
 	}
 
@@ -157,12 +147,11 @@ func (h *ResourceHandler) RemoveExternalMiddleware(w http.ResponseWriter, r *htt
 	}
 
 	if err = tx.Commit(); err != nil {
-		log.Printf("Error committing transaction: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("committing transaction: %w", err))
 		return
 	}
 
-	log.Printf("Successfully removed external middleware %s from resource %s", middlewareName, resourceID)
+	slog.Info("external middleware removed", "middleware", middlewareName, "resource_id", resourceID)
 	httpjson.Write(w, http.StatusOK, map[string]interface{}{"message": "External middleware removed from resource successfully"})
 }
 
@@ -178,8 +167,7 @@ func (h *ResourceHandler) GetExternalMiddlewares(w http.ResponseWriter, r *http.
 		resourceID,
 	)
 	if err != nil {
-		log.Printf("Error fetching external middlewares: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Failed to fetch external middlewares")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to fetch external middlewares", fmt.Errorf("fetching external middlewares: %w", err))
 		return
 	}
 	defer rows.Close()
@@ -190,7 +178,7 @@ func (h *ResourceHandler) GetExternalMiddlewares(w http.ResponseWriter, r *http.
 		var priority int
 		var createdAt string
 		if err := rows.Scan(&name, &priority, &provider, &createdAt); err != nil {
-			log.Printf("Error scanning external middleware row: %v", err)
+			slog.Warn("an external middleware row could not be read, so it is left out; check the database file", "error", err)
 			continue
 		}
 		externalMiddlewares = append(externalMiddlewares, map[string]interface{}{
@@ -202,8 +190,7 @@ func (h *ResourceHandler) GetExternalMiddlewares(w http.ResponseWriter, r *http.
 		})
 	}
 	if err := rows.Err(); err != nil {
-		log.Printf("Error reading external middlewares: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Failed to fetch external middlewares")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to fetch external middlewares", fmt.Errorf("reading external middlewares: %w", err))
 		return
 	}
 

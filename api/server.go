@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"log"
 	"log/slog"
 	"net"
 	"net/http"
@@ -15,6 +14,7 @@ import (
 	apierrors "github.com/hhftechnology/middleware-manager/api/errors"
 	"github.com/hhftechnology/middleware-manager/api/handlers"
 	"github.com/hhftechnology/middleware-manager/database"
+	"github.com/hhftechnology/middleware-manager/internal/logging"
 	"github.com/hhftechnology/middleware-manager/services"
 )
 
@@ -38,6 +38,9 @@ type Server struct {
 	configManager           *services.ConfigManager
 	configProxy             *services.ConfigProxy
 	traefikStaticConfigPath string
+	// readiness keeps a readiness check that keeps failing from being
+	// written to the log on every probe.
+	readiness logging.Failures
 }
 
 // Route is one method and path pair the server answers. Path uses the
@@ -84,7 +87,7 @@ func NewServer(dbWrapper *database.DB, config ServerConfig, configManager *servi
 		recovery,
 		securityHeaders,
 		bodyLimit,
-		requestLogger(config.Debug),
+		requestLogger,
 	}
 
 	// CORS is off unless asked for. When it is on, the combination that must
@@ -292,7 +295,7 @@ func (s *Server) setupRoutes(uiPath string) {
 
 	ui, err := newStaticFileServer(uiPathToUse)
 	if err != nil {
-		log.Printf("Warning: web UI will not be served from %s: %v", uiPathToUse, err)
+		slog.Warn("the web UI is not served; check UI_PATH", "path", uiPathToUse, "error", err)
 	}
 
 	// One handler owns every path no API route claimed. An unknown path under

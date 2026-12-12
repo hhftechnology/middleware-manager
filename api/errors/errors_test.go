@@ -1,9 +1,11 @@
 package errors
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -234,6 +236,47 @@ func TestRequestIDFrom(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := RequestIDFrom(tt.ctx); got != tt.want {
 				t.Errorf("RequestIDFrom = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestRespondLogLevel: a failure this service caused is an error, one the
+// caller caused a warning, and one already logged where it happened is
+// debug, so a client asking again and again does not repeat it in the log.
+func TestRespondLogLevel(t *testing.T) {
+	cause := errors.New("database is locked")
+	tests := []struct {
+		name      string
+		call      func(w http.ResponseWriter, r *http.Request)
+		wantLevel string
+	}{
+		{"a server failure is an error", func(w http.ResponseWriter, r *http.Request) { Respond(w, r, CodeInternal, cause) }, "ERROR"},
+		{"a caller's mistake is a warning", func(w http.ResponseWriter, r *http.Request) { Respond(w, r, CodeNotFound, nil) }, "WARN"},
+		{"an unknown code is answered as an internal error and logged as one", func(w http.ResponseWriter, r *http.Request) { Respond(w, r, Code("not_a_code"), cause) }, "ERROR"},
+		{"a failure already logged is debug", func(w http.ResponseWriter, r *http.Request) {
+			RespondLogged(w, r, CodeUpstreamUnavailable, "The configuration could not be assembled.", cause)
+		}, "DEBUG"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var logs bytes.Buffer
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+			defer slog.SetDefault(previous)
+
+			c, w := newTestContext()
+			tc.call(w, c)
+
+			var entry map[string]any
+			if err := json.Unmarshal(logs.Bytes(), &entry); err != nil {
+				t.Fatalf("want one JSON log line, got %q", logs.String())
+			}
+			if entry["level"] != tc.wantLevel {
+				t.Errorf("level = %v, want %s", entry["level"], tc.wantLevel)
+			}
+			if parseResponse(t, w).Message == "" {
+				t.Error("the response carries no message")
 			}
 		})
 	}

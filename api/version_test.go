@@ -2,9 +2,12 @@ package api
 
 import (
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/hhftechnology/middleware-manager/internal/testutil"
@@ -129,15 +132,57 @@ func TestVersionEndpoint(t *testing.T) {
 	}
 }
 
-func TestIsProbePath(t *testing.T) {
-	for _, path := range []string{"/health", "/ready", "/ping"} {
-		if !isProbePath(path) {
-			t.Errorf("isProbePath(%q) = false, want true", path)
+// TestReadyLogsAFailureOnce: an orchestrator asks every few seconds, so a
+// check that keeps failing is written once as a warning, then at debug, and
+// the first pass after it once at info.
+func TestReadyLogsAFailureOnce(t *testing.T) {
+	var down atomic.Bool
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if down.Load() {
+			w.WriteHeader(http.StatusBadGateway)
+			return
 		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"http":{}}`))
+	}))
+	defer upstream.Close()
+	srv := newProbeServer(t, upstream.URL)
+	logs := captureLogsAt(t, slog.LevelDebug)
+
+	probe := func() map[string]any {
+		logs.Reset()
+		srv.router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/ready", nil))
+		for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+			var entry map[string]any
+			if json.Unmarshal([]byte(line), &entry) == nil && entry["check"] == "data_source" {
+				return entry
+			}
+		}
+		return nil
 	}
-	for _, path := range []string{"/api/version", "/", "/healthz"} {
-		if isProbePath(path) {
-			t.Errorf("isProbePath(%q) = true, want false", path)
+
+	down.Store(true)
+	steps := []struct {
+		down      bool
+		wantLevel string
+		wantMsg   string
+	}{
+		{true, "WARN", "readiness check failed"},
+		{true, "DEBUG", "readiness check failed"},
+		{false, "INFO", "readiness check passes again"},
+		{false, "", ""},
+	}
+	for i, step := range steps {
+		down.Store(step.down)
+		entry := probe()
+		if step.wantLevel == "" {
+			if entry != nil {
+				t.Errorf("probe %d: logged %v, want nothing", i, entry)
+			}
+			continue
+		}
+		if entry == nil || entry["level"] != step.wantLevel || entry["msg"] != step.wantMsg {
+			t.Errorf("probe %d: logged %v, want %s %q", i, entry, step.wantLevel, step.wantMsg)
 		}
 	}
 }

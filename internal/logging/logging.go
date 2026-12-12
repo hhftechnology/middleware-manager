@@ -3,9 +3,9 @@
 // Two things make this a package rather than three lines in main. The first is
 // that every log line this service writes goes through one handler, including
 // the ones written with the standard log package: slog.SetDefault redirects
-// that package too, so the hundreds of existing log.Printf calls gain the
-// level filter and the redaction below without each one being rewritten. The
-// second is redaction. A log line is the most likely place for a credential to
+// that package too, so a line a dependency writes with log.Printf gets the
+// same level filter and redaction as this service's own. The second is
+// redaction. A log line is the most likely place for a credential to
 // escape, because the value that carries it is usually part of something else:
 // a data source's URL with its user information, a struct printed with %+v, a
 // certificate read from the database. Scrubbing at the handler means a new call
@@ -131,8 +131,8 @@ func ParseLevel(raw string) (slog.Level, bool) {
 }
 
 // Configure installs the logger for the process and returns it. It also
-// redirects the standard log package, so a call to log.Printf is filtered and
-// redacted the same way.
+// redirects the standard log package, so a dependency's call to log.Printf is
+// filtered and redacted the same way.
 //
 // debug wins over level: a deployment that turns on DEBUG is asking for
 // everything, whatever LOG_LEVEL says.

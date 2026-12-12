@@ -3,7 +3,7 @@ package services
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"strings"
 	"sync"
@@ -90,17 +90,13 @@ func (f *TraefikFetcher) fetchResourcesInternal(ctx context.Context) (*models.Re
 	f.lastFetchMu.RUnlock()
 
 	if timeSinceLastFetch < f.minInterval {
-		log.Printf("Rate limiting: skipping fetch, last fetch was %v ago", timeSinceLastFetch)
 		return nil, fmt.Errorf("rate limited: please wait %v before next fetch", f.minInterval-timeSinceLastFetch)
 	}
-
-	log.Println("Fetching resources from Traefik API...")
 
 	// Try the configured URL first
 	resources, err := f.fetchResourcesFromURL(ctx, f.config.URL)
 	if err == nil {
 		f.updateLastFetch()
-		log.Printf("Successfully fetched resources from %s", f.config.URL)
 		return resources, nil
 	}
 
@@ -119,11 +115,9 @@ func (f *TraefikFetcher) fetchFullDataInternal(ctx context.Context) (*models.Ful
 	f.cachedDataMu.RUnlock()
 
 	if timeSinceLastFetch < f.minInterval && cachedData != nil {
-		log.Printf("Rate limiting: using cached data, last fetch was %v ago", timeSinceLastFetch)
+		slog.Debug("traefik data served from cache", slog.Duration("age", timeSinceLastFetch))
 		return cachedData, nil
 	}
-
-	log.Println("Fetching full data from Traefik API...")
 
 	// Fetch all endpoints concurrently
 	data, err := f.fetchAllEndpointsConcurrently(ctx, f.config.URL)
@@ -139,12 +133,9 @@ func (f *TraefikFetcher) fetchFullDataInternal(ctx context.Context) (*models.Ful
 	// Update last fetch time
 	f.updateLastFetch()
 
-	log.Printf("Fetched full data: %d HTTP routers, %d TCP routers, %d UDP routers, %d services, %d middlewares",
-		data.GetHTTPRouterCount(),
-		data.GetTCPRouterCount(),
-		data.GetUDPRouterCount(),
-		data.GetTotalServiceCount(),
-		data.GetTotalMiddlewareCount())
+	slog.Debug("traefik data read", slog.Int("http_routers", data.GetHTTPRouterCount()),
+		slog.Int("tcp_routers", data.GetTCPRouterCount()), slog.Int("udp_routers", data.GetUDPRouterCount()),
+		slog.Int("services", data.GetTotalServiceCount()), slog.Int("middlewares", data.GetTotalMiddlewareCount()))
 
 	return data, nil
 }
@@ -200,7 +191,7 @@ func (f *TraefikFetcher) fetchResourcesFromURL(ctx context.Context, baseURL stri
 		// Extract host from rule
 		host := extractHostFromRule(router.Rule)
 		if host == "" {
-			log.Printf("Could not extract host from rule: %s", router.Rule)
+			slog.Debug("router skipped: its rule names no host", slog.String("router", router.Name), slog.String("rule", router.Rule))
 			continue
 		}
 
@@ -224,13 +215,6 @@ func (f *TraefikFetcher) fetchResourcesFromURL(ctx context.Context, baseURL stri
 
 		resources.Resources = append(resources.Resources, resource)
 	}
-
-	log.Printf("Fetched %d HTTP routers, %d TCP routers, %d UDP routers, %d services, %d middlewares from Traefik API",
-		fullData.GetHTTPRouterCount(),
-		fullData.GetTCPRouterCount(),
-		fullData.GetUDPRouterCount(),
-		fullData.GetTotalServiceCount(),
-		fullData.GetTotalMiddlewareCount())
 
 	return resources, nil
 }

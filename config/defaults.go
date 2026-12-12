@@ -3,7 +3,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 
@@ -59,7 +59,7 @@ func loadTemplateFile(db *database.DB) error {
 		}
 
 		if !found {
-			log.Printf("Warning: templates.yaml not found, skipping default templates")
+			slog.Warn("templates.yaml was not found, so no default middlewares are added; check that the config folder is not hiding the image's templates")
 			return nil
 		}
 	}
@@ -117,7 +117,7 @@ func loadTemplateFile(db *database.DB) error {
 		// Convert config to JSON string
 		configJSON, err := json.Marshal(middleware.Config)
 		if err != nil {
-			log.Printf("Failed to marshal config for %s: %v", middleware.Name, err)
+			slog.Warn("a default template could not be encoded, so it is skipped", "template", middleware.Name, "error", err)
 			continue
 		}
 
@@ -128,11 +128,11 @@ func loadTemplateFile(db *database.DB) error {
 		)
 
 		if err != nil {
-			log.Printf("Failed to insert middleware %s: %v", middleware.Name, err)
+			slog.Warn("a default middleware could not be added", "template", middleware.Name, "error", err)
 			continue
 		}
 
-		log.Printf("Added default middleware: %s", middleware.Name)
+		slog.Debug("default middleware added", "template", middleware.Name)
 	}
 
 	return nil

@@ -3,7 +3,7 @@ package database
 import (
 	"database/sql"
 	"fmt"
-	"log"
+	"log/slog"
 )
 
 // Post-migration steps for the resources table. The steps for the other tables
@@ -26,13 +26,12 @@ func addResourceRoutingColumns(db *sql.DB) error {
 
 	// If the column doesn't exist, we need to add it to the existing table
 	if !hasCustomHeadersColumn {
-		log.Println("Adding custom_headers column to resources table")
+		slog.Debug("adding a database column", "column", "custom_headers", "table", "resources")
 
 		if _, err := db.Exec("ALTER TABLE resources ADD COLUMN custom_headers TEXT DEFAULT ''"); err != nil {
 			return fmt.Errorf("failed to add custom_headers column: %w", err)
 		}
 
-		log.Println("Successfully added custom_headers column")
 	}
 	// Check for router_priority column
 	var hasRouterPriorityColumn bool
@@ -48,13 +47,12 @@ func addResourceRoutingColumns(db *sql.DB) error {
 
 	// If the column doesn't exist, add it
 	if !hasRouterPriorityColumn {
-		log.Println("Adding router_priority column to resources table")
+		slog.Debug("adding a database column", "column", "router_priority", "table", "resources")
 
 		if _, err := db.Exec("ALTER TABLE resources ADD COLUMN router_priority INTEGER DEFAULT 100"); err != nil {
 			return fmt.Errorf("failed to add router_priority column: %w", err)
 		}
 
-		log.Println("Successfully added router_priority column")
 	}
 	// Check for entrypoints column as well (from previous migration)
 	var hasEntrypointsColumn bool
@@ -82,18 +80,17 @@ func addResourceRoutingColumns(db *sql.DB) error {
 
 	// If the column doesn't exist, add it
 	if !hasSourceTypeColumn {
-		log.Println("Adding source_type column to resources table")
+		slog.Debug("adding a database column", "column", "source_type", "table", "resources")
 
 		if _, err := db.Exec("ALTER TABLE resources ADD COLUMN source_type TEXT DEFAULT ''"); err != nil {
 			return fmt.Errorf("failed to add source_type column: %w", err)
 		}
 
-		log.Println("Successfully added source_type column")
 	}
 
 	// If the column doesn't exist, add the routing columns too
 	if !hasEntrypointsColumn {
-		log.Println("Adding routing configuration columns to resources table")
+		slog.Debug("adding the routing columns to the resources table")
 
 		// Add columns for HTTP routing
 		if _, err := db.Exec("ALTER TABLE resources ADD COLUMN entrypoints TEXT DEFAULT 'websecure'"); err != nil {
@@ -118,7 +115,6 @@ func addResourceRoutingColumns(db *sql.DB) error {
 			return fmt.Errorf("failed to add tcp_sni_rule column: %w", err)
 		}
 
-		log.Println("Successfully added all routing configuration columns")
 	}
 	return nil
 }
@@ -140,13 +136,12 @@ func addResourceMTLSColumns(db *sql.DB) error {
 
 	// If the column doesn't exist, add it
 	if !hasMTLSEnabledColumn {
-		log.Println("Adding mtls_enabled column to resources table")
+		slog.Debug("adding a database column", "column", "mtls_enabled", "table", "resources")
 
 		if _, err := db.Exec("ALTER TABLE resources ADD COLUMN mtls_enabled INTEGER DEFAULT 0"); err != nil {
 			return fmt.Errorf("failed to add mtls_enabled column: %w", err)
 		}
 
-		log.Println("Successfully added mtls_enabled column")
 	}
 
 	// Check for per-resource mtlswhitelist columns
@@ -160,7 +155,7 @@ func addResourceMTLSColumns(db *sql.DB) error {
 		return fmt.Errorf("failed to check if mtls_rules column exists: %w", err)
 	}
 	if !hasMTLSRulesColumn {
-		log.Println("Adding mtls_rules column to resources table")
+		slog.Debug("adding a database column", "column", "mtls_rules", "table", "resources")
 		if _, err := db.Exec("ALTER TABLE resources ADD COLUMN mtls_rules TEXT DEFAULT ''"); err != nil {
 			return fmt.Errorf("failed to add mtls_rules column: %w", err)
 		}
@@ -176,7 +171,7 @@ func addResourceMTLSColumns(db *sql.DB) error {
 		return fmt.Errorf("failed to check if mtls_request_headers column exists: %w", err)
 	}
 	if !hasMTLSRequestHeadersColumn {
-		log.Println("Adding mtls_request_headers column to resources table")
+		slog.Debug("adding a database column", "column", "mtls_request_headers", "table", "resources")
 		if _, err := db.Exec("ALTER TABLE resources ADD COLUMN mtls_request_headers TEXT DEFAULT ''"); err != nil {
 			return fmt.Errorf("failed to add mtls_request_headers column: %w", err)
 		}
@@ -192,7 +187,7 @@ func addResourceMTLSColumns(db *sql.DB) error {
 		return fmt.Errorf("failed to check if mtls_reject_message column exists: %w", err)
 	}
 	if !hasMTLSRejectMessageColumn {
-		log.Println("Adding mtls_reject_message column to resources table")
+		slog.Debug("adding a database column", "column", "mtls_reject_message", "table", "resources")
 		if _, err := db.Exec("ALTER TABLE resources ADD COLUMN mtls_reject_message TEXT DEFAULT ''"); err != nil {
 			return fmt.Errorf("failed to add mtls_reject_message column: %w", err)
 		}
@@ -208,7 +203,7 @@ func addResourceMTLSColumns(db *sql.DB) error {
 		return fmt.Errorf("failed to check if mtls_reject_code column exists: %w", err)
 	}
 	if !hasMTLSRejectCodeColumn {
-		log.Println("Adding mtls_reject_code column to resources table")
+		slog.Debug("adding a database column", "column", "mtls_reject_code", "table", "resources")
 		if _, err := db.Exec("ALTER TABLE resources ADD COLUMN mtls_reject_code INTEGER DEFAULT 403"); err != nil {
 			return fmt.Errorf("failed to add mtls_reject_code column: %w", err)
 		}
@@ -224,7 +219,7 @@ func addResourceMTLSColumns(db *sql.DB) error {
 		return fmt.Errorf("failed to check if mtls_refresh_interval column exists: %w", err)
 	}
 	if !hasMTLSRefreshIntervalColumn {
-		log.Println("Adding mtls_refresh_interval column to resources table")
+		slog.Debug("adding a database column", "column", "mtls_refresh_interval", "table", "resources")
 		if _, err := db.Exec("ALTER TABLE resources ADD COLUMN mtls_refresh_interval TEXT DEFAULT ''"); err != nil {
 			return fmt.Errorf("failed to add mtls_refresh_interval column: %w", err)
 		}
@@ -240,7 +235,7 @@ func addResourceMTLSColumns(db *sql.DB) error {
 		return fmt.Errorf("failed to check if mtls_external_data column exists: %w", err)
 	}
 	if !hasMTLSExternalDataColumn {
-		log.Println("Adding mtls_external_data column to resources table")
+		slog.Debug("adding a database column", "column", "mtls_external_data", "table", "resources")
 		if _, err := db.Exec("ALTER TABLE resources ADD COLUMN mtls_external_data TEXT DEFAULT ''"); err != nil {
 			return fmt.Errorf("failed to add mtls_external_data column: %w", err)
 		}
@@ -262,7 +257,7 @@ func addResourceSecurityColumns(db *sql.DB) error {
 		return fmt.Errorf("failed to check if tls_hardening_enabled column exists: %w", err)
 	}
 	if !hasTLSHardeningColumn {
-		log.Println("Adding tls_hardening_enabled column to resources table")
+		slog.Debug("adding a database column", "column", "tls_hardening_enabled", "table", "resources")
 		if _, err := db.Exec("ALTER TABLE resources ADD COLUMN tls_hardening_enabled INTEGER DEFAULT 0"); err != nil {
 			return fmt.Errorf("failed to add tls_hardening_enabled column: %w", err)
 		}
@@ -279,7 +274,7 @@ func addResourceSecurityColumns(db *sql.DB) error {
 		return fmt.Errorf("failed to check if secure_headers_enabled column exists: %w", err)
 	}
 	if !hasSecureHeadersColumn {
-		log.Println("Adding secure_headers_enabled column to resources table")
+		slog.Debug("adding a database column", "column", "secure_headers_enabled", "table", "resources")
 		if _, err := db.Exec("ALTER TABLE resources ADD COLUMN secure_headers_enabled INTEGER DEFAULT 0"); err != nil {
 			return fmt.Errorf("failed to add secure_headers_enabled column: %w", err)
 		}
@@ -302,11 +297,10 @@ func addResourceRouterIDColumns(db *sql.DB) error {
 		return fmt.Errorf("failed to check if router_priority_manual column exists: %w", err)
 	}
 	if !hasRouterPriorityManualColumn {
-		log.Println("Adding router_priority_manual column to resources table")
+		slog.Debug("adding a database column", "column", "router_priority_manual", "table", "resources")
 		if _, err := db.Exec("ALTER TABLE resources ADD COLUMN router_priority_manual INTEGER DEFAULT 0"); err != nil {
 			return fmt.Errorf("failed to add router_priority_manual column: %w", err)
 		}
-		log.Println("Successfully added router_priority_manual column")
 	}
 
 	// Check for pangolin_router_id column in resources table
@@ -321,11 +315,10 @@ func addResourceRouterIDColumns(db *sql.DB) error {
 		return fmt.Errorf("failed to check if pangolin_router_id column exists: %w", err)
 	}
 	if !hasPangolinRouterIDColumn {
-		log.Println("Adding pangolin_router_id column to resources table")
+		slog.Debug("adding a database column", "column", "pangolin_router_id", "table", "resources")
 		if err := addPangolinRouterID(db); err != nil {
 			return err
 		}
-		log.Println("Successfully added pangolin_router_id column and migrated existing data")
 	}
 
 	// Indexes for the lookups by Pangolin router id and by host.

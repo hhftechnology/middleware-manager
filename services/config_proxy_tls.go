@@ -5,10 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"log/slog"
 
 	"github.com/hhftechnology/middleware-manager/database"
+	"github.com/hhftechnology/middleware-manager/internal/logging"
 	"github.com/hhftechnology/middleware-manager/models"
 )
 
@@ -99,7 +99,7 @@ func (cp *ConfigProxy) applyRouterTLS(config *ProxiedTraefikConfig, state *merge
 		return nil
 	}
 
-	name, entry := resourceMTLSMiddleware(resource, mtlsCfg)
+	name, entry := resourceMTLSMiddleware(resource, mtlsCfg, &cp.notices)
 	optionFree := state.claim(objectKindTLSOption, mtlsVerifyOption, resource.ID)
 	middlewareFree := state.claim(objectKindMiddleware, name, resource.ID)
 	if !optionFree || !middlewareFree {
@@ -174,14 +174,10 @@ func (cp *ConfigProxy) sanitizeMTLSWhitelist(config *ProxiedTraefikConfig, ours 
 			case string:
 				// Traefik plugin expects a map; replace string with empty map
 				delete(mtlsVal, "requestHeaders")
-				if shouldLog() {
-					log.Printf("Sanitized mtlswhitelist.requestHeaders for middleware %s (was string)", key)
-				}
+				slog.Debug("dropped mtlswhitelist requestHeaders that were not a map", slog.String("middleware", key), slog.String("was", "string"))
 			default:
 				delete(mtlsVal, "requestHeaders")
-				if shouldLog() {
-					log.Printf("Sanitized mtlswhitelist.requestHeaders for middleware %s (was %T)", key, v)
-				}
+				slog.Debug("dropped mtlswhitelist requestHeaders that were not a map", slog.String("middleware", key), slog.String("was", fmt.Sprintf("%T", v)))
 			}
 		}
 	}
@@ -190,11 +186,11 @@ func (cp *ConfigProxy) sanitizeMTLSWhitelist(config *ProxiedTraefikConfig, ours 
 // postQuantumOnly reads the post-quantum-only switch for the file writer. A
 // setting that cannot be read counts as off, which leaves Go's defaults:
 // post-quantum key exchange first, classical clients still served.
-func postQuantumOnly(db *database.DB) bool {
+func postQuantumOnly(db *database.DB, notices *logging.Notices) bool {
 	var on int
 	err := db.QueryRow(`SELECT COALESCE(post_quantum_only, 0) FROM security_config WHERE id = 1`).Scan(&on)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		slog.Warn("the post-quantum-only setting could not be read, so the mTLS option allows classical key exchange too",
+		notice(notices, "post-quantum-only", "the post-quantum-only setting could not be read, so the mTLS option allows classical key exchange too",
 			slog.String("error", err.Error()))
 	}
 	return on == 1

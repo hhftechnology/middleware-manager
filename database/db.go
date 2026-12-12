@@ -3,7 +3,7 @@ package database
 import (
 	"database/sql"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -94,7 +94,7 @@ func InitDB(dbPath string) (*DB, error) {
 	db.SetMaxIdleConns(5)
 	db.SetConnMaxLifetime(30 * time.Minute)
 
-	log.Printf("Connected to database at %s", dbPath)
+	slog.Info("database opened", "file", dbPath)
 
 	// Copy the database aside before this release's migrations touch it. A
 	// migration that cannot be undone is not run: the backup is the only way
@@ -124,7 +124,7 @@ func InitDB(dbPath string) (*DB, error) {
 	// Note which release this database has been migrated for, so the next
 	// start does not copy it aside again.
 	if err := recordMigratedVersion(db, buildinfo.Version); err != nil {
-		log.Printf("Warning: could not record the migrated version, so the next start will back the database up again: %v", err)
+		slog.Warn("the database upgrade could not be recorded, so the next start backs the database up again; check that the database file is writable", "error", err)
 	}
 
 	return dbWrapper, nil
@@ -167,7 +167,7 @@ func runMigrations(db *sql.DB) error {
 		return fmt.Errorf("failed to commit transaction: %w", err)
 	}
 
-	log.Println("Migrations completed successfully")
+	slog.Debug("database schema applied")
 	return nil
 }
 

@@ -4,7 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"maps"
 	"slices"
 
@@ -111,7 +111,8 @@ func (cp *ConfigProxy) fetchResourceData() ([]*resourceData, error) {
 			&middlewareID, &middlewarePriority, &middlewareName, &customServiceID,
 		)
 		if err != nil {
-			log.Printf("Failed to scan resource: %v", err)
+			notice(&cp.notices, "resource-scan", "a stored resource could not be read, so its settings are not applied",
+				slog.String("error", err.Error()))
 			continue
 		}
 

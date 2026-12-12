@@ -87,7 +87,6 @@ func resourceStates(t *testing.T, db *DB) map[string]string {
 
 // verbose turns on the detailed log lines, so their branches run too.
 func verbose(opts CleanupOptions) CleanupOptions {
-	opts.LogLevel = 2
 	return opts
 }
 
@@ -121,7 +120,7 @@ func TestCleanupDuplicateServices(t *testing.T) {
 			name:     "three copies collapse onto one, one at a time",
 			services: []string{"svc@docker", "svc@file", "svc"},
 			assigned: []assign{{"res1", "svc@docker"}, {"res2", "svc@file"}},
-			opts:     CleanupOptions{LogLevel: 2, MaxDeleteBatch: 1},
+			opts:     CleanupOptions{MaxDeleteBatch: 1},
 			wantSvcs: []string{"svc"},
 			wantAsgn: []string{"res1->svc", "res2->svc"},
 		},
@@ -193,7 +192,7 @@ func TestCleanupDuplicateServices(t *testing.T) {
 
 func TestCleanupDuplicateResources(t *testing.T) {
 	type res struct{ id, host, status string }
-	reap := CleanupOptions{LogLevel: 2, ReapDisabled: true, RecoverCorrupted: true}
+	reap := CleanupOptions{ReapDisabled: true, RecoverCorrupted: true}
 	cases := []struct {
 		name string
 		seed []res // inserted in this order
@@ -248,7 +247,7 @@ func TestCleanupDuplicateResources(t *testing.T) {
 		{
 			name: "without recovery a disabled host stays disabled",
 			seed: []res{{"x-long", "x.example.com", "disabled"}, {"x", "x.example.com", "disabled"}},
-			opts: CleanupOptions{LogLevel: 1},
+			opts: CleanupOptions{},
 			want: map[string]string{"x-long": "disabled", "x": "disabled"},
 		},
 		{

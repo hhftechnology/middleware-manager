@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/hhftechnology/middleware-manager/database"
+	"github.com/hhftechnology/middleware-manager/internal/logging"
 	"github.com/hhftechnology/middleware-manager/models"
 	"gopkg.in/yaml.v3"
 )
@@ -32,6 +33,11 @@ type ConfigGenerator struct {
 	// file provider was live, and tests had to mutate the process environment
 	// to exercise either branch.
 	enabled bool
+
+	// notices and failures keep a problem that every pass runs into from
+	// being written to the log on every tick.
+	notices  logging.Notices
+	failures logging.Failures
 }
 
 // TraefikConfig represents the structure of the Traefik configuration
@@ -56,17 +62,6 @@ type TraefikConfig struct {
 	} `yaml:"tls,omitempty"`
 }
 
-// Add this simple helper function at the top of config_generator.go
-func shouldLog() bool {
-	logLevel := strings.ToLower(os.Getenv("LOG_LEVEL"))
-	return logLevel == "debug"
-}
-
-func shouldLogInfo() bool {
-	logLevel := strings.ToLower(os.Getenv("LOG_LEVEL"))
-	return logLevel == "debug" || logLevel == "info"
-}
-
 // NewConfigGenerator creates a new config generator
 func NewConfigGenerator(db *database.DB, confDir string, configManager *ConfigManager, enabled bool) *ConfigGenerator {
 	return &ConfigGenerator{
@@ -82,7 +77,7 @@ func NewConfigGenerator(db *database.DB, confDir string, configManager *ConfigMa
 // Start begins generating configuration files
 func (cg *ConfigGenerator) Start(interval time.Duration) {
 	if !cg.enabled {
-		log.Println("File config generator disabled (ENABLE_FILE_CONFIG not true); relying on the API proxy only")
+		slog.Info("file output is off (ENABLE_FILE_CONFIG is not true), so Traefik reads this service's configuration from the API only")
 		return
 	}
 
@@ -91,34 +86,37 @@ func (cg *ConfigGenerator) Start(interval time.Duration) {
 	}
 	defer cg.task.finish()
 
-	log.Printf("Config generator started, checking every %v", interval)
+	slog.Info("file output is on", slog.String("file", filepath.Join(cg.confDir, "resource-overrides.yml")), slog.Duration("interval", interval))
 
 	if err := os.MkdirAll(cg.confDir, 0755); err != nil {
-		log.Printf("Failed to create conf directory: %v", err)
+		slog.Error("the configuration folder could not be created, so file output is stopped; check TRAEFIK_CONF_DIR and its permissions",
+			slog.String("folder", cg.confDir), slog.String("error", err.Error()))
 		return
 	}
 
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
-	if err := cg.generateConfig(); err != nil {
-		log.Printf("Initial config generation failed: %v", err)
-	}
+	cg.logPass(cg.generateConfig())
 
 	for {
 		select {
 		case <-ticker.C:
-			if err := cg.generateConfigWithRetry(); err != nil { // Use retry version
-				log.Printf("Config generation failed: %v", err)
-			}
+			cg.logPass(cg.generateConfigWithRetry())
 		case <-cg.task.stopping():
-			log.Println("Config generator stopped")
+			slog.Info("file output stopped")
 			return
 		}
 	}
 }
 
-// Stop stops the config generator
+// logPass writes the outcome of one pass: a failure once, while it repeats,
+// and the first pass that works after it.
+func (cg *ConfigGenerator) logPass(err error) {
+	file := slog.String("file", filepath.Join(cg.confDir, "resource-overrides.yml"))
+	logOutcome(&cg.failures, "generate", err, "the configuration file could not be written, so Traefik keeps the last one written", "the configuration file can be written again", file)
+}
+
 // Stop asks the generator to stop and waits for the pass it is in, so a
 // half-written configuration file is not left behind by a process exiting.
 func (cg *ConfigGenerator) Stop() {
@@ -139,7 +137,7 @@ func (cg *ConfigGenerator) generateConfigWithRetry() error {
 		if strings.Contains(strings.ToLower(err.Error()), "database is locked") {
 			if attempt < maxRetries-1 {
 				delay := baseDelay * time.Duration(1<<attempt) // Exponential backoff
-				log.Printf("⚠️  Database locked on attempt %d, retrying in %v", attempt+1, delay)
+				slog.Debug("the database is busy, writing the configuration file again shortly", slog.Int("attempt", attempt+1), slog.Duration("delay", delay))
 				time.Sleep(delay)
 				continue
 			}
@@ -160,9 +158,7 @@ func (cg *ConfigGenerator) generateConfigWithRetry() error {
 // those sections were unreachable and have been deleted rather than left
 // behind a flag, so there is one answer to what this file contains.
 func (cg *ConfigGenerator) generateConfig() error {
-	if shouldLog() {
-		log.Println("Generating Traefik configuration...")
-	}
+	slog.Debug("writing the configuration file")
 
 	config := TraefikConfig{}
 	config.HTTP.Middlewares = make(map[string]interface{})
@@ -198,13 +194,11 @@ func (cg *ConfigGenerator) generateConfig() error {
 		if err := cg.writeConfigToFile(yamlData); err != nil {
 			return fmt.Errorf("failed to write config to file: %w", err)
 		}
-		// Keep this - user wants to know when config actually changes
-		log.Printf("Generated new Traefik configuration at %s", filepath.Join(cg.confDir, "resource-overrides.yml"))
+		slog.Info("the configuration file changed", slog.String("file", filepath.Join(cg.confDir, "resource-overrides.yml")))
 	} else {
-		if shouldLog() {
-			log.Println("Configuration unchanged, skipping file write")
-		}
+		slog.Debug("the configuration file is unchanged")
 	}
+	cg.notices.EndPass()
 
 	return nil
 }
@@ -216,7 +210,7 @@ func (cg *ConfigGenerator) generateConfig() error {
 // reaches Traefik under one name whichever path serves it; keying the file by
 // display name and the proxy by something else is how the two drifted apart.
 func (cg *ConfigGenerator) processMiddlewares(config *TraefikConfig) error {
-	records, index, err := loadMiddlewareRecords(cg.db)
+	records, index, err := loadMiddlewareRecords(cg.db, &cg.notices)
 	if err != nil {
 		return err
 	}
@@ -255,7 +249,7 @@ func (cg *ConfigGenerator) processMTLSOptions(config *TraefikConfig) error {
 
 	// If no CA cert path configured, skip
 	if caCertPath == "" {
-		log.Printf("Warning: mTLS enabled but no CA certificate path configured")
+		notice(&cg.notices, "mtls-ca-path", "mTLS is on but no CA certificate path is set, so the mTLS option is left out of the file; set the CA path in the mTLS settings")
 		return nil
 	}
 
@@ -269,7 +263,7 @@ func (cg *ConfigGenerator) processMTLSOptions(config *TraefikConfig) error {
 		"minVersion": "VersionTLS12",
 		"sniStrict":  true,
 	}
-	if postQuantumOnly(cg.db) {
+	if postQuantumOnly(cg.db, &cg.notices) {
 		models.RequirePostQuantum(options)
 	}
 	config.TLS.Options[mtlsVerifyOption] = options
@@ -313,9 +307,7 @@ func (cg *ConfigGenerator) processMTLSOptions(config *TraefikConfig) error {
 		},
 	}
 
-	if shouldLog() {
-		log.Printf("Added mTLS TLS options and mtls-auth middleware with CA cert: %s", caCertPath)
-	}
+	slog.Debug("added the mTLS option and middleware to the configuration file", slog.String("ca_certificate", caCertPath))
 
 	return nil
 }

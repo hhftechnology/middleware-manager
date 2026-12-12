@@ -4,11 +4,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 
 	"github.com/hhftechnology/middleware-manager/internal/httpjson"
-
 	"github.com/hhftechnology/middleware-manager/models"
 	"github.com/hhftechnology/middleware-manager/services"
 	"github.com/hhftechnology/middleware-manager/util"
@@ -37,7 +36,7 @@ func NewDataSourceHandler(configManager *services.ConfigManager, allowLocalTarge
 // network this service sits in.
 func (h *DataSourceHandler) checkTarget(name, raw string) error {
 	if err := util.ValidateOutboundURL(raw, h.AllowLocalTargets); err != nil {
-		log.Printf("Refusing data source %q: %v", name, err)
+		slog.Warn("a data source address was refused; give an address this service may call", "data_source", name, "error", err)
 		return err
 	}
 	return nil
@@ -87,7 +86,6 @@ func (h *DataSourceHandler) SetActiveDataSource(w http.ResponseWriter, r *http.R
 	}
 
 	// Log the data source change
-	log.Printf("Active data source changed to: %s", request.Name)
 
 	httpjson.Write(w, http.StatusOK, map[string]interface{}{
 		"message":        "Data source updated successfully",
@@ -174,7 +172,7 @@ func (h *DataSourceHandler) TestDataSourceConnection(w http.ResponseWriter, r *h
 	// and used a fresh http.Client rather than the shared pooled one, so the
 	// result of a test did not always match the result of real traffic.
 	if err := h.ConfigManager.TestDataSourceConnection(config); err != nil {
-		log.Printf("Connection test failed for %s: %v", name, err)
+		slog.Info("data source connection test failed", "data_source", name, "error", err)
 		// The status stays 4xx for clients that read it, and the body carries
 		// an explicit success flag so a client can map the outcome from the
 		// payload rather than from transport state.

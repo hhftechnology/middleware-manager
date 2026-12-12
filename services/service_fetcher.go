@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"sort"
 	"strings"
@@ -130,7 +130,7 @@ func (f *PangolinServiceFetcher) FetchServices(ctx context.Context) (*models.Ser
 		// Create new service
 		configJSON, err := json.Marshal(serviceConfig)
 		if err != nil {
-			log.Printf("Failed to marshal service config for %s: %v", id, err)
+			slog.Warn("a service from Pangolin was skipped because its configuration could not be encoded", slog.String("service", id), slog.String("error", err.Error()))
 			continue
 		}
 
@@ -149,7 +149,7 @@ func (f *PangolinServiceFetcher) FetchServices(ctx context.Context) (*models.Ser
 	// The Pangolin configuration carries HTTP services only, so there are no
 	// TCP or UDP services to read from it.
 
-	log.Printf("Fetched %d services from Pangolin API", len(services.Services))
+	slog.Debug("services read from pangolin", slog.Int("services", len(services.Services)))
 	return services, nil
 }
 

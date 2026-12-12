@@ -73,34 +73,25 @@ func recovery(next http.Handler) http.Handler {
 	})
 }
 
-// requestLogger logs requests. With all set it logs every request, which is
-// what debug mode wants; otherwise only requests that failed, because the
-// rest say nothing an operator needs and probes would drown everything else.
-func requestLogger(all bool) middleware {
-	return func(next http.Handler) http.Handler {
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			start := time.Now()
-			sw := &statusWriter{ResponseWriter: w}
-			next.ServeHTTP(sw, r)
-
-			status := sw.Status()
-			if !all && (isProbePath(r.URL.Path) || status < http.StatusBadRequest) {
-				return
-			}
-			message := "request served"
-			if status >= http.StatusBadRequest {
-				message = "request failed"
-			}
-			slog.Info(message,
-				slog.String("request_id", apierrors.RequestIDFrom(r.Context())),
-				slog.String("method", r.Method),
-				slog.String("path", r.URL.Path),
-				slog.Int("status", status),
-				slog.Duration("took", time.Since(start)),
-				slog.String("client_ip", clientIP(r)),
-			)
-		})
-	}
+// requestLogger writes every request at debug, so LOG_LEVEL=debug (or
+// DEBUG=true) shows the traffic and the default level shows none of it. A
+// failure answered with the error envelope is already logged where it is
+// answered, once, with its cause and the same request id, so logging it here
+// as well would only write it twice.
+func requestLogger(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		sw := &statusWriter{ResponseWriter: w}
+		next.ServeHTTP(sw, r)
+		slog.Debug("request served",
+			slog.String("request_id", apierrors.RequestIDFrom(r.Context())),
+			slog.String("method", r.Method),
+			slog.String("path", r.URL.Path),
+			slog.Int("status", sw.Status()),
+			slog.Duration("took", time.Since(start)),
+			slog.String("client_ip", clientIP(r)),
+		)
+	})
 }
 
 // clientIP is the address the connection came from. Forwarding headers are
@@ -112,14 +103,4 @@ func clientIP(r *http.Request) string {
 		return r.RemoteAddr
 	}
 	return host
-}
-
-// isProbePath reports whether a path is one an orchestrator polls.
-func isProbePath(path string) bool {
-	switch path {
-	case "/health", "/ready", "/ping":
-		return true
-	default:
-		return false
-	}
 }

@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 )
 
@@ -80,6 +80,6 @@ func FetchPluginCatalogue(ctx context.Context, url string) ([]CataloguePlugin, e
 		}
 	}
 
-	log.Printf("Fetched %d middleware plugins from Traefik plugin catalogue (total: %d)", len(middlewarePlugins), len(allPlugins))
+	slog.Debug("plugin catalogue read", slog.Int("middleware_plugins", len(middlewarePlugins)), slog.Int("plugins", len(allPlugins)))
 	return middlewarePlugins, nil
 }

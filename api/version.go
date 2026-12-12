@@ -7,10 +7,9 @@ import (
 	"runtime"
 	"time"
 
-	"github.com/hhftechnology/middleware-manager/internal/httpjson"
-
 	apierrors "github.com/hhftechnology/middleware-manager/api/errors"
 	"github.com/hhftechnology/middleware-manager/internal/buildinfo"
+	"github.com/hhftechnology/middleware-manager/internal/httpjson"
 )
 
 // Version is the release this binary belongs to, re-exported from
@@ -51,20 +50,28 @@ func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
 	// Each check reports "ok" or "failed" and nothing more. The reason goes to
 	// the log with the request id: this endpoint is unauthenticated, and the
 	// reasons here name the data source's address and the database's path.
+	// An orchestrator asks every few seconds, so a check that keeps failing is
+	// a warning once, then debug, and its first pass after that is info.
 	fail := func(check string, err error) {
 		checks[check] = "failed"
 		ok = false
-		slog.Error("readiness check failed",
+		slog.Log(r.Context(), s.readiness.Failed(check, err), "readiness check failed",
 			slog.String("check", check),
 			slog.String("request_id", apierrors.RequestIDFrom(r.Context())),
 			slog.String("error", err.Error()),
 		)
 	}
+	pass := func(check string) {
+		checks[check] = "ok"
+		if level, back := s.readiness.Succeeded(check); back {
+			slog.Log(r.Context(), level, "readiness check passes again", slog.String("check", check))
+		}
+	}
 
 	if err := s.db.PingContext(ctx); err != nil {
 		fail("database", err)
 	} else {
-		checks["database"] = "ok"
+		pass("database")
 	}
 
 	source, err := s.configManager.GetActiveDataSourceConfig()
@@ -75,7 +82,7 @@ func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
 		if err := s.configManager.TestDataSourceConnection(source); err != nil {
 			fail("data_source", err)
 		} else {
-			checks["data_source"] = "ok"
+			pass("data_source")
 		}
 	}
 

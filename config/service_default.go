@@ -3,7 +3,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 
@@ -47,7 +47,7 @@ func LoadDefaultServiceTemplates(db *database.DB) error {
 		}
 
 		if !found {
-			log.Printf("Warning: templates_services.yaml not found, skipping default service templates")
+			slog.Warn("templates_services.yaml was not found, so no default services are added; check that the config folder is not hiding the image's templates")
 			return nil
 		}
 	}
@@ -103,7 +103,7 @@ func LoadDefaultServiceTemplates(db *database.DB) error {
 		// Convert config to JSON string
 		configJSON, err := json.Marshal(service.Config)
 		if err != nil {
-			log.Printf("Failed to marshal config for %s: %v", service.Name, err)
+			slog.Warn("a default template could not be encoded, so it is skipped", "template", service.Name, "error", err)
 			continue
 		}
 
@@ -114,11 +114,11 @@ func LoadDefaultServiceTemplates(db *database.DB) error {
 		)
 
 		if err != nil {
-			log.Printf("Failed to insert service %s: %v", service.Name, err)
+			slog.Warn("a default service could not be added", "template", service.Name, "error", err)
 			continue
 		}
 
-		log.Printf("Added default service: %s", service.Name)
+		slog.Debug("default service added", "template", service.Name)
 	}
 
 	return nil

@@ -3,7 +3,8 @@ package handlers
 import (
 	"database/sql"
 	"errors"
-	"log"
+	"fmt"
+	"log/slog"
 	"net/http"
 
 	"github.com/hhftechnology/middleware-manager/internal/httpjson"
@@ -39,8 +40,7 @@ func (h *ResourceHandler) AssignMiddleware(w http.ResponseWriter, r *http.Reques
 		ResponseWithError(w, r, http.StatusNotFound, "Resource not found")
 		return
 	} else if err != nil {
-		log.Printf("Error checking resource existence: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("checking resource existence: %w", err))
 		return
 	}
 
@@ -56,16 +56,14 @@ func (h *ResourceHandler) AssignMiddleware(w http.ResponseWriter, r *http.Reques
 		ResponseWithError(w, r, http.StatusNotFound, "Middleware not found")
 		return
 	} else if err != nil {
-		log.Printf("Error checking middleware existence: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("checking middleware existence: %w", err))
 		return
 	}
 
 	// Insert or update the resource middleware relationship using a transaction
 	tx, err := h.DB.Begin()
 	if err != nil {
-		log.Printf("Error beginning transaction: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("beginning transaction: %w", err))
 		return
 	}
 
@@ -75,45 +73,32 @@ func (h *ResourceHandler) AssignMiddleware(w http.ResponseWriter, r *http.Reques
 	defer func() { _ = tx.Rollback() }()
 
 	// First delete any existing relationship
-	log.Printf("Removing existing middleware relationship: resource=%s, middleware=%s",
-		resourceID, input.MiddlewareID)
 	_, err = tx.Exec(
 		"DELETE FROM resource_middlewares WHERE resource_id = ? AND middleware_id = ?",
 		resourceID, input.MiddlewareID,
 	)
 	if err != nil {
-		log.Printf("Error removing existing relationship: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("removing existing relationship: %w", err))
 		return
 	}
 
 	// Then insert the new relationship
-	log.Printf("Creating new middleware relationship: resource=%s, middleware=%s, priority=%d",
-		resourceID, input.MiddlewareID, input.Priority)
-	result, err := tx.Exec(
+	_, err = tx.Exec(
 		"INSERT INTO resource_middlewares (resource_id, middleware_id, priority) VALUES (?, ?, ?)",
 		resourceID, input.MiddlewareID, input.Priority,
 	)
 	if err != nil {
-		log.Printf("Error assigning middleware: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Failed to assign middleware")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to assign middleware", fmt.Errorf("assigning middleware: %w", err))
 		return
-	}
-
-	rowsAffected, err := result.RowsAffected()
-	if err == nil {
-		log.Printf("Insert affected %d rows", rowsAffected)
 	}
 
 	// Commit the transaction
 	if err = tx.Commit(); err != nil {
-		log.Printf("Error committing transaction: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("committing transaction: %w", err))
 		return
 	}
 
-	log.Printf("Successfully assigned middleware %s to resource %s with priority %d",
-		input.MiddlewareID, resourceID, input.Priority)
+	slog.Info("middleware assigned", "middleware_id", input.MiddlewareID, "resource_id", resourceID, "priority", input.Priority)
 	httpjson.Write(w, http.StatusOK, map[string]interface{}{
 		"resource_id":   resourceID,
 		"middleware_id": input.MiddlewareID,
@@ -148,8 +133,7 @@ func (h *ResourceHandler) AssignMultipleMiddlewares(w http.ResponseWriter, r *ht
 		ResponseWithError(w, r, http.StatusNotFound, "Resource not found")
 		return
 	} else if err != nil {
-		log.Printf("Error checking resource existence: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("checking resource existence: %w", err))
 		return
 	}
 
@@ -162,8 +146,7 @@ func (h *ResourceHandler) AssignMultipleMiddlewares(w http.ResponseWriter, r *ht
 	// Start a transaction
 	tx, err := h.DB.Begin()
 	if err != nil {
-		log.Printf("Error beginning transaction: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("beginning transaction: %w", err))
 		return
 	}
 
@@ -174,7 +157,6 @@ func (h *ResourceHandler) AssignMultipleMiddlewares(w http.ResponseWriter, r *ht
 
 	// Process each middleware
 	successful := make([]map[string]interface{}, 0)
-	log.Printf("Assigning %d middlewares to resource %s", len(input.Middlewares), resourceID)
 
 	for _, mw := range input.Middlewares {
 		// Default priority is 200 if not specified
@@ -187,61 +169,51 @@ func (h *ResourceHandler) AssignMultipleMiddlewares(w http.ResponseWriter, r *ht
 		err := h.DB.QueryRow("SELECT 1 FROM middlewares WHERE id = ?", mw.MiddlewareID).Scan(&middlewareExists)
 		if errors.Is(err, sql.ErrNoRows) {
 			// Skip this middleware but don't fail the entire request
-			log.Printf("Middleware %s not found, skipping", mw.MiddlewareID)
+			slog.Debug("an assigned middleware does not exist, so it is skipped", "middleware_id", mw.MiddlewareID)
 			continue
 		} else if err != nil {
-			log.Printf("Error checking middleware existence: %v", err)
-			ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+			ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("checking middleware existence: %w", err))
 			return
 		}
 
 		// First delete any existing relationship
-		log.Printf("Removing existing relationship: resource=%s, middleware=%s",
-			resourceID, mw.MiddlewareID)
 		_, err = tx.Exec(
 			"DELETE FROM resource_middlewares WHERE resource_id = ? AND middleware_id = ?",
 			resourceID, mw.MiddlewareID,
 		)
 		if err != nil {
-			log.Printf("Error removing existing relationship: %v", err)
-			ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+			ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("removing existing relationship: %w", err))
 			return
 		}
 
 		// Then insert the new relationship
-		log.Printf("Creating new relationship: resource=%s, middleware=%s, priority=%d",
-			resourceID, mw.MiddlewareID, mw.Priority)
 		result, err := tx.Exec(
 			"INSERT INTO resource_middlewares (resource_id, middleware_id, priority) VALUES (?, ?, ?)",
 			resourceID, mw.MiddlewareID, mw.Priority,
 		)
 		if err != nil {
-			log.Printf("Error assigning middleware: %v", err)
-			ResponseWithError(w, r, http.StatusInternalServerError, "Failed to assign middleware")
+			ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to assign middleware", fmt.Errorf("assigning middleware: %w", err))
 			return
 		}
 
 		rowsAffected, err := result.RowsAffected()
 		if err == nil && rowsAffected > 0 {
-			log.Printf("Successfully assigned middleware %s with priority %d",
-				mw.MiddlewareID, mw.Priority)
 			successful = append(successful, map[string]interface{}{
 				"middleware_id": mw.MiddlewareID,
 				"priority":      mw.Priority,
 			})
 		} else {
-			log.Printf("Warning: Insertion query succeeded but affected %d rows", rowsAffected)
+			slog.Warn("a middleware assignment wrote no row, so it may be missing; assign it again", "rows", rowsAffected)
 		}
 	}
 
 	// Commit the transaction
 	if err = tx.Commit(); err != nil {
-		log.Printf("Error committing transaction: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("committing transaction: %w", err))
 		return
 	}
 
-	log.Printf("Successfully assigned %d middlewares to resource %s", len(successful), resourceID)
+	slog.Info("middlewares assigned", "count", len(successful), "resource_id", resourceID)
 	httpjson.Write(w, http.StatusOK, map[string]interface{}{
 		"resource_id": resourceID,
 		"middlewares": successful,
@@ -259,13 +231,10 @@ func (h *ResourceHandler) RemoveMiddleware(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	log.Printf("Removing middleware %s from resource %s", middlewareID, resourceID)
-
 	// Delete the relationship using a transaction
 	tx, err := h.DB.Begin()
 	if err != nil {
-		log.Printf("Error beginning transaction: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("beginning transaction: %w", err))
 		return
 	}
 
@@ -280,33 +249,27 @@ func (h *ResourceHandler) RemoveMiddleware(w http.ResponseWriter, r *http.Reques
 	)
 
 	if err != nil {
-		log.Printf("Error removing middleware: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Failed to remove middleware")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to remove middleware", fmt.Errorf("removing middleware: %w", err))
 		return
 	}
 
 	rowsAffected, err := result.RowsAffected()
 	if err != nil {
-		log.Printf("Error getting rows affected: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("getting rows affected: %w", err))
 		return
 	}
 
 	if rowsAffected == 0 {
-		log.Printf("No relationship found between resource %s and middleware %s", resourceID, middlewareID)
 		ResponseWithError(w, r, http.StatusNotFound, "Resource middleware relationship not found")
 		return
 	}
 
-	log.Printf("Delete affected %d rows", rowsAffected)
-
 	// Commit the transaction
 	if err = tx.Commit(); err != nil {
-		log.Printf("Error committing transaction: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("committing transaction: %w", err))
 		return
 	}
 
-	log.Printf("Successfully removed middleware %s from resource %s", middlewareID, resourceID)
+	slog.Info("middleware removed from resource", "middleware_id", middlewareID, "resource_id", resourceID)
 	httpjson.Write(w, http.StatusOK, map[string]interface{}{"message": "Middleware removed from resource successfully"})
 }

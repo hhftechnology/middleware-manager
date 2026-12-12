@@ -3,7 +3,7 @@ package services
 import (
 	"database/sql"
 	"fmt"
-	"log"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -27,7 +27,7 @@ func (rw *ResourceWatcher) updateExistingResourceByInternalID(internalID, pangol
 
 	if err != nil {
 		// If we can't read existing data, proceed with update
-		log.Printf("Warning: Could not read existing resource %s: %v - will update", internalID, err)
+		slog.Debug("stored resource could not be read for comparison; updating it", slog.String("resource", internalID), slog.String("error", err.Error()))
 	} else {
 		// Check if essential fields have changed
 		essentialFieldsChanged := existingPangolinRouterID != pangolinRouterID ||
@@ -48,8 +48,8 @@ func (rw *ResourceWatcher) updateExistingResourceByInternalID(internalID, pangol
 	}
 
 	return rw.db.WithTransaction(func(tx *sql.Tx) error {
-		log.Printf("Updating resource (internal: %s, pangolin: %s, host: %s, entrypoints: %s)",
-			internalID, pangolinRouterID, resource.Host, resource.Entrypoints)
+		slog.Info("resource updated from the data source", slog.String("resource", internalID),
+			slog.String("router", pangolinRouterID), slog.String("host", resource.Host), slog.String("entrypoints", resource.Entrypoints))
 
 		// Update essential fields and pangolin_router_id, preserve custom configuration
 		_, err := tx.Exec(`
@@ -75,7 +75,8 @@ func (rw *ResourceWatcher) updateExistingResourceByInternalID(internalID, pangol
             `, resource.RouterPriority, internalID)
 
 			if err != nil {
-				log.Printf("Warning: failed to update router_priority for resource %s: %v", internalID, err)
+				slog.Warn("the router priority from the data source was not stored; the resource keeps its previous priority",
+					slog.String("resource", internalID), slog.String("error", err.Error()))
 			}
 		}
 
@@ -118,9 +119,6 @@ func (rw *ResourceWatcher) createNewResourceWithUUID(resource models.Resource, p
 	}
 
 	err := rw.db.WithTransaction(func(tx *sql.Tx) error {
-		log.Printf("Creating new resource: internal=%s, pangolin=%s, host=%s",
-			internalID, pangolinRouterID, resource.Host)
-
 		_, err := tx.Exec(`
             INSERT INTO resources (
                 id, pangolin_router_id, host, service_id, org_id, site_id, status, source_type,
@@ -137,8 +135,8 @@ func (rw *ResourceWatcher) createNewResourceWithUUID(resource models.Resource, p
 				internalID, pangolinRouterID, err)
 		}
 
-		log.Printf("Added new resource: %s (internal: %s, pangolin: %s)",
-			resource.Host, internalID, pangolinRouterID)
+		slog.Info("new resource from the data source", slog.String("resource", internalID),
+			slog.String("router", pangolinRouterID), slog.String("host", resource.Host))
 		return nil
 	})
 

@@ -4,12 +4,12 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"log"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 
 	"github.com/hhftechnology/middleware-manager/internal/httpjson"
-
 	"github.com/hhftechnology/middleware-manager/util"
 )
 
@@ -51,8 +51,7 @@ func (h *ServiceHandler) GetServices(w http.ResponseWriter, r *http.Request) {
 		countQuery := "SELECT COUNT(*) FROM services " + statusCondition
 		err := h.DB.QueryRow(countQuery).Scan(&total)
 		if err != nil {
-			log.Printf("Error counting services: %v", err)
-			ResponseWithError(w, r, http.StatusInternalServerError, "Failed to count services")
+			ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to count services", fmt.Errorf("counting services: %w", err))
 			return
 		}
 	}
@@ -69,8 +68,7 @@ func (h *ServiceHandler) GetServices(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err != nil {
-		log.Printf("Error fetching services: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Failed to fetch services")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to fetch services", fmt.Errorf("fetching services: %w", err))
 		return
 	}
 	defer rows.Close()
@@ -79,13 +77,13 @@ func (h *ServiceHandler) GetServices(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var id, name, typ, configStr, status, sourceType string
 		if err := rows.Scan(&id, &name, &typ, &configStr, &status, &sourceType); err != nil {
-			log.Printf("Error scanning service row: %v", err)
+			slog.Warn("a service row could not be read, so it is left out of the list; check the database file", "error", err)
 			continue
 		}
 
 		var config map[string]interface{}
 		if err := json.Unmarshal([]byte(configStr), &config); err != nil {
-			log.Printf("Error parsing service config: %v", err)
+			slog.Warn("a service's settings could not be read, so they are shown empty; save the service again in the services screen", "id", id, "error", err)
 			config = map[string]interface{}{}
 		}
 
@@ -100,8 +98,7 @@ func (h *ServiceHandler) GetServices(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := rows.Err(); err != nil {
-		log.Printf("Error iterating service rows: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error while fetching services")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error while fetching services", fmt.Errorf("iterating service rows: %w", err))
 		return
 	}
 
@@ -124,14 +121,13 @@ func (h *ServiceHandler) GetService(w http.ResponseWriter, r *http.Request) {
 		ResponseWithError(w, r, http.StatusNotFound, "Service not found")
 		return
 	} else if err != nil {
-		log.Printf("Error fetching service: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Failed to fetch service")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to fetch service", fmt.Errorf("fetching service: %w", err))
 		return
 	}
 
 	var config map[string]interface{}
 	if err := json.Unmarshal([]byte(rec.Config), &config); err != nil {
-		log.Printf("Error parsing service config: %v", err)
+		slog.Warn("a service's settings could not be read, so they are shown empty; save the service again in the services screen", "id", id, "error", err)
 		config = map[string]interface{}{}
 	}
 

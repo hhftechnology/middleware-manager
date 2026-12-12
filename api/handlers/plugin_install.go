@@ -2,7 +2,7 @@ package handlers
 
 import (
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -35,10 +35,9 @@ func (h *PluginHandler) InstallPlugin(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if os.IsNotExist(err) {
 			traefikStaticConfig = make(map[string]interface{})
-			LogInfo(fmt.Sprintf("Traefik static config file not found at %s, will create a new one.", cleanPath))
+			slog.Info("the Traefik static configuration file does not exist, so a new one is created", "file", cleanPath)
 		} else {
-			LogError(fmt.Sprintf("reading traefik static config file %s", cleanPath), err)
-			ResponseWithError(w, r, http.StatusInternalServerError, "Failed to read Traefik static configuration file.")
+			ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to read Traefik static configuration file.", fmt.Errorf("reading traefik static config file %s: %w", cleanPath, err))
 			return
 		}
 	}
@@ -78,8 +77,7 @@ func (h *PluginHandler) InstallPlugin(w http.ResponseWriter, r *http.Request) {
 	pluginsConfig[pluginKey] = pluginEntry
 
 	if err := h.writeTraefikStaticConfig(cleanPath, traefikStaticConfig); err != nil {
-		LogError("writing traefik static config", err)
-		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "The Traefik static configuration could not be written.", err)
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "The Traefik static configuration could not be written.", fmt.Errorf("writing traefik static config: %w", err))
 		return
 	}
 
@@ -88,7 +86,7 @@ func (h *PluginHandler) InstallPlugin(w http.ResponseWriter, r *http.Request) {
 		h.pluginFetcher.InvalidateCache()
 	}
 
-	log.Printf("Successfully configured plugin '%s' (key: '%s') in %s", body.ModuleName, pluginKey, cleanPath)
+	slog.Info("plugin added to the Traefik static configuration; restart Traefik to load it", "module", body.ModuleName, "plugin_key", pluginKey, "file", cleanPath)
 	httpjson.Write(w, http.StatusOK, map[string]interface{}{
 		"message":    fmt.Sprintf("Plugin %s configured. A Traefik restart is required to load the plugin.", body.ModuleName),
 		"pluginKey":  pluginKey,
@@ -124,8 +122,7 @@ func (h *PluginHandler) RemovePlugin(w http.ResponseWriter, r *http.Request) {
 			// the caller.
 			ResponseWithErrorFor(w, r, http.StatusNotFound, "The Traefik static configuration file was not found.", err)
 		} else {
-			LogError(fmt.Sprintf("reading traefik static config file %s for removal", cleanPath), err)
-			ResponseWithError(w, r, http.StatusInternalServerError, "Failed to read Traefik static configuration file.")
+			ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to read Traefik static configuration file.", fmt.Errorf("reading traefik static config file %s for removal: %w", cleanPath, err))
 		}
 		return
 	}
@@ -150,14 +147,13 @@ func (h *PluginHandler) RemovePlugin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if !pluginRemoved {
-		LogInfo(fmt.Sprintf("Plugin '%s' (key: '%s') not found in Traefik static configuration.", body.ModuleName, pluginKey))
+		slog.Debug("the plugin is not in the Traefik static configuration, so there is nothing to remove", "module", body.ModuleName, "plugin_key", pluginKey)
 		ResponseWithError(w, r, http.StatusNotFound, fmt.Sprintf("Plugin '%s' not found in configuration.", body.ModuleName))
 		return
 	}
 
 	if err := h.writeTraefikStaticConfig(cleanPath, traefikStaticConfig); err != nil {
-		LogError("writing traefik static config after removal", err)
-		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "The Traefik static configuration could not be written.", err)
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "The Traefik static configuration could not be written.", fmt.Errorf("writing traefik static config after removal: %w", err))
 		return
 	}
 
@@ -166,7 +162,7 @@ func (h *PluginHandler) RemovePlugin(w http.ResponseWriter, r *http.Request) {
 		h.pluginFetcher.InvalidateCache()
 	}
 
-	log.Printf("Successfully removed plugin '%s' (key: '%s') from %s", body.ModuleName, pluginKey, cleanPath)
+	slog.Info("plugin removed from the Traefik static configuration; restart Traefik to unload it", "module", body.ModuleName, "plugin_key", pluginKey, "file", cleanPath)
 	httpjson.Write(w, http.StatusOK, map[string]interface{}{
 		"message":    fmt.Sprintf("Plugin %s removed. A Traefik restart is required for changes to take effect.", body.ModuleName),
 		"pluginKey":  pluginKey,

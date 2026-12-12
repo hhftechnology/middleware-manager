@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"log"
 	"net/http"
 
 	apierrors "github.com/hhftechnology/middleware-manager/api/errors"
@@ -76,11 +75,4 @@ func isValidMiddlewareType(typ string) bool {
 	}
 
 	return validTypes[typ]
-}
-
-// LogError logs an error with context information
-func LogError(context string, err error) {
-	if err != nil {
-		log.Printf("Error %s: %v", context, err)
-	}
 }

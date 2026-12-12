@@ -3,9 +3,10 @@ package services
 import (
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 
 	"github.com/hhftechnology/middleware-manager/database"
+	"github.com/hhftechnology/middleware-manager/internal/logging"
 	"github.com/hhftechnology/middleware-manager/models"
 	"github.com/hhftechnology/middleware-manager/util"
 )
@@ -34,7 +35,7 @@ type middlewareRecord struct {
 // name, so a chain stored as ["Allow List", "rate-limit"] resolves whichever
 // form it holds. A row whose id sanitises to nothing is left out: emitting it
 // would declare a middleware under a name no reference can match.
-func loadMiddlewareRecords(db *database.DB) ([]middlewareRecord, map[string]string, error) {
+func loadMiddlewareRecords(db *database.DB, notices *logging.Notices) ([]middlewareRecord, map[string]string, error) {
 	rows, err := db.Query("SELECT id, name, type, config FROM middlewares")
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to fetch middlewares: %w", err)
@@ -50,13 +51,15 @@ func loadMiddlewareRecords(db *database.DB) ([]middlewareRecord, map[string]stri
 
 		objectName := util.TraefikObjectName(id)
 		if objectName == "" {
-			log.Printf("Skipping middleware %q (%s): its id has no characters Traefik accepts in a name", name, id)
+			notice(notices, "middleware-name:"+id, "a middleware is left out because its id has no character Traefik accepts in a name; recreate it",
+				slog.String("middleware", name), slog.String("id", id))
 			continue
 		}
 
 		var config map[string]interface{}
 		if err := json.Unmarshal([]byte(configStr), &config); err != nil {
-			log.Printf("Skipping middleware %q (%s): its stored configuration is not valid JSON: %v", name, id, err)
+			notice(notices, "middleware-config:"+id, "a middleware is left out because its stored configuration is not valid JSON; save it again in the middlewares screen",
+				slog.String("middleware", name), slog.String("id", id), slog.String("error", err.Error()))
 			continue
 		}
 

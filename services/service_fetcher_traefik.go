@@ -5,13 +5,19 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/hhftechnology/middleware-manager/internal/logging"
 	"github.com/hhftechnology/middleware-manager/models"
 )
+
+// layer4Failures remembers whether Traefik's TCP and UDP service lists could
+// be read. It lives beyond one fetcher because the watcher makes a new fetcher
+// on every pass, and a failure that repeats each pass is written once.
+var layer4Failures logging.Failures
 
 // TraefikServiceFetcher fetches services from Traefik API
 type TraefikServiceFetcher struct {
@@ -29,12 +35,9 @@ func NewTraefikServiceFetcher(config models.DataSourceConfig) *TraefikServiceFet
 
 // FetchServices fetches services from the configured Traefik API
 func (f *TraefikServiceFetcher) FetchServices(ctx context.Context) (*models.ServiceCollection, error) {
-	log.Println("Fetching services from Traefik API...")
-
 	// Try the configured URL first
 	services, err := f.fetchServicesFromURL(ctx, f.config.URL)
 	if err == nil {
-		log.Printf("Successfully fetched services from %s", f.config.URL)
 		return services, nil
 	}
 
@@ -52,13 +55,13 @@ func (f *TraefikServiceFetcher) fetchServicesFromURL(ctx context.Context, baseUR
 	// TCP and UDP services are optional: a Traefik without them, or one that
 	// cannot answer for them, still yields its HTTP services.
 	tcpServices, err := f.fetchLayer4Services(ctx, baseURL, "tcp")
-	if err != nil {
-		log.Printf("Warning: Failed to fetch TCP services: %v", err)
-	}
+	logOutcome(&layer4Failures, "tcp", err,
+		"TCP services could not be read from the Traefik API; HTTP services are still read",
+		"TCP services are read from the Traefik API again", slog.String("url", baseURL))
 	udpServices, err := f.fetchLayer4Services(ctx, baseURL, "udp")
-	if err != nil {
-		log.Printf("Warning: Failed to fetch UDP services: %v", err)
-	}
+	logOutcome(&layer4Failures, "udp", err,
+		"UDP services could not be read from the Traefik API; HTTP services are still read",
+		"UDP services are read from the Traefik API again", slog.String("url", baseURL))
 
 	services := &models.ServiceCollection{
 		Services: make([]models.Service, 0, len(httpServices)+len(tcpServices)+len(udpServices)),
@@ -67,8 +70,8 @@ func (f *TraefikServiceFetcher) fetchServicesFromURL(ctx context.Context, baseUR
 	services.Services = append(services.Services, tcpServices...)
 	services.Services = append(services.Services, udpServices...)
 
-	log.Printf("Fetched %d total services from Traefik API (%d HTTP, %d TCP, %d UDP)",
-		len(services.Services), len(httpServices), len(tcpServices), len(udpServices))
+	slog.Debug("services read from traefik", slog.Int("http", len(httpServices)),
+		slog.Int("tcp", len(tcpServices)), slog.Int("udp", len(udpServices)))
 
 	return services, nil
 }
@@ -175,7 +178,7 @@ func (f *TraefikServiceFetcher) fetchLayer4Services(ctx context.Context, baseURL
 		}
 		configJSON, err := json.Marshal(config)
 		if err != nil {
-			log.Printf("Failed to marshal service config for %s: %v", name, err)
+			slog.Warn("a service from Traefik was skipped because its configuration could not be encoded", slog.String("service", name), slog.String("error", err.Error()))
 			continue
 		}
 
@@ -291,7 +294,7 @@ func processTraefikService(traefikService models.TraefikService) *models.Service
 	// Convert config to JSON
 	configJSON, err := json.Marshal(config)
 	if err != nil {
-		log.Printf("Error marshaling service config: %v", err)
+		slog.Warn("a service from Traefik is stored with an empty configuration because its configuration could not be encoded", slog.String("error", err.Error()))
 		configJSON = []byte("{}")
 	}
 

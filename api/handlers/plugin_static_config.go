@@ -3,7 +3,7 @@ package handlers
 import (
 	"fmt"
 	"io"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/hhftechnology/middleware-manager/internal/httpjson"
-
 	"github.com/hhftechnology/middleware-manager/util"
 	"gopkg.in/yaml.v3"
 )
@@ -51,14 +50,13 @@ func (h *PluginHandler) UpdateTraefikStaticConfigPath(w http.ResponseWriter, r *
 	if err != nil {
 		// The reason is deliberately not echoed: it would tell an unauthenticated
 		// caller where the configured directory is and which paths exist.
-		log.Printf("Rejected static config path %q: %v", body.Path, err)
-		ResponseWithError(w, r, http.StatusBadRequest, "Invalid configuration path provided.")
+		ResponseWithErrorFor(w, r, http.StatusBadRequest, "Invalid configuration path provided.", fmt.Errorf("rejected static config path %q: %w", body.Path, err))
 		return
 	}
 
 	oldPath := h.TraefikStaticConfigPath
 	h.TraefikStaticConfigPath = cleanPath
-	log.Printf("Traefik static config path updated from '%s' to: '%s'", oldPath, cleanPath)
+	slog.Info("Traefik static configuration path changed", "from", oldPath, "to", cleanPath)
 
 	httpjson.Write(w, http.StatusOK, map[string]interface{}{
 		"message": "Traefik static config path updated.",
@@ -120,9 +118,9 @@ func (h *PluginHandler) writeTraefikStaticConfig(filePath string, config map[str
 	// Create backup
 	backupPath := filePath + ".bak." + time.Now().Format("20060102150405")
 	if err := copyFile(filePath, backupPath); err != nil {
-		LogInfo(fmt.Sprintf("Warning: Could not create backup: %v", err))
+		slog.Warn("the Traefik static configuration could not be backed up before it was changed; check that its folder is writable", "error", err)
 	} else {
-		LogInfo(fmt.Sprintf("Created backup at %s", backupPath))
+		slog.Info("the Traefik static configuration was backed up", "file", backupPath)
 	}
 
 	// Write to temp file first

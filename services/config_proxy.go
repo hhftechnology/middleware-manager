@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"log/slog"
 	"net/http"
 	"os"
@@ -15,6 +14,7 @@ import (
 	"time"
 
 	"github.com/hhftechnology/middleware-manager/database"
+	"github.com/hhftechnology/middleware-manager/internal/logging"
 	"github.com/hhftechnology/middleware-manager/models"
 )
 
@@ -75,6 +75,11 @@ type ConfigProxy struct {
 	// warnings are the overrides the last merge left out, kept with the
 	// cache they describe.
 	warnings []ProxyWarning
+
+	// notices and builds keep a problem that every build runs into from
+	// being written to the log on every Traefik poll.
+	notices logging.Notices
+	builds  logging.Failures
 }
 
 // NewConfigProxy creates a new config proxy instance
@@ -88,17 +93,48 @@ func NewConfigProxy(db *database.DB, configManager *ConfigManager, pangolinURL s
 	}
 }
 
+// Messages for a build that fails, kept apart because the action differs:
+// with a configuration built earlier Traefik keeps it, without one it gets an
+// error and serves nothing from this provider.
+const (
+	buildFailedStale = "the Traefik configuration could not be built, so Traefik keeps the last one built; " +
+		"check that the active data source is running and its URL is right"
+	buildFailedNone = "the Traefik configuration could not be built, so Traefik gets an error until it can; " +
+		"check that the active data source is running and its URL is right"
+	buildWorksAgain = "the Traefik configuration can be built again"
+)
+
 // GetMergedConfig returns the merged upstream + MW-manager configuration.
 //
 // The context belongs to the request being served: Traefik's HTTP provider
 // polls this on a timer, and a poll that has gone away should not leave a
 // fetch of its own running.
+//
+// A build that fails is logged here, once while the same failure lasts, so
+// the handlers answering with it do not log it again on every poll.
 func (cp *ConfigProxy) GetMergedConfig(ctx context.Context) (*ProxiedTraefikConfig, error) {
+	config, stale, err := cp.mergedConfig(ctx)
+	switch {
+	case err == nil:
+		logOutcome(&cp.builds, "build", nil, "", buildWorksAgain)
+	case stale:
+		logOutcome(&cp.builds, "build", err, buildFailedStale, "")
+		return config, nil
+	default:
+		logOutcome(&cp.builds, "build", err, buildFailedNone, "")
+	}
+	return config, err
+}
+
+// mergedConfig returns the cached configuration while it is fresh and builds
+// a new one otherwise. When the upstream cannot be fetched it returns the last
+// configuration built, if there is one, with stale set and the error.
+func (cp *ConfigProxy) mergedConfig(ctx context.Context) (config *ProxiedTraefikConfig, stale bool, err error) {
 	// Try to use cached config
 	cp.cacheMutex.RLock()
 	if cp.cache != nil && time.Now().Before(cp.cacheExpiry) {
 		defer cp.cacheMutex.RUnlock()
-		return cp.cache, nil
+		return cp.cache, false, nil
 	}
 	staleCache := cp.cache
 	cp.cacheMutex.RUnlock()
@@ -106,36 +142,28 @@ func (cp *ConfigProxy) GetMergedConfig(ctx context.Context) (*ProxiedTraefikConf
 	// Build the base config OUTSIDE the lock to avoid blocking readers
 	config, owned, err := cp.baseConfig(ctx)
 	if err != nil {
-		// Return stale cache on error if available
-		if staleCache != nil {
-			log.Printf("Warning: upstream fetch failed, using stale cache: %v", err)
-			return staleCache, nil
-		}
-		return nil, fmt.Errorf("failed to build the base configuration: %w", err)
+		return staleCache, staleCache != nil, fmt.Errorf("failed to build the base configuration: %w", err)
 	}
 
 	// Merge MW-manager additions (no lock needed, operates on local config)
 	var built map[string][]byte
 	if owned != nil {
 		if built, err = snapshotRouters(config, owned); err != nil {
-			return nil, err
+			return nil, false, err
 		}
 	}
 	warnings, err := cp.mergeMiddlewareManagerConfig(config, owned)
 	if err != nil {
-		return nil, fmt.Errorf("failed to merge MW-manager config: %w", err)
+		return nil, false, fmt.Errorf("failed to merge MW-manager config: %w", err)
 	}
 	if err := dropUnchangedRouters(config, built); err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
-	// Remove empty protocol sections so Traefik doesn't reject blank configs
+	// Empty sections are dropped so Traefik does not reject a blank one, and
+	// routers and middlewares are ordered the way Pangolin writes them.
 	cp.pruneEmptySections(config)
-
-	// Normalize router field ordering to match Pangolin's JSON format
 	cp.normalizeRouterOrder(config)
-
-	// Normalize middleware field ordering to match Pangolin's JSON format
 	cp.normalizeMiddlewareOrder(config)
 
 	// Lock only to swap the cache
@@ -145,6 +173,7 @@ func (cp *ConfigProxy) GetMergedConfig(ctx context.Context) (*ProxiedTraefikConf
 	changed := !reflect.DeepEqual(cp.warnings, warnings)
 	cp.warnings = warnings
 	cp.cacheMutex.Unlock()
+	cp.notices.EndPass()
 
 	if changed {
 		for _, w := range warnings {
@@ -153,7 +182,7 @@ func (cp *ConfigProxy) GetMergedConfig(ctx context.Context) (*ProxiedTraefikConf
 		}
 	}
 
-	return config, nil
+	return config, false, nil
 }
 
 // InvalidateCache forces the next GetMergedConfig call to fetch fresh data
@@ -190,7 +219,8 @@ func (cp *ConfigProxy) baseConfig(ctx context.Context) (*ProxiedTraefikConfig, m
 func (cp *ConfigProxy) activeTraefikSource() (models.DataSourceConfig, bool) {
 	dsConfig, err := cp.activeDataSourceConfig()
 	if err != nil {
-		log.Printf("Warning: could not read the active data source, treating it as Pangolin: %v", err)
+		notice(&cp.notices, "active-data-source", "the active data source could not be read, so Pangolin is assumed",
+			slog.String("error", err.Error()))
 		return models.DataSourceConfig{}, false
 	}
 	return dsConfig, dsConfig.Type == models.TraefikAPI
@@ -228,9 +258,7 @@ func (cp *ConfigProxy) fetchPangolinConfig(ctx context.Context) (*ProxiedTraefik
 		url = pangolinURL + "/api/v1/traefik-config"
 	}
 
-	if shouldLogInfo() {
-		log.Printf("Fetching Pangolin config from: %s", url)
-	}
+	slog.Debug("fetching the upstream configuration", slog.String("url", url))
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {

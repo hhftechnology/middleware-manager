@@ -3,7 +3,6 @@ package database
 import (
 	"database/sql"
 	"fmt"
-	"log"
 	"log/slog"
 )
 
@@ -24,7 +23,7 @@ func addMTLSMiddlewareColumns(db *sql.DB) error {
 
 	// If middleware config columns don't exist, add them
 	if !hasMTLSMiddlewareRulesColumn {
-		log.Println("Adding middleware config columns to mtls_config table")
+		slog.Debug("adding the middleware columns to the mtls_config table")
 
 		if _, err := db.Exec("ALTER TABLE mtls_config ADD COLUMN middleware_rules TEXT DEFAULT ''"); err != nil {
 			return fmt.Errorf("failed to add middleware_rules column: %w", err)
@@ -39,7 +38,6 @@ func addMTLSMiddlewareColumns(db *sql.DB) error {
 			return fmt.Errorf("failed to add middleware_refresh_interval column: %w", err)
 		}
 
-		log.Println("Successfully added middleware config columns")
 	}
 	return nil
 }
@@ -58,11 +56,10 @@ func addServiceSyncColumns(db *sql.DB) error {
 		return fmt.Errorf("failed to check if services.status column exists: %w", err)
 	}
 	if !hasServicesStatusColumn {
-		log.Println("Adding status column to services table")
+		slog.Debug("adding a database column", "column", "status", "table", "services")
 		if _, err := db.Exec("ALTER TABLE services ADD COLUMN status TEXT NOT NULL DEFAULT 'active'"); err != nil {
 			return fmt.Errorf("failed to add status column to services: %w", err)
 		}
-		log.Println("Successfully added status column to services table")
 	}
 
 	// Check for source_type column in services table (for tracking sync origin)
@@ -76,11 +73,10 @@ func addServiceSyncColumns(db *sql.DB) error {
 		return fmt.Errorf("failed to check if services.source_type column exists: %w", err)
 	}
 	if !hasServicesSourceTypeColumn {
-		log.Println("Adding source_type column to services table")
+		slog.Debug("adding a database column", "column", "source_type", "table", "services")
 		if _, err := db.Exec("ALTER TABLE services ADD COLUMN source_type TEXT DEFAULT ''"); err != nil {
 			return fmt.Errorf("failed to add source_type column to services: %w", err)
 		}
-		log.Println("Successfully added source_type column to services table")
 	}
 
 	// Create index on services status for faster filtering

@@ -7,7 +7,7 @@ import (
 	"crypto/x509/pkix"
 	"encoding/pem"
 	"fmt"
-	"log"
+	"log/slog"
 	"math/big"
 	"path/filepath"
 	"time"
@@ -133,7 +133,7 @@ func (cg *CertGenerator) GenerateCA(req models.CreateCARequest, basePath string)
 
 	// Write CA certificate to filesystem for Traefik
 	if err := cg.WriteCACertToFilesystem(basePath, caCertPEM); err != nil {
-		log.Printf("Warning: Failed to write CA cert to filesystem: %v", err)
+		slog.Warn("the mTLS CA certificate could not be written for Traefik; it is kept in the database, so check that the certificates folder is writable and save the mTLS settings again", "error", err)
 		// Don't fail - cert is in database, user can manually extract
 	}
 

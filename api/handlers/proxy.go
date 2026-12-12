@@ -1,12 +1,10 @@
 package handlers
 
 import (
-	"log/slog"
 	"net/http"
 
-	"github.com/hhftechnology/middleware-manager/internal/httpjson"
-
 	apierrors "github.com/hhftechnology/middleware-manager/api/errors"
+	"github.com/hhftechnology/middleware-manager/internal/httpjson"
 	"github.com/hhftechnology/middleware-manager/services"
 )
 
@@ -31,8 +29,9 @@ func (h *ProxyHandler) GetTraefikConfig(w http.ResponseWriter, r *http.Request) 
 		// The reason is logged, not answered with. Traefik polls this
 		// endpoint, and so can anything else that reaches the port: the error
 		// behind a failure here names the upstream's address and, when the
-		// upstream refused, what it said.
-		apierrors.RespondMessage(w, r, apierrors.CodeUpstreamUnavailable,
+		// upstream refused, what it said. The config proxy already logged the
+		// failure once, so this request's own line is debug.
+		apierrors.RespondLogged(w, r, apierrors.CodeUpstreamUnavailable,
 			"The Traefik configuration could not be assembled.", err)
 		return
 	}
@@ -61,12 +60,8 @@ func (h *ProxyHandler) GetProxyStatus(w http.ResponseWriter, r *http.Request) {
 		// Unhealthy is reported as a 200 with a status field, because this
 		// endpoint answers "how is the proxy" rather than "did this request
 		// work", and a monitor reading it needs the answer either way. The
-		// reason goes to the log for the same reason as in GetTraefikConfig:
-		// it names the upstream.
-		slog.Error("config proxy is unhealthy",
-			slog.String("request_id", apierrors.RequestIDFrom(r.Context())),
-			slog.String("error", err.Error()),
-		)
+		// reason stays out of the answer because it names the upstream; the
+		// config proxy logged it once when the failure began.
 		httpjson.Write(w, http.StatusOK, map[string]interface{}{
 			"status":  "unhealthy",
 			"message": "The configuration could not be assembled. See the service log for the reason.",

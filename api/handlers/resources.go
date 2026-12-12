@@ -4,7 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -68,8 +68,7 @@ func (h *ResourceHandler) GetResources(w http.ResponseWriter, r *http.Request) {
 		countQuery := "SELECT COUNT(*) FROM resources r" + whereClause
 		err := h.DB.QueryRow(countQuery, filterArgs...).Scan(&total)
 		if err != nil {
-			log.Printf("Error counting resources: %v", err)
-			ResponseWithError(w, r, http.StatusInternalServerError, "Failed to count resources")
+			ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to count resources", fmt.Errorf("counting resources: %w", err))
 			return
 		}
 	}
@@ -103,8 +102,7 @@ func (h *ResourceHandler) GetResources(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err != nil {
-		log.Printf("Error fetching resources: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Failed to fetch resources")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to fetch resources", fmt.Errorf("fetching resources: %w", err))
 		return
 	}
 	defer rows.Close()
@@ -127,7 +125,7 @@ func (h *ResourceHandler) GetResources(w http.ResponseWriter, r *http.Request) {
 			&mtlsRefreshInterval, &mtlsExternalData,
 			&tlsHardeningEnabled, &secureHeadersEnabled,
 			&middlewares); err != nil {
-			log.Printf("Error scanning resource row: %v", err)
+			slog.Warn("a resource row could not be read, so it is left out of the list; check the database file", "error", err)
 			continue
 		}
 
@@ -187,8 +185,7 @@ func (h *ResourceHandler) GetResources(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := rows.Err(); err != nil {
-		log.Printf("Error during resource rows iteration: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Failed to fetch resources")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to fetch resources", fmt.Errorf("reading resource rows: %w", err))
 		return
 	}
 
@@ -198,7 +195,7 @@ func (h *ResourceHandler) GetResources(w http.ResponseWriter, r *http.Request) {
 			"SELECT resource_id, middleware_name, priority, provider FROM resource_external_middlewares ORDER BY resource_id, priority DESC",
 		)
 		if err != nil {
-			log.Printf("Warning: failed to fetch external middlewares: %v", err)
+			slog.Warn("external middlewares could not be read, so the resource list shows none; check the database file", "error", err)
 		} else {
 			defer extRows.Close()
 			extMap := make(map[string][]string)
@@ -206,7 +203,7 @@ func (h *ResourceHandler) GetResources(w http.ResponseWriter, r *http.Request) {
 				var resID, name, provider string
 				var priority int
 				if err := extRows.Scan(&resID, &name, &priority, &provider); err != nil {
-					log.Printf("Error scanning external middleware: %v", err)
+					slog.Warn("an external middleware row could not be read, so it is left out; check the database file", "error", err)
 					continue
 				}
 				extMap[resID] = append(extMap[resID], fmt.Sprintf("%s:%d:%s", name, priority, provider))
@@ -214,7 +211,7 @@ func (h *ResourceHandler) GetResources(w http.ResponseWriter, r *http.Request) {
 			// A loop that stops early otherwise looks like a resource with no
 			// external middlewares, which is indistinguishable from the truth.
 			if err := extRows.Err(); err != nil {
-				log.Printf("Warning: reading external middlewares ended early, some resources may show none: %v", err)
+				slog.Warn("reading external middlewares stopped early, so some resources may show none; check the database file", "error", err)
 			}
 			for i, res := range resources {
 				if parts, ok := extMap[res["id"].(string)]; ok {
@@ -273,8 +270,7 @@ func (h *ResourceHandler) GetResource(w http.ResponseWriter, r *http.Request) {
 		ResponseWithError(w, r, http.StatusNotFound, fmt.Sprintf("Resource not found: %s", id))
 		return
 	} else if err != nil {
-		log.Printf("Error fetching resource: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Failed to fetch resource")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to fetch resource", fmt.Errorf("fetching resource: %w", err))
 		return
 	}
 
@@ -336,7 +332,7 @@ func (h *ResourceHandler) GetResource(w http.ResponseWriter, r *http.Request) {
 		id,
 	)
 	if err != nil {
-		log.Printf("Error fetching external middlewares for resource %s: %v", id, err)
+		slog.Warn("a resource's external middlewares could not be read, so it shows none; check the database file", "resource_id", id, "error", err)
 		resource["external_middlewares"] = ""
 	} else {
 		defer extRows.Close()
@@ -345,13 +341,13 @@ func (h *ResourceHandler) GetResource(w http.ResponseWriter, r *http.Request) {
 			var name, provider string
 			var priority int
 			if err := extRows.Scan(&name, &priority, &provider); err != nil {
-				log.Printf("Error scanning external middleware row: %v", err)
+				slog.Warn("an external middleware row could not be read, so it is left out; check the database file", "error", err)
 				continue
 			}
 			extParts = append(extParts, fmt.Sprintf("%s:%d:%s", name, priority, provider))
 		}
 		if err := extRows.Err(); err != nil {
-			log.Printf("Warning: reading external middlewares for resource %s ended early: %v", id, err)
+			slog.Warn("reading a resource's external middlewares stopped early, so some may be missing; check the database file", "resource_id", id, "error", err)
 		}
 		resource["external_middlewares"] = strings.Join(extParts, ",")
 	}

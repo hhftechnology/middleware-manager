@@ -132,8 +132,9 @@ func (cp *ConfigProxy) findMatchingRouter(routers map[string]interface{}, host s
 		})
 		return matches[0].name, matches[0].router
 	default:
-		slog.Warn("host is served by more than one router; leaving them unchanged",
-			"host", host, "routers", len(main))
+		notice(&cp.notices, "host-routers:"+host,
+			"the host is served by more than one router, so the resource's settings are not applied to any of them; leave one router for the host",
+			slog.String("host", host), slog.Int("routers", len(main)))
 		return "", nil
 	}
 }

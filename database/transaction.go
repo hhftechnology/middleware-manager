@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"time"
 )
 
@@ -28,7 +28,7 @@ func (db *DB) withTx(ctx context.Context, fn TxFn) error {
 	defer func() {
 		if p := recover(); p != nil {
 			// Ensure rollback on panic
-			log.Printf("Recovered from panic in transaction: %v", p)
+			slog.Debug("a database transaction panicked and was rolled back", "panic", p)
 			tx.Rollback()
 			panic(p) // Re-throw panic after rollback
 		}
@@ -38,13 +38,12 @@ func (db *DB) withTx(ctx context.Context, fn TxFn) error {
 		// ErrTxDone means the transaction already ended, because its
 		// context did, and that ending was a rollback.
 		if rbErr := tx.Rollback(); rbErr != nil && !errors.Is(rbErr, sql.ErrTxDone) {
-			log.Printf("Warning: Rollback failed: %v (original error: %v)", rbErr, err)
 			// Both errors are wrapped: the caller needs the original to
 			// decide what to do, and the rollback failure to know the
 			// transaction may still be open.
 			return fmt.Errorf("%w (rollback also failed: %w)", err, rbErr)
 		}
-		log.Printf("Transaction rolled back due to error: %v", err)
+		slog.Debug("database transaction rolled back", "error", err)
 		return err
 	}
 
@@ -55,7 +54,6 @@ func (db *DB) withTx(ctx context.Context, fn TxFn) error {
 		if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(err, sql.ErrTxDone) {
 			err = ctxErr
 		}
-		log.Printf("Error committing transaction: %v", err)
 		return fmt.Errorf("commit failed: %w", err)
 	}
 

@@ -5,7 +5,6 @@ package app
 import (
 	"context"
 	"fmt"
-	"log"
 	"log/slog"
 	"net"
 	"net/http"
@@ -135,13 +134,13 @@ func Run(ctx context.Context, cfg Config, listener net.Listener) error {
 		// Not fatal: the stored config may already name usable sources, and
 		// the service is more useful running with a warning than refusing to
 		// start because it could not write a default it may not need.
-		log.Printf("Warning: could not write the default data sources: %v", err)
+		slog.Warn("the default data sources could not be saved; check that the config folder is writable", "error", err)
 	}
 	// The config manager owns which data source is active. ACTIVE_DATA_SOURCE
 	// is an explicit override for a deployment that pins it; when unset, the
 	// choice persisted in config.json stands.
 	if err := configManager.ApplyActiveDataSourceOverride(cfg.ActiveDataSource); err != nil {
-		log.Printf("Warning: ACTIVE_DATA_SOURCE=%q was not applied: %v", cfg.ActiveDataSource, err)
+		slog.Warn("ACTIVE_DATA_SOURCE was not applied; set it to pangolin or traefik", "value", cfg.ActiveDataSource, "error", err)
 	}
 
 	if listener == nil {
@@ -181,7 +180,7 @@ func Run(ctx context.Context, cfg Config, listener net.Listener) error {
 
 	serviceWatcher, err := services.NewServiceWatcher(db, configManager)
 	if err != nil {
-		log.Printf("Warning: Failed to create service watcher: %v", err)
+		slog.Error("the service watcher could not start, so services are not read from the data source; check the data source settings and restart", "error", err)
 		serviceWatcher = nil
 	} else {
 		go serviceWatcher.Start(cfg.ServiceInterval)
@@ -222,28 +221,24 @@ func Run(ctx context.Context, cfg Config, listener net.Listener) error {
 // them, and refusing to start over a template would take down every route.
 func prepareTemplates(db *database.DB, configDir string) {
 	if err := config.EnsureConfigDirectory(configDir); err != nil {
-		log.Printf("Warning: Failed to create config directory: %v", err)
+		slog.Warn("the config folder could not be created; check that its parent is writable", "error", err)
 	}
 	if err := config.SaveTemplateFile(configDir); err != nil {
-		log.Printf("Warning: Failed to save default middleware templates: %v", err)
+		slog.Warn("the default middleware templates could not be written; check that the config folder is writable", "error", err)
 	}
 	if err := config.LoadDefaultTemplates(db); err != nil {
-		log.Printf("Warning: Failed to load default middleware templates: %v", err)
+		slog.Warn("the default middleware templates could not be loaded", "error", err)
 	}
 	if err := config.SaveTemplateServicesFile(configDir); err != nil {
-		log.Printf("Warning: Failed to save default service templates: %v", err)
+		slog.Warn("the default service templates could not be written; check that the config folder is writable", "error", err)
 	}
 	if err := config.LoadDefaultServiceTemplates(db); err != nil {
-		log.Printf("Warning: Failed to load default service templates: %v", err)
+		slog.Warn("the default service templates could not be loaded", "error", err)
 	}
 
-	log.Println("Performing full database cleanup...")
 	cleanupOpts := database.DefaultCleanupOptions()
-	cleanupOpts.LogLevel = 2 // More verbose logging during startup
 	if err := db.PerformFullCleanup(cleanupOpts); err != nil {
-		log.Printf("Warning: Database cleanup encountered issues: %v", err)
-	} else {
-		log.Println("Database cleanup completed successfully")
+		slog.Warn("the duplicate cleanup at start did not finish; duplicates may remain until the next start", "error", err)
 	}
 }
 

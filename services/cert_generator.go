@@ -5,7 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"time"
@@ -90,7 +90,7 @@ func (cg *CertGenerator) EnableMTLS() error {
 
 	// Ensure CA cert is written to filesystem
 	if err := cg.WriteCACertToFilesystem(config.CertsBasePath, []byte(config.CACert)); err != nil {
-		log.Printf("Warning: Failed to write CA cert to filesystem: %v", err)
+		slog.Warn("the mTLS CA certificate could not be written for Traefik; it is kept in the database, so check that the certificates folder is writable and save the mTLS settings again", "error", err)
 	}
 
 	return nil
@@ -277,7 +277,7 @@ func (cg *CertGenerator) WriteCACertToFilesystem(basePath string, caCertPEM []by
 		return fmt.Errorf("failed to write CA certificate: %w", err)
 	}
 
-	log.Printf("CA certificate written to %s", certPath)
+	slog.Info("mTLS CA certificate written", "file", certPath)
 	return nil
 }
 

@@ -5,10 +5,12 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"log"
+	"log/slog"
+	"strconv"
 	"time"
 
 	"github.com/hhftechnology/middleware-manager/database"
+	"github.com/hhftechnology/middleware-manager/internal/logging"
 	"github.com/hhftechnology/middleware-manager/models"
 	"github.com/hhftechnology/middleware-manager/util"
 )
@@ -19,6 +21,12 @@ type ServiceWatcher struct {
 	fetcher       ServiceFetcher
 	configManager *ConfigManager
 	task          *backgroundTask
+
+	// source names the data source in log lines: its type and address.
+	source []any
+	// failures and reports keep the log to what changed between passes.
+	failures logging.Failures
+	reports  logging.Changes
 }
 
 // NewServiceWatcher creates a new service watcher
@@ -40,6 +48,7 @@ func NewServiceWatcher(db *database.DB, configManager *ConfigManager) (*ServiceW
 		fetcher:       fetcher,
 		configManager: configManager,
 		task:          newBackgroundTask(),
+		source:        dataSourceAttrs(dsConfig),
 	}, nil
 }
 
@@ -49,32 +58,33 @@ func (sw *ServiceWatcher) Start(interval time.Duration) {
 		return
 	}
 	defer sw.task.finish()
-	log.Printf("Service watcher started, checking every %v", interval)
+	slog.Info("service watcher started", slog.Duration("interval", interval))
 
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
-	// Do an initial check
-	if err := sw.checkServices(); err != nil {
-		log.Printf("Initial service check failed: %v", err)
-	}
-
+	sw.pass()
 	for {
 		select {
 		case <-ticker.C:
-			// Check if data source config has changed
-			if err := sw.refreshFetcher(); err != nil {
-				log.Printf("Failed to refresh service fetcher: %v", err)
-			}
-
-			if err := sw.checkServices(); err != nil {
-				log.Printf("Service check failed: %v", err)
-			}
+			logOutcome(&sw.failures, "refresh", sw.refreshFetcher(),
+				"the service watcher could not read the active data source setting; it keeps using the previous one",
+				"the service watcher reads the active data source setting again")
+			sw.pass()
 		case <-sw.task.stopping():
-			log.Println("Service watcher stopped")
+			slog.Info("service watcher stopped")
 			return
 		}
 	}
+}
+
+// pass runs one check and logs how it went: a failure once until it changes,
+// and the first pass that works after one.
+func (sw *ServiceWatcher) pass() {
+	logOutcome(&sw.failures, "check", sw.checkServices(),
+		"services could not be read from the data source; the stored services are kept until a check works",
+		"services are read from the data source again",
+		sw.source...)
 }
 
 // refreshFetcher updates the fetcher if the data source config has changed
@@ -92,6 +102,7 @@ func (sw *ServiceWatcher) refreshFetcher() error {
 
 	// Update the fetcher
 	sw.fetcher = fetcher
+	sw.source = dataSourceAttrs(dsConfig)
 	return nil
 }
 
@@ -152,9 +163,9 @@ func (sw *ServiceWatcher) checkServices() error {
 
 	// An empty list still runs the pass below, so services the data source no
 	// longer has are disabled, as the resource watcher does for resources.
-	if len(services.Services) == 0 {
-		log.Println("No services found in data source")
-	}
+	count := len(services.Services)
+	slog.Log(ctx, sw.reports.Level("services", strconv.Itoa(count), slog.LevelInfo),
+		"services read from the data source", append([]any{slog.Int("services", count)}, sw.source...)...)
 
 	// Process services
 	for _, service := range services.Services {
@@ -164,9 +175,12 @@ func (sw *ServiceWatcher) checkServices() error {
 		}
 
 		// Process service
-		if err := sw.updateOrCreateService(service); err != nil {
-			log.Printf("Error processing service %s: %v", service.ID, err)
-			// Continue processing other services even if one fails
+		err := sw.updateOrCreateService(service)
+		logOutcome(&sw.failures, "service:"+service.ID, err,
+			"a service from the data source could not be stored; the others are processed",
+			"a service from the data source is stored again",
+			slog.String("service", service.ID))
+		if err != nil {
 			continue
 		}
 
@@ -180,14 +194,16 @@ func (sw *ServiceWatcher) checkServices() error {
 	for _, serviceID := range existingServices {
 		normalizedID := util.NormalizeID(serviceID)
 		if !foundServices[normalizedID] {
-			log.Printf("Service %s no longer exists in Pangolin, marking as disabled", serviceID)
 			_, err := sw.db.Exec(
 				"UPDATE services SET status = 'disabled', updated_at = ? WHERE id = ?",
 				time.Now(), serviceID,
 			)
 			if err != nil {
-				log.Printf("Error marking service as disabled: %v", err)
+				slog.Warn("a service the data source no longer lists could not be marked disabled; the next check tries again",
+					slog.String("service", serviceID), slog.String("error", err.Error()))
+				continue
 			}
+			slog.Info("service disabled because the data source no longer lists it", slog.String("service", serviceID))
 		}
 	}
 
@@ -220,6 +236,5 @@ func (sw *ServiceWatcher) updateOrCreateService(service models.Service) error {
 	if !shouldUpdateService(sw.db, service, existingID) {
 		return nil
 	}
-	log.Printf("Updating existing service: %s (read as %s)", existingID, service.ID)
 	return sw.updateService(service, existingID)
 }

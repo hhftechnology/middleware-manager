@@ -120,8 +120,29 @@ func RespondMessage(w http.ResponseWriter, r *http.Request, code Code, message s
 	respondFor(w, r, code, message, err)
 }
 
-// respondFor writes the envelope and logs the error behind it.
+// RespondLogged answers like RespondMessage for a failure that was already
+// logged where it happened, such as the config proxy's, which is written once
+// while it lasts. Its own line is debug, so a client asking every few seconds
+// does not write the same failure to the log each time.
+func RespondLogged(w http.ResponseWriter, r *http.Request, code Code, message string, err error) {
+	respondAt(w, r, code, message, err, slog.LevelDebug)
+}
+
+// respondFor writes the envelope and logs the error behind it, at error level
+// for a failure of this service and at warn for a refused request.
 func respondFor(w http.ResponseWriter, r *http.Request, code Code, message string, err error) {
+	// Anything can reach this port, so logging every refused request at error
+	// level would bury a real fault under a scan's worth of 404s.
+	level := slog.LevelWarn
+	if def, ok := catalogue[code]; !ok || def.status >= http.StatusInternalServerError {
+		level = slog.LevelError
+	}
+	respondAt(w, r, code, message, err, level)
+}
+
+// respondAt writes the envelope and logs it, with the error behind it, at
+// level.
+func respondAt(w http.ResponseWriter, r *http.Request, code Code, message string, err error, level slog.Level) {
 	def, ok := catalogue[code]
 	if !ok {
 		code = CodeInternal
@@ -145,14 +166,7 @@ func respondFor(w http.ResponseWriter, r *http.Request, code Code, message strin
 	if err != nil {
 		attrs = append(attrs, slog.String("error", err.Error()))
 	}
-	// A failure this service caused is an error; one the caller caused is not.
-	// Anything can reach this port, so logging every refused request at error
-	// level would bury a real fault under a scan's worth of 404s.
-	if def.status >= http.StatusInternalServerError {
-		slog.Error(message, attrs...)
-	} else {
-		slog.Warn(message, attrs...)
-	}
+	slog.Log(r.Context(), level, message, attrs...)
 
 	httpjson.Write(w, def.status, APIError{
 		Code:      code,

@@ -3,10 +3,11 @@ package services
 import (
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"sort"
 	"strings"
 
+	"github.com/hhftechnology/middleware-manager/internal/logging"
 	"github.com/hhftechnology/middleware-manager/util"
 )
 
@@ -43,10 +44,8 @@ func (cp *ConfigProxy) applyResourceOverrides(config *ProxiedTraefikConfig, stat
 
 		if routerKey == "" {
 			// No matching router found, might need to create one
-			if shouldLog() {
-				log.Printf("No matching router found for resource %s (pangolin: %s, host: %s)",
-					resource.ID, resource.PangolinRouterID, resource.Host)
-			}
+			slog.Debug("no router in the configuration matches the resource", slog.String("resource", resource.ID),
+				slog.String("router", resource.PangolinRouterID), slog.String("host", resource.Host))
 			continue
 		}
 
@@ -87,7 +86,9 @@ func (cp *ConfigProxy) applyResourceOverrides(config *ProxiedTraefikConfig, stat
 			// name is what left a chain built in the UI pointing at nothing.
 			objectName := util.TraefikObjectName(mw.ID)
 			if objectName == "" {
-				log.Printf("Skipping middleware %q (%s) on resource %s: its id has no characters Traefik accepts in a name", mw.Name, mw.ID, resource.ID)
+				notice(&cp.notices, "assigned-name:"+resource.ID+":"+mw.ID,
+					"an assigned middleware is left off the router because its id has no character Traefik accepts in a name; recreate the middleware",
+					slog.String("resource", resource.ID), slog.String("middleware", mw.Name), slog.String("middleware_id", mw.ID))
 				continue
 			}
 			if state.isRefused(objectName) {
@@ -147,14 +148,12 @@ func (cp *ConfigProxy) applyResourceOverrides(config *ProxiedTraefikConfig, stat
 
 		config.HTTP.Routers[routerKey] = router
 
-		if shouldLog() {
-			log.Printf("Applied overrides to router %s (resource: %s)", routerKey, resource.ID)
-		}
+		slog.Debug("applied the resource's settings to its router", slog.String("router", routerKey), slog.String("resource", resource.ID))
 	}
 }
 
 // resourceMTLSMiddleware builds a resource's mtlswhitelist middleware.
-func resourceMTLSMiddleware(resource *resourceData, mtlsCfg *mtlsConfigData) (string, map[string]interface{}) {
+func resourceMTLSMiddleware(resource *resourceData, mtlsCfg *mtlsConfigData, notices *logging.Notices) (string, map[string]interface{}) {
 
 	pluginConfig := map[string]interface{}{
 		"caFiles": []string{mtlsCfg.CACertPath},
@@ -189,7 +188,8 @@ func resourceMTLSMiddleware(resource *resourceData, mtlsCfg *mtlsConfigData) (st
 		if err := json.Unmarshal([]byte(resource.MTLSRules.String), &rules); err == nil {
 			pluginConfig["rules"] = rules
 		} else {
-			log.Printf("Failed to parse mtls_rules for resource %s: %v", resource.ID, err)
+			notice(notices, "mtls-rules:"+resource.ID, "the resource's mTLS rules are not valid JSON, so they are left out; save them again in the mTLS settings",
+				slog.String("resource", resource.ID), slog.String("error", err.Error()))
 		}
 	}
 
@@ -198,7 +198,8 @@ func resourceMTLSMiddleware(resource *resourceData, mtlsCfg *mtlsConfigData) (st
 		if err := json.Unmarshal([]byte(resource.MTLSRequestHdrs.String), &headers); err == nil && len(headers) > 0 {
 			pluginConfig["requestHeaders"] = headers
 		} else if err != nil {
-			log.Printf("Failed to parse mtls_request_headers for resource %s: %v", resource.ID, err)
+			notice(notices, "mtls-headers:"+resource.ID, "the resource's mTLS request headers are not valid JSON, so they are left out; save them again in the mTLS settings",
+				slog.String("resource", resource.ID), slog.String("error", err.Error()))
 		}
 	}
 
@@ -229,7 +230,8 @@ func resourceMTLSMiddleware(resource *resourceData, mtlsCfg *mtlsConfigData) (st
 		if err := json.Unmarshal([]byte(resource.MTLSExternal.String), &external); err == nil {
 			pluginConfig["externalData"] = external
 		} else {
-			log.Printf("Failed to parse mtls_external_data for resource %s: %v", resource.ID, err)
+			notice(notices, "mtls-external:"+resource.ID, "the resource's mTLS external data is not valid JSON, so it is left out; save it again in the mTLS settings",
+				slog.String("resource", resource.ID), slog.String("error", err.Error()))
 		}
 	}
 

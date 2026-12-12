@@ -4,7 +4,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"log"
+	"fmt"
+	"log/slog"
 	"net/http"
 
 	"github.com/hhftechnology/middleware-manager/internal/httpjson"
@@ -34,8 +35,7 @@ func (h *ServiceHandler) AssignServiceToResource(w http.ResponseWriter, r *http.
 		ResponseWithError(w, r, http.StatusNotFound, "Resource not found")
 		return
 	} else if err != nil {
-		log.Printf("Error checking resource existence: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("checking resource existence: %w", err))
 		return
 	}
 
@@ -51,16 +51,14 @@ func (h *ServiceHandler) AssignServiceToResource(w http.ResponseWriter, r *http.
 		ResponseWithError(w, r, http.StatusNotFound, "Service not found")
 		return
 	} else if err != nil {
-		log.Printf("Error checking service existence: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("checking service existence: %w", err))
 		return
 	}
 
 	// Insert or update the resource service relationship using a transaction
 	tx, err := h.DB.Begin()
 	if err != nil {
-		log.Printf("Error beginning transaction: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("beginning transaction: %w", err))
 		return
 	}
 
@@ -70,45 +68,33 @@ func (h *ServiceHandler) AssignServiceToResource(w http.ResponseWriter, r *http.
 	defer func() { _ = tx.Rollback() }()
 
 	// First delete any existing relationship
-	log.Printf("Removing existing service relationship: resource=%s", resourceID)
 	_, err = tx.Exec(
 		"DELETE FROM resource_services WHERE resource_id = ?",
 		resourceID,
 	)
 	if err != nil {
-		log.Printf("Error removing existing relationship: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("removing existing relationship: %w", err))
 		return
 	}
 
 	// Then insert the new relationship
-	log.Printf("Creating new service relationship: resource=%s, service=%s",
-		resourceID, serviceRec.ID)
-	result, err := tx.Exec(
+	_, err = tx.Exec(
 		"INSERT INTO resource_services (resource_id, service_id) VALUES (?, ?)",
 		resourceID, serviceRec.ID,
 	)
 
 	if err != nil {
-		log.Printf("Error assigning service: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Failed to assign service")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to assign service", fmt.Errorf("assigning service: %w", err))
 		return
-	}
-
-	rowsAffected, err := result.RowsAffected()
-	if err == nil {
-		log.Printf("Insert affected %d rows", rowsAffected)
 	}
 
 	// Commit the transaction
 	if err = tx.Commit(); err != nil {
-		log.Printf("Error committing transaction: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("committing transaction: %w", err))
 		return
 	}
 
-	log.Printf("Successfully assigned service %s to resource %s",
-		serviceRec.ID, resourceID)
+	slog.Info("service assigned", "service_id", serviceRec.ID, "resource_id", resourceID)
 	httpjson.Write(w, http.StatusOK, map[string]interface{}{
 		"resource_id": resourceID,
 		"service_id":  serviceRec.ID,
@@ -122,13 +108,10 @@ func (h *ServiceHandler) RemoveServiceFromResource(w http.ResponseWriter, r *htt
 		return
 	}
 
-	log.Printf("Removing service from resource %s", resourceID)
-
 	// Delete the relationship using a transaction
 	tx, err := h.DB.Begin()
 	if err != nil {
-		log.Printf("Error beginning transaction: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("beginning transaction: %w", err))
 		return
 	}
 
@@ -143,34 +126,28 @@ func (h *ServiceHandler) RemoveServiceFromResource(w http.ResponseWriter, r *htt
 	)
 
 	if err != nil {
-		log.Printf("Error removing service: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Failed to remove service")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to remove service", fmt.Errorf("removing service: %w", err))
 		return
 	}
 
 	rowsAffected, err := result.RowsAffected()
 	if err != nil {
-		log.Printf("Error getting rows affected: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("getting rows affected: %w", err))
 		return
 	}
 
 	if rowsAffected == 0 {
-		log.Printf("No service assignment found for resource %s", resourceID)
 		ResponseWithError(w, r, http.StatusNotFound, "Resource service relationship not found")
 		return
 	}
 
-	log.Printf("Delete affected %d rows", rowsAffected)
-
 	// Commit the transaction
 	if err = tx.Commit(); err != nil {
-		log.Printf("Error committing transaction: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("committing transaction: %w", err))
 		return
 	}
 
-	log.Printf("Successfully removed service from resource %s", resourceID)
+	slog.Info("service removed from resource", "resource_id", resourceID)
 	httpjson.Write(w, http.StatusOK, map[string]interface{}{"message": "Service removed from resource successfully"})
 }
 
@@ -187,8 +164,7 @@ func (h *ServiceHandler) GetResourceService(w http.ResponseWriter, r *http.Reque
 		ResponseWithError(w, r, http.StatusNotFound, "No service assigned to this resource")
 		return
 	} else if err != nil {
-		log.Printf("Error fetching resource service: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Failed to fetch resource service")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to fetch resource service", fmt.Errorf("fetching resource service: %w", err))
 		return
 	}
 
@@ -199,14 +175,13 @@ func (h *ServiceHandler) GetResourceService(w http.ResponseWriter, r *http.Reque
 		ResponseWithError(w, r, http.StatusNotFound, "Service not found")
 		return
 	} else if err != nil {
-		log.Printf("Error fetching service: %v", err)
-		ResponseWithError(w, r, http.StatusInternalServerError, "Failed to fetch service")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to fetch service", fmt.Errorf("fetching service: %w", err))
 		return
 	}
 
 	var config map[string]interface{}
 	if err := json.Unmarshal([]byte(configStr), &config); err != nil {
-		log.Printf("Error parsing service config: %v", err)
+		slog.Warn("a service's settings could not be read, so they are shown empty; save the service again in the services screen", "id", serviceID, "error", err)
 		config = map[string]interface{}{}
 	}
 

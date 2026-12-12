@@ -3,11 +3,13 @@ package services
 import (
 	"context"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/hhftechnology/middleware-manager/database"
+	"github.com/hhftechnology/middleware-manager/internal/logging"
 	"github.com/hhftechnology/middleware-manager/models"
 	"github.com/hhftechnology/middleware-manager/util"
 )
@@ -19,6 +21,12 @@ type ResourceWatcher struct {
 	configManager *ConfigManager
 	task          *backgroundTask
 	httpClient    *http.Client
+
+	// source names the data source in log lines: its type and address.
+	source []any
+	// failures and reports keep the log to what changed between passes.
+	failures logging.Failures
+	reports  logging.Changes
 }
 
 // NewResourceWatcher creates a new resource watcher
@@ -44,6 +52,7 @@ func NewResourceWatcher(db *database.DB, configManager *ConfigManager) (*Resourc
 		configManager: configManager,
 		task:          newBackgroundTask(),
 		httpClient:    httpClient,
+		source:        dataSourceAttrs(dsConfig),
 	}, nil
 }
 
@@ -53,32 +62,33 @@ func (rw *ResourceWatcher) Start(interval time.Duration) {
 		return
 	}
 	defer rw.task.finish()
-	log.Printf("Resource watcher started, checking every %v", interval)
+	slog.Info("resource watcher started", slog.Duration("interval", interval))
 
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
-	// Do an initial check
-	if err := rw.checkResources(); err != nil {
-		log.Printf("Initial resource check failed: %v", err)
-	}
-
+	rw.pass()
 	for {
 		select {
 		case <-ticker.C:
-			// Check if data source config has changed
-			if err := rw.refreshFetcher(); err != nil {
-				log.Printf("Failed to refresh resource fetcher: %v", err)
-			}
-
-			if err := rw.checkResources(); err != nil {
-				log.Printf("Resource check failed: %v", err)
-			}
+			logOutcome(&rw.failures, "refresh", rw.refreshFetcher(),
+				"the resource watcher could not read the active data source setting; it keeps using the previous one",
+				"the resource watcher reads the active data source setting again")
+			rw.pass()
 		case <-rw.task.stopping():
-			log.Println("Resource watcher stopped")
+			slog.Info("resource watcher stopped")
 			return
 		}
 	}
+}
+
+// pass runs one check and logs how it went: a failure once until it changes,
+// and the first pass that works after one.
+func (rw *ResourceWatcher) pass() {
+	logOutcome(&rw.failures, "check", rw.checkResources(),
+		"resources could not be read from the data source; the stored resources are kept until a check works",
+		"resources are read from the data source again",
+		rw.source...)
 }
 
 // refreshFetcher updates the fetcher if the data source config has changed
@@ -96,6 +106,7 @@ func (rw *ResourceWatcher) refreshFetcher() error {
 
 	// Update the fetcher
 	rw.fetcher = fetcher
+	rw.source = dataSourceAttrs(dsConfig)
 	return nil
 }
 
@@ -153,19 +164,15 @@ func (rw *ResourceWatcher) checkResources() error {
 	// Keep track of resources we find (by internal ID)
 	foundInternalIDs := make(map[string]bool)
 
+	count := len(resources.Resources)
+	slog.Log(ctx, rw.reports.Level("resources", strconv.Itoa(count), slog.LevelInfo),
+		"resources read from the data source", append([]any{slog.Int("resources", count)}, rw.source...)...)
+
 	// Check if there are any resources
-	if len(resources.Resources) == 0 {
-		log.Println("No resources found in data source")
+	if count == 0 {
 		// Mark all existing resources as disabled since there are no active resources
 		for _, resourceID := range existingResources {
-			log.Printf("No active resources, marking resource %s as disabled", resourceID)
-			_, err := rw.db.Exec(
-				"UPDATE resources SET status = 'disabled', updated_at = ? WHERE id = ?",
-				time.Now(), resourceID,
-			)
-			if err != nil {
-				log.Printf("Error marking resource as disabled: %v", err)
-			}
+			rw.disable(resourceID, "the data source lists no resources")
 		}
 		return nil
 	}
@@ -184,9 +191,11 @@ func (rw *ResourceWatcher) checkResources() error {
 
 		// Process resource and get its internal ID
 		internalID, err := rw.updateOrCreateResource(resource, index)
+		logOutcome(&rw.failures, "resource:"+resource.ID, err,
+			"a resource from the data source could not be stored; the others are processed",
+			"a resource from the data source is stored again",
+			slog.String("router", resource.ID), slog.String("host", resource.Host))
 		if err != nil {
-			log.Printf("Error processing resource %s: %v", resource.ID, err)
-			// Continue processing other resources even if one fails
 			continue
 		}
 
@@ -198,18 +207,27 @@ func (rw *ResourceWatcher) checkResources() error {
 	// Now we compare internal UUIDs, which is correct
 	for _, resourceID := range existingResources {
 		if !foundInternalIDs[resourceID] {
-			log.Printf("Resource %s no longer exists, marking as disabled", resourceID)
-			_, err := rw.db.Exec(
-				"UPDATE resources SET status = 'disabled', updated_at = ? WHERE id = ?",
-				time.Now(), resourceID,
-			)
-			if err != nil {
-				log.Printf("Error marking resource as disabled: %v", err)
-			}
+			rw.disable(resourceID, "the data source no longer lists it")
 		}
 	}
 
 	return nil
+}
+
+// disable marks a stored resource disabled and logs why. A disabled resource
+// keeps its settings and comes back if the data source lists it again.
+func (rw *ResourceWatcher) disable(resourceID, reason string) {
+	_, err := rw.db.Exec(
+		"UPDATE resources SET status = 'disabled', updated_at = ? WHERE id = ?",
+		time.Now(), resourceID,
+	)
+	if err != nil {
+		slog.Warn("a resource the data source no longer lists could not be marked disabled; the next check tries again",
+			slog.String("resource", resourceID), slog.String("error", err.Error()))
+		return
+	}
+	slog.Info("resource disabled; its settings are kept in case it comes back",
+		slog.String("resource", resourceID), slog.String("reason", reason))
 }
 
 // updateOrCreateResource updates an existing resource or creates a new one

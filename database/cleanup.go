@@ -4,7 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"log"
+	"log/slog"
 	"strings"
 	"time"
 )
@@ -12,7 +12,6 @@ import (
 // CleanupOptions contains options for controlling cleanup operations
 type CleanupOptions struct {
 	DryRun           bool // If true, logs what would be done without making changes
-	LogLevel         int  // 0=errors only, 1=basic info, 2=verbose
 	MaxDeleteBatch   int  // Maximum number of items to delete in one batch
 	ReapDisabled     bool // If true, physically delete disabled resources
 	RecoverCorrupted bool // If true, attempt to recover corrupted resources
@@ -22,7 +21,6 @@ type CleanupOptions struct {
 func DefaultCleanupOptions() CleanupOptions {
 	return CleanupOptions{
 		DryRun:           false,
-		LogLevel:         1,
 		MaxDeleteBatch:   100,
 		ReapDisabled:     false,
 		RecoverCorrupted: true,
@@ -44,9 +42,6 @@ func normalizeID(id string) string {
 // suffix, keeping one per base name. A resource assigned to a removed
 // duplicate is moved to the service that stays.
 func (db *DB) CleanupDuplicateServices(opts CleanupOptions) error {
-	if opts.LogLevel >= 1 {
-		log.Println("Starting cleanup of duplicate services...")
-	}
 
 	// Get all services
 	// Ordered, so that which of two equally good duplicates is kept does not
@@ -106,16 +101,12 @@ func (db *DB) CleanupDuplicateServices(opts CleanupOptions) error {
 
 			if keepNew {
 				// The new one is better, mark the old one for deletion
-				if opts.LogLevel >= 2 {
-					log.Printf("Duplicate found: keeping %s, will delete %s", id, existing.ID)
-				}
+				slog.Debug("duplicate service found", "keep", id, "delete", existing.ID)
 				servicesToDelete = append(servicesToDelete, existing.ID)
 				uniqueServices[normalizedID] = serviceInfo{id, configStr}
 			} else {
 				// The existing one is better, mark this one for deletion
-				if opts.LogLevel >= 2 {
-					log.Printf("Duplicate found: keeping %s, will delete %s", existing.ID, id)
-				}
+				slog.Debug("duplicate service found", "keep", existing.ID, "delete", id)
 				servicesToDelete = append(servicesToDelete, id)
 			}
 		} else {
@@ -129,16 +120,13 @@ func (db *DB) CleanupDuplicateServices(opts CleanupOptions) error {
 	}
 
 	if len(servicesToDelete) == 0 {
-		if opts.LogLevel >= 1 {
-			log.Println("No duplicate services found.")
-		}
 		return nil
 	}
 
 	if opts.DryRun {
-		log.Printf("DRY RUN: Would delete %d duplicate services", len(servicesToDelete))
+		slog.Info("dry run: duplicate services would be deleted", "count", len(servicesToDelete))
 		for _, id := range servicesToDelete {
-			log.Printf("  - %s", id)
+			slog.Info("dry run: this duplicate service would be deleted", "id", id)
 		}
 		return nil
 	}
@@ -198,9 +186,7 @@ func (db *DB) CleanupDuplicateServices(opts CleanupOptions) error {
 					return fmt.Errorf("failed to delete services: %w", err)
 				}
 
-				if opts.LogLevel >= 1 {
-					log.Printf("Deleted batch of %d services", len(batch))
-				}
+				slog.Info("duplicate services deleted", "count", len(batch))
 			} else {
 				// Single item - original logic
 				id := batch[0]

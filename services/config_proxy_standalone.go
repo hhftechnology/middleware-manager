@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"sort"
 	"strings"
 
@@ -197,7 +197,8 @@ func (cp *ConfigProxy) standaloneBaseConfig(ctx context.Context, ds models.DataS
 			key, router = cp.findMatchingRouter(running, resource.Host)
 		}
 		if key == "" {
-			log.Printf("Warning: no running router serves resource %s (router %s, host %s); its settings are not applied", resource.ID, resource.PangolinRouterID, resource.Host)
+			notice(&cp.notices, "standalone-router:"+resource.ID, "no running Traefik router serves the resource, so its settings are not applied",
+				slog.String("resource", resource.ID), slog.String("router", resource.PangolinRouterID), slog.String("host", resource.Host))
 			continue
 		}
 		name := standaloneRouterName(key)

@@ -55,64 +55,6 @@ func TestConfigGenerator_Stop(t *testing.T) {
 	}
 }
 
-// TestShouldLog tests log level checking
-func TestShouldLog(t *testing.T) {
-	// Save original value
-	original := os.Getenv("LOG_LEVEL")
-	defer os.Setenv("LOG_LEVEL", original)
-
-	tests := []struct {
-		name     string
-		logLevel string
-		wantLog  bool
-		wantInfo bool
-	}{
-		{
-			name:     "debug level",
-			logLevel: "debug",
-			wantLog:  true,
-			wantInfo: true,
-		},
-		{
-			name:     "info level",
-			logLevel: "info",
-			wantLog:  false,
-			wantInfo: true,
-		},
-		{
-			name:     "empty level",
-			logLevel: "",
-			wantLog:  false,
-			wantInfo: false,
-		},
-		{
-			name:     "warn level",
-			logLevel: "warn",
-			wantLog:  false,
-			wantInfo: false,
-		},
-		{
-			name:     "DEBUG uppercase",
-			logLevel: "DEBUG",
-			wantLog:  true,
-			wantInfo: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			os.Setenv("LOG_LEVEL", tt.logLevel)
-
-			if got := shouldLog(); got != tt.wantLog {
-				t.Errorf("shouldLog() = %v, want %v", got, tt.wantLog)
-			}
-			if got := shouldLogInfo(); got != tt.wantInfo {
-				t.Errorf("shouldLogInfo() = %v, want %v", got, tt.wantInfo)
-			}
-		})
-	}
-}
-
 // TestTraefikConfig_Structure tests TraefikConfig struct
 func TestTraefikConfig_Structure(t *testing.T) {
 	config := TraefikConfig{}
