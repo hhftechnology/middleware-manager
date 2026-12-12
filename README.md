@@ -116,6 +116,8 @@ middleware-manager:
 
 In this mode Middleware Manager reads the routers Traefik runs from `TRAEFIK_API_URL` and never contacts Pangolin. For each resource you give a middleware, a custom service, headers or a TLS setting, it serves a copy of that resource's router named `<router>-auth`, with the original's own middlewares kept and your additions applied, at one priority step above the original so it takes the traffic. Every middleware and service you create is also served on its own, so a router in your Docker labels or files can use it as `name@http`.
 
+Standalone mode is partial in 5.0.0 and will be completed in 5.1.
+
 ### 3. Configure Traefik Static Config
 
 To allow Middleware Manager to dynamically update Traefik, you **must** configure the HTTP provider in your `traefik_config.yml` (or `traefik.yml`).
