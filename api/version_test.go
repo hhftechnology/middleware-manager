@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/hhftechnology/middleware-manager/internal/testutil"
 	"github.com/hhftechnology/middleware-manager/models"
@@ -103,6 +105,53 @@ func TestReady(t *testing.T) {
 
 		if rec.Code != http.StatusOK {
 			t.Fatalf("GET /ready status = %d, want 200: %s", rec.Code, rec.Body.String())
+		}
+	})
+
+	t.Run("not ready when another service answers with a web page", func(t *testing.T) {
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(`<html><body>sign in</body></html>`))
+		}))
+		defer upstream.Close()
+
+		srv := newProbeServer(t, upstream.URL)
+
+		rec := httptest.NewRecorder()
+		srv.router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ready", nil))
+
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("GET /ready status = %d, want 503 for an HTML answer: %s", rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), upstream.URL) {
+			t.Errorf("the readiness answer names the data source's address: %s", rec.Body.String())
+		}
+	})
+
+	t.Run("ends with the request when the data source is slow", func(t *testing.T) {
+		release := make(chan struct{})
+		upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			select {
+			case <-release:
+			case <-r.Context().Done():
+			}
+		}))
+		defer upstream.Close()
+		defer close(release)
+
+		srv := newProbeServer(t, upstream.URL)
+		ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+		defer cancel()
+
+		start := time.Now()
+		rec := httptest.NewRecorder()
+		srv.router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/ready", nil).WithContext(ctx))
+
+		if elapsed := time.Since(start); elapsed > 3*time.Second {
+			t.Fatalf("GET /ready took %v; it should end with its request", elapsed)
+		}
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("GET /ready status = %d, want 503: %s", rec.Code, rec.Body.String())
 		}
 	})
 }

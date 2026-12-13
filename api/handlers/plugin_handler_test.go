@@ -291,6 +291,7 @@ func TestUpdateTraefikStaticConfigPathIsConfined(t *testing.T) {
 			wantStatus: http.StatusOK,
 			wantPath:   filepath.Join(confDir, "other.yaml"),
 		},
+		{name: "a TOML file, which would be written as YAML", path: filepath.Join(confDir, "traefik.toml"), wantStatus: http.StatusBadRequest},
 		{name: "a file outside the directory", path: outside, wantStatus: http.StatusBadRequest},
 		{name: "traversal out of the directory", path: "../elsewhere.yml", wantStatus: http.StatusBadRequest},
 		{name: "an absolute system path", path: "/etc/crontab", wantStatus: http.StatusBadRequest},
