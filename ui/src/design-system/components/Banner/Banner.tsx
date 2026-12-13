@@ -166,7 +166,11 @@ export function Banner({
       {/* min-w-0 lets a long unbroken word wrap instead of pushing the buttons out. */}
       <div className="flex min-w-0 flex-1 flex-col px-2">
         <p className="font-semibold">{title}</p>
-        {children && <p className="font-normal">{children}</p>}
+        {/*
+         * A div, not a p: callers pass lists and Text, which is itself a
+         * paragraph, and neither may sit inside one.
+         */}
+        {children && <div className="font-normal">{children}</div>}
       </div>
 
       {action}

@@ -1,13 +1,29 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { createMemoryRouter, RouterProvider } from 'react-router'
+import { createMemoryRouter, RouterProvider, type RouteObject } from 'react-router'
 
 import { appRoutes } from '@/app/router'
 import { Toast } from '@/design-system/components/Toast'
 
 import { baseRoutes } from './api'
 import { fakeServer, type Route } from './server'
+
+/**
+ * Every screen is its own lazily loaded file. Loading them all once, before
+ * any test renders, means a test waits on the screen it opens rather than on
+ * the first import of that screen's file, which on a busy machine can take
+ * longer than a query is willing to wait.
+ */
+async function loadScreens(routes: RouteObject[]): Promise<void> {
+  await Promise.all(
+    routes.map(async (route) => {
+      if (typeof route.lazy === 'function') await route.lazy()
+      if (route.children) await loadScreens(route.children)
+    }),
+  )
+}
+await loadScreens(appRoutes)
 
 /**
  * Renders the whole app at `path` against a fake server: the base routes,

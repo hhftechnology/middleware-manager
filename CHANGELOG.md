@@ -74,10 +74,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - New templates: `strip-prefix-regex`, and a `security-chain` that applies `rate-limit` then `ip-allowlist`.
 - The traffic mirroring service templates set `maxBodySize`, so Traefik no longer warns that each mirrored request body is held in memory without a limit.
 - A start that adds templates logs each one it adds at debug level, and a start that adds none logs none.
+- The README starts with a five-minute quick start and a tour of every screen, with screenshots that follow GitHub's light or dark theme.
 
 ### Removed
 
-- `curl` and the nine packages it needs are no longer in the image; the container's health check uses the `wget` built into the base image. The image is about 5 MB smaller on disk and about 2 MB smaller to download.
+- `curl` and the eight packages it pulls in are no longer in the image; the container's health check uses the `wget` built into the base image. The image is about 5 MB smaller on disk and about 2 MB smaller to download.
 - Around a thousand lines of unreachable code: duplicate database accessors, two sets of transaction helpers, a parallel cleanup manager, the generator's abandoned router and service builders, unused identifier helpers, a service schema step that looked for a file no release has shipped, and a second creation of the external middleware table. Nothing on the Traefik configuration contract was touched.
 - Code only tests could reach: the in-memory cache package, the JSON conversion helpers, the HTTP router, middleware and service wrapper types, a second resource fetcher, the plugin catalogue page parser, two host extraction helpers, a duration-quote cleaner that no handler called, and the running flags the background tasks kept only for tests.
 - A helper in the file configuration writer that returned what it was given unchanged.

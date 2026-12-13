@@ -1,7 +1,13 @@
 <div align="center">
-    <img src="ui/public/logo.svg" alt="" width="180" />
-    <h1 align="center"><a href="https://github.com/hhftechnology/middleware-manager">middleware-manager</a></h1>
-    <p><a href="https://forum.hhf.technology/c/docs/middleware-manager-docs/111">Documentation</a> · <a href="https://forum.hhf.technology">Community forum</a></p>
+  <img src="ui/public/logo.svg" alt="" width="180" />
+  <h1><a href="https://github.com/hhftechnology/middleware-manager">middleware-manager</a></h1>
+  <p><b>Rate limits, CrowdSec, geoblocking, security headers, client certificates and post-quantum TLS<br/>for every Pangolin resource, from one screen, without touching a YAML file.</b></p>
+  <p>
+    <a href="#try-it-in-five-minutes">Try it in five minutes</a> ·
+    <a href="#a-tour">Take the tour</a> ·
+    <a href="https://forum.hhf.technology/c/docs/middleware-manager-docs/111">Documentation</a> ·
+    <a href="https://forum.hhf.technology">Community forum</a>
+  </p>
 
 [![Docker](https://img.shields.io/docker/pulls/hhftechnology/middleware-manager?style=flat-square)](https://hub.docker.com/r/hhftechnology/middleware-manager)
 ![Stars](https://img.shields.io/github/stars/hhftechnology/middleware-manager?style=flat-square)
@@ -9,33 +15,26 @@
 
 </div>
 
-<h3 align="center">Comprehensive Middleware, Router, and Service Management for Traefik</h3>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/01-dashboard.webp">
+  <img src="docs/screenshots/light/01-dashboard.webp" alt="The Middleware Manager dashboard: resource, middleware, service and plugin counts, the data source, entry points, and the health of HTTP, TCP and UDP routers, services and middlewares">
+</picture>
 
-<div align="center">
-  <h5>
+<p align="center"><sub>Every picture here follows your GitHub theme: switch between light and dark to see the other one.</sub></p>
 
-<img width="1920" height="1440" alt="dashboardV4" src="https://github.com/user-attachments/assets/3d05dc41-94a5-4167-a2d0-f0561c113902" />
-<img width="1920" height="1440" alt="resources" src="https://github.com/user-attachments/assets/07efdb25-b012-4fd3-b0a4-32044806b9f2" />
-<img width="1920" height="1440" alt="Resource-Manage-1_so" src="https://github.com/user-attachments/assets/0091c6a9-a3f4-4801-bacf-7a16915cfa13" />
-<img width="1920" height="1440" alt="Resource-Manage_so" src="https://github.com/user-attachments/assets/904eae11-d79a-40f0-ba6b-edbbbe53a926" />
-<img width="1920" height="1440" alt="Middleware_ManageV4" src="https://github.com/user-attachments/assets/0fd2b5f9-8f59-4f8d-a40d-a8243466a605" />
-<img width="1920" height="1440" alt="Middleware-Config_so" src="https://github.com/user-attachments/assets/f35a6cd6-43f5-4a03-9000-14d98c5ffdab" />
-<img width="1920" height="1440" alt="Services_ManageV4" src="https://github.com/user-attachments/assets/032d4cda-04d0-4957-95b7-7291c3a18228" />
-<img width="1920" height="1440" alt="Security-Main_so" src="https://github.com/user-attachments/assets/31013be9-e6ed-4d8d-b316-49d4ccf6ef90" />
-<img width="1920" height="1440" alt="Security-Setup_so" src="https://github.com/user-attachments/assets/6e903478-e5b9-4415-9b7d-7f00eea9aa43" />
-<img width="1920" height="1440" alt="Security-1_so" src="https://github.com/user-attachments/assets/a6de3b5e-8317-45b8-be40-dd690f6990ac" />
-<img width="1920" height="1440" alt="Security-2_so" src="https://github.com/user-attachments/assets/e31be3ea-6a02-4ac0-aa36-53fe0c112660" />
-<img width="1920" height="1440" alt="Security-3_so" src="https://github.com/user-attachments/assets/553a2299-d25f-466f-a1d6-7088de65c8c8" />
-<img width="1920" height="1440" alt="Security-4_so" src="https://github.com/user-attachments/assets/1a9697a6-9b17-4daa-ae4a-a9ad915e0864" />
-<img width="1920" height="1440" alt="Security-5_so" src="https://github.com/user-attachments/assets/f724608f-8a17-4e73-a1b7-db7ea1cd1f80" />
-<img width="1920" height="1440" alt="plugin_hubV4-1" src="https://github.com/user-attachments/assets/f45cecb9-3c9a-4d1b-a3b6-d9662bfc7ca8" />
-<img width="1920" height="1440" alt="plugin_hubV4-2" src="https://github.com/user-attachments/assets/9389dd41-438f-423f-a5b6-4ccc109d2e80" />
-<img width="1920" height="1440" alt="648shots_so" src="https://github.com/user-attachments/assets/27cfe275-df09-4cf9-a7e8-d7265cfc76ad" />
-<img width="5852" height="2740" alt="diagram" src="https://github.com/user-attachments/assets/d69eecbd-0502-4057-94eb-97027c6c7202" />
+## Why Middleware Manager
 
-      
-  </h5>
-</div>
+Pangolin gives each of your sites a route through Traefik. Traefik can do far more with that route than Pangolin's own settings offer: limit how fast clients can call it, block countries, ask CrowdSec about each visitor, add security headers, ask for a client certificate. Doing that by hand means writing Traefik's dynamic configuration, getting the names right, and keeping it in step with Pangolin.
+
+Middleware Manager does that part for you:
+
+- **Pick a resource, pick what it needs, press Add.** 34 middleware templates are ready to use, from Authelia and Authentik to rate limits, IP allow lists, CrowdSec and Geoblock.
+- **Pangolin stays in charge.** With nothing set in Middleware Manager, Traefik gets exactly what Pangolin serves, byte for byte. Pangolin's own mutual TLS is never touched. Take Middleware Manager out and every route is as Pangolin made it.
+- **See what Traefik runs.** A live view of routers, services, middlewares and entry points, and a dashboard that shows at a glance whether anything is failing.
+- **Post-quantum ready.** Your TLS settings keep the hybrid `X25519MLKEM768` key exchange on, and one switch makes them post-quantum only.
+- **Light and dark, on a laptop or a phone**, usable from the keyboard and checked for contrast.
+
+It is for people running Pangolin who want more than Pangolin's own settings on a resource. Running Traefik without Pangolin? Middleware Manager can read Traefik directly too; that standalone mode is partial in 5.0.0 and is completed in 5.1.
 
 ## What's new in 5.0.0
 
@@ -47,65 +46,11 @@
 
 The full list is in [CHANGELOG.md](CHANGELOG.md). Read its Migration section before upgrading from 4.x.
 
-## Overview
+## Try it in five minutes
 
-Middleware Manager adds Traefik middlewares, custom services, router settings, plugins and mutual TLS to the routes Pangolin (or Traefik itself) already serves, from one web interface. Traefik reads its dynamic configuration from Middleware Manager instead of from Pangolin. Middleware Manager fetches Pangolin's configuration, adds what you set, and hands the result to Traefik. Take Middleware Manager out of Traefik's configuration and point Traefik back at Pangolin, and every router and service is exactly as Pangolin made it.
+You need Pangolin with Traefik v3.2 or later (v3.8.2 or later for post-quantum TLS) and Docker Compose.
 
-Keep the Middleware Manager container running. Traefik polls it every few seconds, so your additions last only while it answers.
-
-### Who this is for
-
-- People running Pangolin who want more than Pangolin's own settings on a resource: rate limits, IP allow lists, security headers, CrowdSec, geoblocking, client certificates.
-- People running Traefik on its own who want to manage middlewares and services from a screen. Standalone mode is partial in 5.0.0 and is completed in 5.1.
-
-### What you can do
-
-- **Attach middlewares to a resource** from 34 ready templates or your own, in the order you choose.
-- **Define custom services**: load balancer, weighted, mirroring and failover, from 20 templates.
-- **Set a router's priority and request headers** per resource.
-- **Turn on hardened TLS, post-quantum TLS, secure headers and mutual TLS** per resource.
-- **Install and remove Traefik plugins** from the plugin catalogue, written to Traefik's static configuration.
-- **Issue and revoke client certificates** from your own certificate authority.
-- **See what Traefik runs**: its routers, services, middlewares and entry points, live.
-
-## How Middleware Manager works
-
-```
-Pangolin ──(its Traefik configuration)──> Middleware Manager ──(merged configuration)──> Traefik
-                                               │
-                                     your additions, kept in SQLite
-```
-
-1. **Resources are discovered.** Every 30 seconds Middleware Manager reads the routers Pangolin serves and records one resource per router. A resource whose router disappears is marked disabled, not deleted, so its settings survive a router that comes back. You can delete a disabled resource from the Resources list.
-2. **Traefik asks for its configuration.** Traefik's HTTP provider polls `/api/v1/traefik-config`. Middleware Manager fetches Pangolin's configuration and adds what you set:
-   - the middlewares assigned to each resource, put in front of the router's own middlewares (Pangolin's authentication included), highest priority first;
-   - a custom service, if you chose one, and every member of an assigned chain;
-   - the router priority, if you set one;
-   - the TLS options for hardened TLS and mutual TLS, and the secure headers middleware.
-3. **Pangolin's objects are amended, never replaced.** Every key Pangolin sends is passed on, including ones Middleware Manager does not model. If something you set would replace an object Pangolin declares, such as a TLS option Pangolin already chose for a router, it is left out and reported. With nothing set, the answer is Pangolin's, byte for byte.
-4. **What was left out is reported.** `GET /api/traefik-config/status` lists every setting that was not applied, with the resource, a code and the reason, and lists the resources under Pangolin's own mutual TLS. The interface shows the same on the resource's Security tab.
-5. **A change reaches Traefik on its next poll.** Saving anything ends the cache, so with `pollInterval: 5s` a change is live within five seconds.
-
-If Pangolin cannot be reached, Middleware Manager keeps serving the last configuration that worked rather than a weakened one.
-
----
-
-## Quick start
-
-### 1. Prerequisites
-
-- **Traefik v3.2 or later.** The shipped templates need v3.2. Use **v3.8.2 or later** for post-quantum TLS; Traefik built with Go 1.24 or newer knows `X25519MLKEM768`, and v3.8.2 is the release checked here.
-- **Pangolin**, if you deploy with it. Checked with Pangolin 1.28.3.
-- **Docker** with Compose.
-- A volume for Middleware Manager's database, and Traefik's static configuration folder mounted into both containers if you want to install plugins or use mutual TLS.
-
-> **Keep port 3456 private.** Middleware Manager has no login in 5.0.0. Anyone who can reach its port can change what Traefik serves. Put it on the same Docker network as Traefik, do not route it through Traefik to the internet, and if you publish the port, publish it only on an address you trust, for example `127.0.0.1:3456:3456` behind an SSH tunnel or a VPN.
-
-### 2. Deploy
-
-#### Option A: with Pangolin (recommended)
-
-Add Middleware Manager to the Compose file the Pangolin installer wrote, next to Pangolin, Gerbil and Traefik:
+**1. Add Middleware Manager** to the Compose file the Pangolin installer wrote, next to Pangolin, Gerbil and Traefik:
 
 ```yaml
 middleware-manager:
@@ -127,11 +72,52 @@ middleware-manager:
     - "127.0.0.1:3456:3456"
 ```
 
-`TRAEFIK_API_URL` feeds the Traefik live view and plugin status. In the installer's layout Traefik shares Gerbil's network, so its API answers as `gerbil:8080`; if your Traefik runs as its own service, use `http://traefik:8080`. Traefik's API must be on (`api.insecure: true`, as in the example below).
+`TRAEFIK_API_URL` feeds the Traefik live view and plugin status. In the installer's layout Traefik shares Gerbil's network, so its API answers as `gerbil:8080`; if your Traefik runs as its own service, use `http://traefik:8080`. Traefik's API must be on (`api.insecure: true`, as in the [full example](#a-full-example-of-traefiks-static-configuration) further down).
 
 If Pangolin's `traefik.config_token` is set, Pangolin answers 401 without it. Enter the same token as the bearer token of the Pangolin data source in **Settings**.
 
-#### Option B: with Traefik only (standalone)
+**2. Point Traefik at it.** In Traefik's static configuration (`traefik_config.yml` or `traefik.yml`), replace Pangolin's HTTP provider endpoint with Middleware Manager's:
+
+```yaml
+providers:
+  http:
+    endpoint: "http://middleware-manager:3456/api/v1/traefik-config"
+    pollInterval: 5s
+```
+
+If the name `middleware-manager` does not resolve, find the container's address:
+
+```bash
+docker inspect -f '{{range.NetworkSettings.Networks}}{{.IPAddress}}{{end}}' middleware-manager
+```
+
+and use it in the endpoint, for example `http://172.17.1.3:3456/api/v1/traefik-config`.
+
+To take Middleware Manager out again, point the endpoint back at Pangolin (`http://pangolin:3001/api/v1/traefik-config`) and restart Traefik.
+
+**3. Start it and open it.** Start Middleware Manager, then restart Traefik so it reads the new endpoint:
+
+```bash
+docker compose up -d
+docker compose restart traefik
+```
+
+Open `http://<host>:3456`. Your Pangolin resources appear under **Resources** within 30 seconds. Choose one, add **Rate Limit** on its **Middlewares** tab, and Traefik applies it within five seconds.
+
+> **Keep port 3456 private.** Middleware Manager has no login in 5.0.0. Anyone who can reach its port can change what Traefik serves. Put it on the same Docker network as Traefik, do not route it through Traefik to the internet, and if you publish the port, publish it only on an address you trust, for example `127.0.0.1:3456:3456` behind an SSH tunnel or a VPN.
+
+<details>
+<summary><b>Before you start: what you need</b></summary>
+
+- **Traefik v3.2 or later.** The shipped templates need v3.2. Use **v3.8.2 or later** for post-quantum TLS; Traefik built with Go 1.24 or newer knows `X25519MLKEM768`, and v3.8.2 is the release checked here.
+- **Pangolin**, if you deploy with it. Checked with Pangolin 1.28.3.
+- **Docker** with Compose.
+- A volume for Middleware Manager's database, and Traefik's static configuration folder mounted into both containers if you want to install plugins or use mutual TLS.
+
+</details>
+
+<details>
+<summary><b>Other ways to run it: Traefik on its own (standalone)</b></summary>
 
 Use this when Traefik is your only provider.
 
@@ -158,7 +144,10 @@ In this mode Middleware Manager reads the routers Traefik runs from `TRAEFIK_API
 
 Standalone mode is partial in 5.0.0 and will be completed in 5.1.
 
-#### Option C: `docker run`
+</details>
+
+<details>
+<summary><b>Other ways to run it: docker run</b></summary>
 
 ```bash
 docker run -d --name middleware-manager --restart unless-stopped \
@@ -173,7 +162,10 @@ docker run -d --name middleware-manager --restart unless-stopped \
   hhftechnology/middleware-manager:latest
 ```
 
-#### Option D: build from source
+</details>
+
+<details>
+<summary><b>Other ways to run it: build from source</b></summary>
 
 You need Go 1.27, Node 22 and pnpm 10 (or `corepack enable`).
 
@@ -186,35 +178,17 @@ make docker-build     # or build the image
 
 The binary serves the UI from `UI_PATH` (default `/app/ui/dist`); point it at `ui/dist` when you run it outside the container.
 
-#### Image tags
+</details>
+
+<details>
+<summary><b>Image tags</b></summary>
 
 `latest` follows releases. Until 5.0.0 is tagged, the 5.0.0 line is published as `dev-refactor`. Back up your database before trying it.
 
-### 3. Point Traefik at Middleware Manager
-
-In Traefik's static configuration (`traefik_config.yml` or `traefik.yml`), replace Pangolin's HTTP provider endpoint with Middleware Manager's:
-
-```yaml
-providers:
-  http:
-    endpoint: "http://middleware-manager:3456/api/v1/traefik-config"
-    pollInterval: 5s
-```
-
-Restart Traefik. If the name `middleware-manager` does not resolve, find the container's address:
-
-```bash
-docker inspect -f '{{range.NetworkSettings.Networks}}{{.IPAddress}}{{end}}' middleware-manager
-```
-
-and use it in the endpoint, for example `http://172.17.1.3:3456/api/v1/traefik-config`.
-
-To take Middleware Manager out again, point the endpoint back at Pangolin (`http://pangolin:3001/api/v1/traefik-config`) and restart Traefik.
-
-#### Full Example `traefik_config.yml`
+</details>
 
 <details>
-<summary>Click to view full example config</summary>
+<summary><b>A full example of Traefik's static configuration</b></summary>
 
 ```yaml
 accessLog:
@@ -321,66 +295,194 @@ providers:
 serversTransport:
     insecureSkipVerify: true
 ```
-</details>
 
 The plugin versions above are the ones the shipped templates were checked against. Keep the badger version your Pangolin installer set if it differs. The shipped templates load on Traefik v3.2 and later.
 
-### 4. First start
+</details>
+
+<details>
+<summary><b>First start, step by step</b></summary>
 
 1. **Start the stack**: `docker compose up -d`.
 2. **Open the interface** at `http://<host>:3456` (or through your tunnel).
 3. **Test the data source**: in **Settings**, press **Test the saved connection** for Pangolin. The result reads the answer's own success flag, so a pass means Pangolin answered with a configuration.
-4. **Check the overview**: the data source, and the routers, services and middlewares Traefik reports.
+4. **Check the dashboard**: the data source, and the routers, services and middlewares Traefik reports.
 5. **Open Resources**: each Pangolin resource is listed within 30 seconds.
 6. **Check readiness**: `curl http://<host>:3456/ready` answers 200 when the database and the data source both answer, and 503 naming the check that failed. `/health` only says the process is alive.
 
-## Environment variables
+</details>
 
-| Variable | Default | What it does |
-| --- | --- | --- |
-| `ACTIVE_DATA_SOURCE` | the one chosen in Settings | `pangolin` or `traefik`. Unset keeps the choice made in the interface. |
-| `PANGOLIN_API_URL` | `http://pangolin:3001/api/v1` | Pangolin's API, used on a fresh install. Once `config.json` exists, the address in Settings stands. |
-| `TRAEFIK_API_URL` | found at start, else `http://traefik:8080` | Traefik's API, for the live view, plugin status and standalone mode. |
-| `TRAEFIK_STATIC_CONFIG_PATH` | `/etc/traefik/traefik.yml` | Traefik's static configuration inside this container. Plugins are written here. |
-| `TRAEFIK_CONF_DIR` | `/conf` | Where `resource-overrides.yml` is written when file output is on. |
-| `ENABLE_FILE_CONFIG` | `false` | Also write this service's middlewares to a file for Traefik's file provider. |
-| `MTLS_CERTS_ROOT` | `/etc/traefik` | The only folder certificate files may be written under. |
-| `DB_PATH` | `/data/middleware.db` | The SQLite database. Back it up: it holds every setting and your certificate authority. |
-| `CONFIG_DIR` | `/app/config` | Holds `config.json` and the templates files you keep. |
-| `PORT` | `3456` | The port the API and interface listen on. |
-| `UI_PATH` | `/app/ui/dist` | The built interface. |
-| `PLUGIN_CATALOGUE_URL` | Traefik's public catalogue | A mirror of the plugin catalogue, for installs without internet access. |
-| `CHECK_INTERVAL_SECONDS` | `30` | How often resources are read from the data source. |
-| `SERVICE_INTERVAL_SECONDS` | `30` | How often services are read from the data source. |
-| `GENERATE_INTERVAL_SECONDS` | `10` | How often the file output is written, when it is on. |
-| `ALLOW_LOCAL_DATA_SOURCES` | `false` | Allow a data source on a loopback or link-local address, for Traefik on the host network. |
-| `ALLOW_CORS` / `CORS_ORIGIN` | `false` / empty | Allow browser calls from other origins. With no `CORS_ORIGIN`, credentials are refused. |
-| `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. |
-| `DEBUG` | empty | `true` means debug logging, whatever `LOG_LEVEL` says. |
+## A tour
 
-## Using the interface
+Nine screens, each with its own address, so a link or a reload brings you back to the same place. Every list sorts by any column, and the resource, middleware, service and Traefik lists filter as you type. Everything works from the keyboard, and the interface starts in your system's light or dark setting; the switch at the bottom of the menu changes it.
 
-The interface has nine screens. Each has its own address, so a link or a reload brings you back to the same place.
+### Dashboard
 
-- **Overview**: the data source and its address, and the routers, services and middlewares Traefik reports per protocol.
-- **Resources**: every resource read from Pangolin, active or disabled, with what Middleware Manager adds to it. Open one for its four tabs.
-  - **Middlewares**: assign a middleware and its priority. A higher priority runs earlier, and all of them run before the router's own middlewares, Pangolin's authentication included. Middlewares from other providers, such as `crowdsec@file`, can be assigned too.
-  - **Service**: keep Pangolin's service or send the resource to a custom one.
-  - **Router**: set the router's priority and request headers. Entry points and TLS domains are shown as Pangolin set them.
-  - **Security**: hardened TLS, mutual TLS and secure headers for this resource. If Pangolin's own mutual TLS covers the resource, this tab says so and offers nothing that would change Pangolin's TLS.
-- **Middlewares**: every middleware, made here or from a template. Create one from a type or a template, edit its configuration as JSON, or delete it.
-- **Services**: services read from Pangolin (read only), services made here and the shipped templates, which you can edit.
-- **Plugins**: the plugin catalogue, and the plugins in Traefik's static configuration. Installing or removing one edits that file; Traefik loads plugins only when it starts, so restart Traefik afterwards.
-- **Security**: three tabs, shared by every resource.
-  - **TLS**: the post-quantum-only switch.
-  - **Secure headers**: turn them on globally and set each header; then turn them on per resource.
-  - **Mutual TLS**: the certificate folder, your certificate authority, client certificates and the default rules.
-- **Traefik**: a live view of the routers, services, middlewares and entry points Traefik runs, with their status.
-- **Settings**: the Pangolin and Traefik addresses and credentials, the connection tests, the static configuration path, and the running version.
+How many resources, middlewares, services and plugins you have, where the configuration comes from, Traefik's entry points, and whether its routers, services and middlewares are healthy, per protocol. Each ring links to the matching list in the live Traefik view. When something fails, the ring says so:
 
-Every list sorts by any column, and the resource, middleware, service and Traefik lists filter as you type. The interface works from the keyboard. It starts in your system's light or dark setting, and the switch at the bottom of the menu changes it.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/19-dashboard-sample-problems.webp">
+  <img src="docs/screenshots/light/19-dashboard-sample-problems.webp" alt="The dashboard with sample warnings and errors on the HTTP routers, services and middlewares">
+</picture>
 
-### Common flows
+<sub>This picture uses sample warnings and errors, so you can see what a problem looks like.</sub>
+
+### Resources
+
+Every resource read from Pangolin, active or disabled, with what Middleware Manager adds to it.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/02-resources.webp">
+  <img src="docs/screenshots/light/02-resources.webp" alt="The Resources list: each Pangolin resource with its host, status and the middlewares added to it">
+</picture>
+
+Open a resource for its four tabs.
+
+**Middlewares.** Assign a middleware and its priority. A higher priority runs earlier, and all of them run before the router's own middlewares, Pangolin's authentication included. Middlewares from other providers, such as `crowdsec@file`, can be assigned too.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/03-resource-middlewares.webp">
+  <img src="docs/screenshots/light/03-resource-middlewares.webp" alt="A resource's Middlewares tab: Rate Limit and Standard Security Headers from Middleware Manager, and crowdsec@file from another provider, each with its priority">
+</picture>
+
+**Service.** Keep Pangolin's service or send the resource to one made here.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/04-resource-service.webp">
+  <img src="docs/screenshots/light/04-resource-service.webp" alt="A resource's Service tab, choosing between Pangolin's service and a custom one">
+</picture>
+
+**Router.** Set the router's priority and request headers. Entry points and TLS domains are shown as Pangolin set them.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/05-resource-router.webp">
+  <img src="docs/screenshots/light/05-resource-router.webp" alt="A resource's Router tab with its priority, request headers, entry points and TLS domains">
+</picture>
+
+**Security.** Hardened TLS, mutual TLS and secure headers for this resource.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/06-resource-security.webp">
+  <img src="docs/screenshots/light/06-resource-security.webp" alt="A resource's Security tab with hardened TLS, mutual TLS and secure headers">
+</picture>
+
+If Pangolin's own mutual TLS covers the resource, the tab says so and offers nothing that would change Pangolin's TLS:
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/07-resource-security-pangolin-mtls.webp">
+  <img src="docs/screenshots/light/07-resource-security-pangolin-mtls.webp" alt="The Security tab of a resource under Pangolin's own mutual TLS, explaining that Pangolin's TLS settings are kept">
+</picture>
+
+### Middlewares
+
+Every middleware, made here or from a template. Create one from a type or a template, edit its configuration, or delete it.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/08-middlewares.webp">
+  <img src="docs/screenshots/light/08-middlewares.webp" alt="The Middlewares list with the shipped templates">
+</picture>
+
+<table>
+<tr>
+<td width="50%"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/09-middleware-edit.webp">
+  <img src="docs/screenshots/light/09-middleware-edit.webp" alt="Editing the Rate Limit middleware">
+</picture></td>
+<td width="50%"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/10-middleware-new.webp">
+  <img src="docs/screenshots/light/10-middleware-new.webp" alt="Creating a new middleware from a type or a template">
+</picture></td>
+</tr>
+<tr><td align="center"><sub>Editing a middleware</sub></td><td align="center"><sub>Creating one from a type or a template</sub></td></tr>
+</table>
+
+### Services
+
+Services read from Pangolin (read only), services made here, and 20 templates for load balancers, weighted, mirroring and failover services.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/11-services.webp">
+  <img src="docs/screenshots/light/11-services.webp" alt="The Services list: Pangolin's services, custom services and templates">
+</picture>
+
+### Plugins
+
+The plugin catalogue, and the plugins in Traefik's static configuration. Installing or removing one edits that file; restart Traefik afterwards, because it loads plugins only when it starts.
+
+<table>
+<tr>
+<td width="50%"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/12-plugins-catalogue.webp">
+  <img src="docs/screenshots/light/12-plugins-catalogue.webp" alt="The plugin catalogue with a search box, and an Install button on each plugin not yet installed">
+</picture></td>
+<td width="50%"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/13-plugins-installed.webp">
+  <img src="docs/screenshots/light/13-plugins-installed.webp" alt="The plugins installed in Traefik's static configuration">
+</picture></td>
+</tr>
+<tr><td align="center"><sub>The catalogue. This picture shows the test catalogue the browser tests use; yours lists the plugins from plugins.traefik.io.</sub></td><td align="center"><sub>Installed plugins</sub></td></tr>
+</table>
+
+### Security
+
+Settings shared by every resource: the post-quantum-only switch, secure headers, and mutual TLS with your own certificate authority and client certificates.
+
+<table>
+<tr>
+<td width="33%"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/14-security-tls.webp">
+  <img src="docs/screenshots/light/14-security-tls.webp" alt="The TLS tab with the post-quantum-only switch">
+</picture></td>
+<td width="33%"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/15-security-headers.webp">
+  <img src="docs/screenshots/light/15-security-headers.webp" alt="The Secure headers tab">
+</picture></td>
+<td width="33%"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/16-security-mtls.webp">
+  <img src="docs/screenshots/light/16-security-mtls.webp" alt="The Mutual TLS tab with the certificate authority and client certificates">
+</picture></td>
+</tr>
+<tr><td align="center"><sub>TLS</sub></td><td align="center"><sub>Secure headers</sub></td><td align="center"><sub>Mutual TLS</sub></td></tr>
+</table>
+
+### Traefik live view and Settings
+
+<table>
+<tr>
+<td width="50%"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/17-traefik-routers.webp">
+  <img src="docs/screenshots/light/17-traefik-routers.webp" alt="The live view of Traefik's routers with their status">
+</picture></td>
+<td width="50%"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/18-settings.webp">
+  <img src="docs/screenshots/light/18-settings.webp" alt="Settings: the Pangolin and Traefik addresses, connection tests and the static configuration path">
+</picture></td>
+</tr>
+<tr><td align="center"><sub>What Traefik runs, live</sub></td><td align="center"><sub>Data sources, connection tests and version</sub></td></tr>
+</table>
+
+### On a phone
+
+The menu folds into a sheet on small screens, and on a desktop the rail collapses to its icons.
+
+<table>
+<tr>
+<td width="25%"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/22-phone-dashboard.webp">
+  <img src="docs/screenshots/light/22-phone-dashboard.webp" alt="The dashboard on a phone">
+</picture></td>
+<td width="25%"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/23-phone-menu.webp">
+  <img src="docs/screenshots/light/23-phone-menu.webp" alt="The menu open on a phone">
+</picture></td>
+<td width="50%"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/21-rail-collapsed.webp">
+  <img src="docs/screenshots/light/21-rail-collapsed.webp" alt="The desktop layout with the menu collapsed to icons">
+</picture></td>
+</tr>
+</table>
+
+## Common flows
 
 **Add a rate limit to one resource**
 
@@ -400,6 +502,28 @@ Every list sorts by any column, and the resource, middleware, service and Traefi
 2. In **Security**, **Mutual TLS**: set the certificate folder (inside `MTLS_CERTS_ROOT`, and mounted into Traefik at the same path), create the certificate authority, then turn mutual TLS on.
 3. Create a client certificate for each device and download its `.p12` file. Import it as shown in [Importing a client certificate](#importing-a-client-certificate).
 4. On the resource's **Security** tab, turn **Mutual TLS** on. A request without a certificate from your authority gets your refusal message instead of the site.
+
+## How Middleware Manager works
+
+```
+Pangolin ──(its Traefik configuration)──> Middleware Manager ──(merged configuration)──> Traefik
+                                               │
+                                     your additions, kept in SQLite
+```
+
+1. **Resources are discovered.** Every 30 seconds Middleware Manager reads the routers Pangolin serves and records one resource per router. A resource whose router disappears is marked disabled, not deleted, so its settings survive a router that comes back. You can delete a disabled resource from the Resources list.
+2. **Traefik asks for its configuration.** Traefik's HTTP provider polls `/api/v1/traefik-config`. Middleware Manager fetches Pangolin's configuration and adds what you set:
+   - the middlewares assigned to each resource, put in front of the router's own middlewares (Pangolin's authentication included), highest priority first;
+   - a custom service, if you chose one, and every member of an assigned chain;
+   - the router priority, if you set one;
+   - the TLS options for hardened TLS and mutual TLS, and the secure headers middleware.
+3. **Pangolin's objects are amended, never replaced.** Every key Pangolin sends is passed on, including ones Middleware Manager does not model. If something you set would replace an object Pangolin declares, such as a TLS option Pangolin already chose for a router, it is left out and reported. With nothing set, the answer is Pangolin's, byte for byte.
+4. **What was left out is reported.** `GET /api/traefik-config/status` lists every setting that was not applied, with the resource, a code and the reason, and lists the resources under Pangolin's own mutual TLS. The interface shows the same on the resource's Security tab.
+5. **A change reaches Traefik on its next poll.** Saving anything ends the cache, so with `pollInterval: 5s` a change is live within five seconds.
+
+If Pangolin cannot be reached, Middleware Manager keeps serving the last configuration that worked rather than a weakened one.
+
+Keep the Middleware Manager container running. Traefik polls it every few seconds, so your additions last only while it answers.
 
 ## Post-quantum TLS
 
@@ -489,6 +613,9 @@ These steps were checked on Traefik v3.2, v3.6 and v3.8.2 with plugin v1.8.4 and
 
 ## Importing a client certificate
 
+<details>
+<summary><b>How to install a <code>.p12</code> client certificate in Firefox, Chrome, Edge, Safari, iOS and Android</b></summary>
+
 Each client certificate downloads as a `.p12` file holding the certificate and its private key, protected by the file password you set when you created it.
 
 Before you start:
@@ -544,6 +671,37 @@ Keeping certificates safe:
 - Your certificate authority lives in Middleware Manager's database. Back up `DB_PATH`; a lost authority cannot be recovered, and every certificate it issued would have to be replaced.
 - Note each certificate's expiry date and issue a new one before it lapses.
 
+</details>
+
+## Environment variables
+
+<details>
+<summary><b>Every variable, its default and what it does</b></summary>
+
+| Variable | Default | What it does |
+| --- | --- | --- |
+| `ACTIVE_DATA_SOURCE` | the one chosen in Settings | `pangolin` or `traefik`. Unset keeps the choice made in the interface. |
+| `PANGOLIN_API_URL` | `http://pangolin:3001/api/v1` | Pangolin's API, used on a fresh install. Once `config.json` exists, the address in Settings stands. |
+| `TRAEFIK_API_URL` | found at start, else `http://traefik:8080` | Traefik's API, for the live view, plugin status and standalone mode. |
+| `TRAEFIK_STATIC_CONFIG_PATH` | `/etc/traefik/traefik.yml` | Traefik's static configuration inside this container. Plugins are written here. |
+| `TRAEFIK_CONF_DIR` | `/conf` | Where `resource-overrides.yml` is written when file output is on. |
+| `ENABLE_FILE_CONFIG` | `false` | Also write this service's middlewares to a file for Traefik's file provider. |
+| `MTLS_CERTS_ROOT` | `/etc/traefik` | The only folder certificate files may be written under. |
+| `DB_PATH` | `/data/middleware.db` | The SQLite database. Back it up: it holds every setting and your certificate authority. |
+| `CONFIG_DIR` | `/app/config` | Holds `config.json` and the templates files you keep. |
+| `PORT` | `3456` | The port the API and interface listen on. |
+| `UI_PATH` | `/app/ui/dist` | The built interface. |
+| `PLUGIN_CATALOGUE_URL` | Traefik's public catalogue | A mirror of the plugin catalogue, for installs without internet access. |
+| `CHECK_INTERVAL_SECONDS` | `30` | How often resources are read from the data source. |
+| `SERVICE_INTERVAL_SECONDS` | `30` | How often services are read from the data source. |
+| `GENERATE_INTERVAL_SECONDS` | `10` | How often the file output is written, when it is on. |
+| `ALLOW_LOCAL_DATA_SOURCES` | `false` | Allow a data source on a loopback or link-local address, for Traefik on the host network. |
+| `ALLOW_CORS` / `CORS_ORIGIN` | `false` / empty | Allow browser calls from other origins. With no `CORS_ORIGIN`, credentials are refused. |
+| `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. |
+| `DEBUG` | empty | `true` means debug logging, whatever `LOG_LEVEL` says. |
+
+</details>
+
 ## Troubleshooting
 
 - **A setting does not take effect.** `curl http://<host>:3456/api/traefik-config/status` lists every override that was not applied, with a code and the reason:
@@ -571,9 +729,12 @@ make e2e        # browser tests against the real binary
 
 The interface is React with TypeScript, built with Vite and pnpm on a vendored copy of the YADS design system in `ui/src/design-system`. Styling uses the design system's semantic tokens only; `pnpm run check:ui` fails on inline styles and raw colours.
 
-## Documentation
+## Get help and get involved
 
-Maintainer documentation lives in a private repository.
+- **Documentation:** [forum.hhf.technology, Middleware Manager docs](https://forum.hhf.technology/c/docs/middleware-manager-docs/111)
+- **Questions and ideas:** the [community forum](https://forum.hhf.technology) and [Discord](https://discord.gg/HDCt9MjyMJ)
+- **Bugs:** [GitHub issues](https://github.com/hhftechnology/middleware-manager/issues)
+- **What changed:** [CHANGELOG.md](CHANGELOG.md). Read its Migration section before upgrading from 4.x.
 
 ## Inspiration 
 

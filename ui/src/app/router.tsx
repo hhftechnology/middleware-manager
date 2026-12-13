@@ -2,6 +2,10 @@ import { createBrowserRouter, Navigate, type RouteObject } from 'react-router'
 
 import { Shell } from './Shell'
 
+function StartingUp() {
+  return null
+}
+
 /**
  * One loader per screen. Vite turns each import into its own file, which
  * the browser fetches the first time that screen opens.
@@ -29,6 +33,8 @@ const screens = {
 export const appRoutes: RouteObject[] = [
   {
     element: <Shell />,
+    // Shown, empty, for the moment the first screen's file is loading.
+    HydrateFallback: StartingUp,
     children: [
       { index: true, lazy: screens.dashboard },
       { path: 'resources', lazy: screens.resources },
