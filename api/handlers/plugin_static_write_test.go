@@ -52,7 +52,11 @@ func TestWriteTraefikStaticConfigOnASingleFileMount(t *testing.T) {
 			})
 			raw, _ := os.ReadFile(path)
 			if tt.wantErr {
-				if err == nil || !errors.Is(err, tt.renameErr.(*os.LinkError).Err) {
+				var linkErr *os.LinkError
+				if !errors.As(tt.renameErr, &linkErr) {
+					t.Fatalf("the test's rename error %v is not an *os.LinkError", tt.renameErr)
+				}
+				if err == nil || !errors.Is(err, linkErr.Err) {
 					t.Fatalf("error = %v, want the rename error", err)
 				}
 				if string(raw) != before {

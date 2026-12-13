@@ -124,3 +124,28 @@ func TestHandlerWithoutGrafana(t *testing.T) {
 		t.Errorf("trimmed has %d routers, want %d", len(trimmed), len(full)-len(grafanaRouters))
 	}
 }
+
+func TestWithoutRoutersRefusesAMalformedFixture(t *testing.T) {
+	for name, raw := range map[string]string{
+		"not JSON":                 `{`,
+		"http is not an object":    `{"http":[]}`,
+		"routers is not an object": `{"http":{"routers":[]}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := withoutRouters([]byte(raw), []string{"a"}); err == nil {
+				t.Fatal("a malformed fixture was accepted")
+			}
+		})
+	}
+}
+
+func TestWithoutRoutersKeepsTheRest(t *testing.T) {
+	got, err := withoutRouters([]byte(`{"http":{"routers":{"a":{},"b":{}},"services":{}},"tcp":{}}`), []string{"a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"http":{"routers":{"b":{}},"services":{}},"tcp":{}}`
+	if string(got) != want {
+		t.Fatalf("got %s, want %s", got, want)
+	}
+}

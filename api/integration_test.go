@@ -22,6 +22,10 @@ import (
 	"github.com/hhftechnology/middleware-manager/internal/testutil/fakeupstream"
 )
 
+// integrationClient bounds every request, so a hung route fails the test
+// instead of stalling it.
+var integrationClient = &http.Client{Timeout: 30 * time.Second}
+
 // call is one request of the integration walk. route is the pattern it
 // exercises, as the route table names it; path and body may hold {name}
 // placeholders that earlier calls filled in.
@@ -367,7 +371,7 @@ func do(t *testing.T, method, url, body string) answer {
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := integrationClient.Do(req)
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, url, err)
 	}
