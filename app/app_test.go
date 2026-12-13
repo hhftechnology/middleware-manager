@@ -1,9 +1,11 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hhftechnology/middleware-manager/internal/testutil"
 	"github.com/hhftechnology/middleware-manager/internal/testutil/fakeupstream"
 )
 
@@ -36,7 +39,7 @@ func TestLoadConfig(t *testing.T) {
 				if cfg.CheckInterval != 30*time.Second || cfg.GenerateInterval != 10*time.Second || cfg.ServiceInterval != 30*time.Second {
 					t.Errorf("default intervals = %v, %v, %v", cfg.CheckInterval, cfg.GenerateInterval, cfg.ServiceInterval)
 				}
-				if cfg.AllowCORS || cfg.AllowLocalDataSources || cfg.EnableFileConfig || cfg.Debug {
+				if cfg.AllowCORS || cfg.AllowLocalDataSources || cfg.EnableFileConfig || cfg.Debug || cfg.ProviderToken != "" {
 					t.Error("a switch is on by default")
 				}
 			},
@@ -48,9 +51,12 @@ func TestLoadConfig(t *testing.T) {
 				"GENERATE_INTERVAL_SECONDS": "6", "SERVICE_INTERVAL_SECONDS": "7", "ALLOW_CORS": "TRUE",
 				"ALLOW_LOCAL_DATA_SOURCES": "true", "ENABLE_FILE_CONFIG": "true", "DEBUG": "true",
 				"ACTIVE_DATA_SOURCE": "traefik", "MTLS_CERTS_ROOT": "/certs",
-				"PLUGIN_CATALOGUE_URL": "https://mirror.example.com/plugins",
+				"PLUGIN_CATALOGUE_URL": "https://mirror.example.com/plugins", "PROVIDER_TOKEN": " zzprovider ",
 			},
 			check: func(t *testing.T, cfg Config) {
+				if cfg.ProviderToken != "zzprovider" {
+					t.Errorf("provider token = %q, want the one set, trimmed", cfg.ProviderToken)
+				}
 				if cfg.PluginCatalogueURL != "https://mirror.example.com/plugins" {
 					t.Errorf("plugin catalogue = %q, want the one set", cfg.PluginCatalogueURL)
 				}
@@ -307,5 +313,48 @@ func TestRunFallsBackWithoutTraefik(t *testing.T) {
 	}
 	if err := Run(ctx, cfg, listener); err != nil {
 		t.Fatalf("Run() = %v, want nil", err)
+	}
+}
+
+// TestWarnOpenProvider covers the start-up warning: it is written when
+// Pangolin's configuration needs a credential and this service would hand it
+// out without one, and not otherwise.
+func TestWarnOpenProvider(t *testing.T) {
+	tests := []struct {
+		name     string
+		bearer   string
+		password string
+		provider string
+		want     bool
+	}{
+		{name: "Pangolin open", want: false},
+		{name: "Pangolin token, no provider token", bearer: "zzup", want: true},
+		{name: "Pangolin password, no provider token", password: "zzpw", want: true},
+		{name: "Pangolin token and a provider token", bearer: "zzup", provider: "zzdown", want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cm := testutil.NewTestConfigManager(t)
+			ds, err := cm.GetDataSource("pangolin")
+			if err != nil {
+				t.Fatal(err)
+			}
+			ds.BearerToken = tt.bearer
+			ds.BasicAuth.Password = tt.password
+			if tt.password != "" {
+				ds.BasicAuth.Username = "admin"
+			}
+			if err := cm.UpdateDataSource("pangolin", ds); err != nil {
+				t.Fatal(err)
+			}
+			var buf bytes.Buffer
+			previous := slog.Default()
+			slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+			defer slog.SetDefault(previous)
+			warnOpenProvider(cm, tt.provider)
+			if got := strings.Contains(buf.String(), "PROVIDER_TOKEN"); got != tt.want {
+				t.Errorf("warned = %v, want %v: %s", got, tt.want, buf.String())
+			}
+		})
 	}
 }

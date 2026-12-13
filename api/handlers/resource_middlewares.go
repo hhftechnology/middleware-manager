@@ -61,7 +61,7 @@ func (h *ResourceHandler) AssignMiddleware(w http.ResponseWriter, r *http.Reques
 	}
 
 	// Insert or update the resource middleware relationship using a transaction
-	tx, err := h.DB.Begin()
+	tx, err := h.DB.BeginTx(r.Context(), nil)
 	if err != nil {
 		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("beginning transaction: %w", err))
 		return
@@ -144,7 +144,7 @@ func (h *ResourceHandler) AssignMultipleMiddlewares(w http.ResponseWriter, r *ht
 	}
 
 	// Start a transaction
-	tx, err := h.DB.Begin()
+	tx, err := h.DB.BeginTx(r.Context(), nil)
 	if err != nil {
 		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("beginning transaction: %w", err))
 		return
@@ -232,7 +232,7 @@ func (h *ResourceHandler) RemoveMiddleware(w http.ResponseWriter, r *http.Reques
 	}
 
 	// Delete the relationship using a transaction
-	tx, err := h.DB.Begin()
+	tx, err := h.DB.BeginTx(r.Context(), nil)
 	if err != nil {
 		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("beginning transaction: %w", err))
 		return

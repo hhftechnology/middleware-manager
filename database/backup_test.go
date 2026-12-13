@@ -1,6 +1,7 @@
 package database
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -170,7 +171,11 @@ func TestBackupBeforeMigrating_KeepsTheFirstCopy(t *testing.T) {
 	dbPath := filepath.Join(dir, "older.db")
 	writeOlderDatabase(t, dbPath, "")
 	earlier := backupPathFor(dbPath, buildinfo.Version, mustTime(t, "2026-01-02T03:04:05Z"))
-	if err := os.WriteFile(earlier, []byte("the first copy"), 0o600); err != nil {
+	first, err := os.ReadFile(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(earlier, first, 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -183,8 +188,61 @@ func TestBackupBeforeMigrating_KeepsTheFirstCopy(t *testing.T) {
 	if backups := listBackups(t, dir); len(backups) != 1 || backups[0] != filepath.Base(earlier) {
 		t.Errorf("backups = %v, want only %s", backups, filepath.Base(earlier))
 	}
-	if got, _ := os.ReadFile(earlier); string(got) != "the first copy" {
-		t.Errorf("the first copy was overwritten: %q", got)
+	if got, _ := os.ReadFile(earlier); !bytes.Equal(got, first) {
+		t.Error("the first copy was overwritten")
+	}
+}
+
+// TestBackupBeforeMigrating_SkipsUnusableCopies covers files that only look
+// like this release's backup: a copy cut short and a link to some other
+// file. Neither is a way back, so a new backup is taken, the odd files are
+// left alone, and no scratch file is left behind.
+func TestBackupBeforeMigrating_SkipsUnusableCopies(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		place func(t *testing.T, path string)
+	}{
+		{"a copy cut short", func(t *testing.T, path string) {
+			if err := os.WriteFile(path, []byte("SQLite format 3\x00 cut"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a link", func(t *testing.T, path string) {
+			target := filepath.Join(t.TempDir(), "elsewhere.db")
+			writeOlderDatabase(t, target, "")
+			if err := os.Symlink(target, path); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			dbPath := filepath.Join(dir, "older.db")
+			writeOlderDatabase(t, dbPath, "")
+			odd := backupPathFor(dbPath, buildinfo.Version, mustTime(t, "2026-01-02T03:04:05Z"))
+			tc.place(t, odd)
+
+			db, err := InitDB(dbPath)
+			if err != nil {
+				t.Fatalf("InitDB: %v", err)
+			}
+			defer db.Close()
+
+			backups := listBackups(t, dir)
+			if len(backups) != 2 {
+				t.Fatalf("backups = %v, want the odd file and a new backup", backups)
+			}
+			for _, name := range backups {
+				if strings.Contains(name, ".partial-") {
+					t.Errorf("a scratch file was left behind: %s", name)
+				}
+				if name != filepath.Base(odd) {
+					if err := checkBackup(filepath.Join(dir, name)); err != nil {
+						t.Errorf("the new backup %s does not check out: %v", name, err)
+					}
+				}
+			}
+		})
 	}
 }
 

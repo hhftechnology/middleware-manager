@@ -26,6 +26,22 @@ type ProxiedTraefikConfig struct {
 	TLS  *TLSConfig  `json:"tls,omitempty"`
 	// Extra keeps top-level sections this service does not model.
 	Extra map[string]json.RawMessage `json:"-"`
+
+	// upstream is the document exactly as Pangolin sent it, and verbatim is
+	// set to it when the merge changed nothing, so Traefik then receives
+	// Pangolin's own bytes rather than a re-encoding of them.
+	upstream []byte
+	verbatim []byte
+}
+
+// Verbatim returns the upstream's own bytes when this configuration is the
+// upstream's unchanged. The caller writes them as they are: encoding/json
+// would re-escape characters such as & in a rule.
+func (c *ProxiedTraefikConfig) Verbatim() ([]byte, bool) {
+	if c == nil || len(c.verbatim) == 0 {
+		return nil, false
+	}
+	return c.verbatim, true
 }
 
 // HTTPConfig represents HTTP configuration section
@@ -35,6 +51,11 @@ type HTTPConfig struct {
 	Services          map[string]interface{}     `json:"services,omitempty"`
 	ServersTransports map[string]interface{}     `json:"serversTransports,omitempty"`
 	Extra             map[string]json.RawMessage `json:"-"`
+
+	// routerTLS holds each upstream router's tls value as sent, so a router
+	// whose TLS this service leaves alone is written with the upstream's
+	// bytes.
+	routerTLS map[string]json.RawMessage
 }
 
 // TCPConfig represents TCP configuration section
@@ -53,8 +74,14 @@ type UDPConfig struct {
 
 // TLSConfig represents TLS configuration section
 type TLSConfig struct {
+	// Options holds the upstream's options as json.RawMessage, written back
+	// byte for byte, and this service's own as plain values.
 	Options map[string]interface{}     `json:"options,omitempty"`
 	Extra   map[string]json.RawMessage `json:"-"`
+
+	// sentOptions records that the upstream wrote an options key, even an
+	// empty one, so it is written back rather than dropped.
+	sentOptions bool
 }
 
 // ConfigProxy fetches config from Pangolin and merges MW-manager additions
@@ -72,6 +99,13 @@ type ConfigProxy struct {
 	cacheExpiry   time.Time
 	cacheDuration time.Duration
 	cacheMutex    sync.RWMutex
+	// generation counts invalidations, and started counts builds begun,
+	// both under cacheMutex. A build is cached only if no invalidation came
+	// while it ran and no build started after it has been cached already, so
+	// a slow build cannot put back a configuration a change has replaced.
+	generation uint64
+	started    uint64
+	published  uint64
 	// warnings are the overrides the last merge left out, kept with the
 	// cache they describe.
 	warnings []ProxyWarning
@@ -139,8 +173,13 @@ func (cp *ConfigProxy) mergedConfig(ctx context.Context) (config *ProxiedTraefik
 		defer cp.cacheMutex.RUnlock()
 		return cp.cache, false, nil
 	}
-	staleCache := cp.cache
 	cp.cacheMutex.RUnlock()
+
+	cp.cacheMutex.Lock()
+	staleCache := cp.cache
+	cp.started++
+	build, generation := cp.started, cp.generation
+	cp.cacheMutex.Unlock()
 
 	// Build the base config OUTSIDE the lock to avoid blocking readers
 	config, owned, err := cp.baseConfig(ctx)
@@ -169,19 +208,35 @@ func (cp *ConfigProxy) mergedConfig(ctx context.Context) (config *ProxiedTraefik
 	cp.normalizeRouterOrder(config)
 	cp.normalizeMiddlewareOrder(config)
 
-	// Lock only to swap the cache
+	// With nothing changed, Traefik gets Pangolin's own bytes.
+	if same, err := sameAsUpstream(config); err != nil {
+		return nil, false, err
+	} else if same {
+		config.verbatim = config.upstream
+	}
+
+	// Lock only to swap the cache. A build overtaken by an invalidation or
+	// by a newer build still answers its own caller, but is not cached.
 	cp.cacheMutex.Lock()
-	cp.cache = config
-	cp.cacheExpiry = time.Now().Add(cp.cacheDuration)
-	changed := !reflect.DeepEqual(cp.warnings, warnings)
-	cp.warnings = warnings
-	cp.pangolinMTLS = pangolinMTLS
+	current := generation == cp.generation && build > cp.published
+	changed := false
+	if current {
+		cp.cache = config
+		cp.cacheExpiry = time.Now().Add(cp.cacheDuration)
+		cp.published = build
+		changed = !reflect.DeepEqual(cp.warnings, warnings)
+		cp.warnings = warnings
+		cp.pangolinMTLS = pangolinMTLS
+	}
 	cp.cacheMutex.Unlock()
 	cp.notices.EndPass()
+	if !current {
+		slog.Debug("a configuration built before a change was not cached")
+	}
 
 	if changed {
 		for _, w := range warnings {
-			slog.Warn("an override was not applied", slog.String("resource", w.ResourceID),
+			slog.WarnContext(ctx, "an override was not applied", slog.String("resource", w.ResourceID),
 				slog.String("router", w.Router), slog.String("code", w.Code), slog.String("reason", w.Message))
 		}
 	}
@@ -193,6 +248,7 @@ func (cp *ConfigProxy) mergedConfig(ctx context.Context) (config *ProxiedTraefik
 func (cp *ConfigProxy) InvalidateCache() {
 	cp.cacheMutex.Lock()
 	defer cp.cacheMutex.Unlock()
+	cp.generation++
 	cp.cacheExpiry = time.Now().Add(-1 * time.Second) // Expire immediately
 }
 
@@ -239,28 +295,38 @@ func (cp *ConfigProxy) activeDataSourceConfig() (models.DataSourceConfig, error)
 	return cp.configManager.GetActiveDataSourceConfig()
 }
 
+// pangolinTarget returns the address to fetch Pangolin's configuration from
+// and the data source whose credentials go with it. Both come from one read
+// of the active data source, so a token is only ever sent to the address it
+// was saved with. Without a Pangolin data source that has an address, the
+// address given at start is used and no credentials are sent.
+func (cp *ConfigProxy) pangolinTarget() (string, *models.DataSourceConfig) {
+	if ds, err := cp.activeDataSourceConfig(); err == nil && ds.Type == models.PangolinAPI && strings.TrimSpace(ds.URL) != "" {
+		return ds.URL, &ds
+	}
+	if cp.pangolinURL != "" {
+		return cp.pangolinURL, nil
+	}
+	if url := os.Getenv("PANGOLIN_URL"); url != "" {
+		return url, nil
+	}
+	return "http://pangolin:3001", nil
+}
+
+// pangolinConfigURL turns a Pangolin address, with or without /api/v1, into
+// the address of its Traefik configuration.
+func pangolinConfigURL(base string) string {
+	base = strings.TrimSuffix(strings.TrimSpace(base), "/")
+	if strings.HasSuffix(base, "/api/v1") {
+		return base + "/traefik-config"
+	}
+	return base + "/api/v1/traefik-config"
+}
+
 // fetchPangolinConfig fetches the Traefik configuration from Pangolin API
 func (cp *ConfigProxy) fetchPangolinConfig(ctx context.Context) (*ProxiedTraefikConfig, error) {
-	// Use configured Pangolin URL or get from config manager
-	pangolinURL := cp.pangolinURL
-	if pangolinURL == "" {
-		// Try to get from environment or config
-		pangolinURL = os.Getenv("PANGOLIN_URL")
-		if pangolinURL == "" {
-			pangolinURL = "http://pangolin:3001"
-		}
-	}
-
-	// Build the correct URL - handle both base URL and URLs that include /api/v1
-	pangolinURL = strings.TrimSuffix(pangolinURL, "/")
-	var url string
-	if strings.HasSuffix(pangolinURL, "/api/v1") {
-		// URL already includes /api/v1, just append traefik-config
-		url = pangolinURL + "/traefik-config"
-	} else {
-		// Base URL, append full path
-		url = pangolinURL + "/api/v1/traefik-config"
-	}
+	base, source := cp.pangolinTarget()
+	url := pangolinConfigURL(base)
 
 	slog.Debug("fetching the upstream configuration", slog.String("url", url))
 
@@ -270,11 +336,10 @@ func (cp *ConfigProxy) fetchPangolinConfig(ctx context.Context) (*ProxiedTraefik
 	}
 
 	// Pangolin asks for a bearer token on this endpoint whenever its own
-	// config_token is set, and answers 401 without one. The credentials live
-	// on the data source, so the proxy reads them from there rather than
-	// holding a second copy.
-	if dsConfig, dsErr := cp.activeDataSourceConfig(); dsErr == nil {
-		applyDataSourceCredentials(req, dsConfig)
+	// config_token is set, and answers 401 without one. The credentials are
+	// the ones saved with the address just used, never another source's.
+	if source != nil {
+		applyDataSourceCredentials(req, *source)
 	}
 
 	resp, err := cp.httpClient.Do(req)
@@ -284,14 +349,20 @@ func (cp *ConfigProxy) fetchPangolinConfig(ctx context.Context) (*ProxiedTraefik
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body := readErrorBody(resp.Body)
-		return nil, fmt.Errorf("upstream returned status %d: %s", resp.StatusCode, string(body))
+		// The body is not quoted: an error page can echo the request,
+		// credentials included, and this error reaches the log.
+		return nil, fmt.Errorf("upstream returned status %d", resp.StatusCode)
 	}
 
+	raw, err := readUpstreamBody(resp.Body)
+	if err != nil {
+		return nil, err
+	}
 	var config ProxiedTraefikConfig
-	if err := json.NewDecoder(resp.Body).Decode(&config); err != nil {
+	if err := json.Unmarshal(raw, &config); err != nil {
 		return nil, fmt.Errorf("failed to decode Pangolin response: %w", err)
 	}
+	config.upstream = raw
 
 	// Initialize nil maps
 	cp.initializeConfigMaps(&config)
@@ -373,7 +444,7 @@ func (cp *ConfigProxy) pruneEmptySections(config *ProxiedTraefikConfig) {
 	}
 
 	if config.TLS != nil {
-		if len(config.TLS.Options) == 0 && len(config.TLS.Extra) == 0 {
+		if len(config.TLS.Options) == 0 && len(config.TLS.Extra) == 0 && !config.TLS.sentOptions {
 			config.TLS = nil
 		}
 	}
@@ -383,4 +454,26 @@ func (cp *ConfigProxy) pruneEmptySections(config *ProxiedTraefikConfig) {
 // It is set once, before the proxy serves its first request.
 func (cp *ConfigProxy) SetFileConfigEnabled(enabled bool) {
 	cp.fileConfig = enabled
+}
+
+// sameAsUpstream reports whether the merged configuration says exactly what
+// the upstream document said, read as JSON values. Key order and spacing do
+// not change what Traefik reads; any value this service added, removed or
+// changed does.
+func sameAsUpstream(config *ProxiedTraefikConfig) (bool, error) {
+	if len(config.upstream) == 0 {
+		return false, nil
+	}
+	merged, err := json.Marshal(config)
+	if err != nil {
+		return false, fmt.Errorf("encoding the merged configuration: %w", err)
+	}
+	var got, want interface{}
+	if err := json.Unmarshal(merged, &got); err != nil {
+		return false, fmt.Errorf("reading the merged configuration back: %w", err)
+	}
+	if err := json.Unmarshal(config.upstream, &want); err != nil {
+		return false, fmt.Errorf("reading the upstream configuration: %w", err)
+	}
+	return reflect.DeepEqual(got, want), nil
 }

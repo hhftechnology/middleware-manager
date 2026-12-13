@@ -189,30 +189,6 @@ func runPostMigrationUpdates(db *sql.DB) error {
 	return nil
 }
 
-// addPangolinRouterID adds the pangolin_router_id column and fills it with
-// each existing resource's id, which is the router id it was created from.
-// Both happen in one transaction: a column added but left empty would never
-// be filled, because the next start sees the column and skips this step,
-// and the watcher would then not recognise any existing resource.
-func addPangolinRouterID(db *sql.DB) error {
-	tx, err := db.Begin()
-	if err != nil {
-		return fmt.Errorf("failed to begin transaction: %w", err)
-	}
-	if _, err := tx.Exec("ALTER TABLE resources ADD COLUMN pangolin_router_id TEXT"); err != nil {
-		_ = tx.Rollback()
-		return fmt.Errorf("failed to add pangolin_router_id column: %w", err)
-	}
-	if _, err := tx.Exec("UPDATE resources SET pangolin_router_id = id WHERE pangolin_router_id IS NULL"); err != nil {
-		_ = tx.Rollback()
-		return fmt.Errorf("failed to copy resource ids into pangolin_router_id: %w", err)
-	}
-	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("failed to commit pangolin_router_id: %w", err)
-	}
-	return nil
-}
-
 // findMigrationsFile tries to find the migrations file in different locations
 func findMigrationsFile() string {
 	possiblePaths := []string{

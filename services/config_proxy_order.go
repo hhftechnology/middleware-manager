@@ -1,5 +1,10 @@
 package services
 
+import (
+	"encoding/json"
+	"reflect"
+)
+
 // OrderedRouter represents a Traefik HTTP router with the fields this service
 // knows in the order the upstream writes them, and everything else after.
 //
@@ -95,6 +100,14 @@ func (cp *ConfigProxy) normalizeRouterOrder(config *ProxiedTraefikConfig) {
 		}
 
 		ordered := cp.mapToOrderedRouter(router)
+		// A router whose TLS this service left as the upstream sent it keeps
+		// the upstream's bytes for it.
+		if raw, ok := config.HTTP.routerTLS[routerKey]; ok {
+			var sent interface{}
+			if json.Unmarshal(raw, &sent) == nil && reflect.DeepEqual(sent, router["tls"]) {
+				ordered.keepRaw("tls", raw)
+			}
+		}
 		config.HTTP.Routers[routerKey] = ordered
 	}
 }

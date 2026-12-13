@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -71,7 +72,7 @@ func backupBeforeMigrating(db *sql.DB, dbPath, version string) (string, error) {
 	}
 
 	backupPath := backupPathFor(dbPath, version, time.Now().UTC())
-	if _, err := db.Exec(fmt.Sprintf("VACUUM INTO %s", quoteSQLiteString(backupPath))); err != nil {
+	if err := writeBackup(db, backupPath); err != nil {
 		return "", fmt.Errorf("%w: %w", ErrBackupFailed, err)
 	}
 
@@ -140,14 +141,73 @@ func existingBackup(dbPath, version string) (string, bool, error) {
 
 	prefix := filepath.Base(dbPath) + ".backup-" + version + "-"
 	for _, entry := range entries {
-		if entry.IsDir() {
+		if !strings.HasPrefix(entry.Name(), prefix) {
 			continue
 		}
-		if strings.HasPrefix(entry.Name(), prefix) {
-			return filepath.Join(dir, entry.Name()), true, nil
+		candidate := filepath.Join(dir, entry.Name())
+		if err := checkBackup(candidate); err != nil {
+			// A link, a folder or a copy cut short is not a rollback image.
+			// It is left where it is, for the operator to look at, and a
+			// new backup is taken.
+			slog.Warn("a file named like a backup of this release is not a usable backup, so a new one is taken", "file", candidate, "error", err)
+			continue
 		}
+		return candidate, true, nil
 	}
 	return "", false, nil
+}
+
+// writeBackup takes the snapshot under a name no backup search matches,
+// checks it, and only then gives it its final name, so a backup that was
+// cut short is never taken for a complete one.
+func writeBackup(db *sql.DB, backupPath string) error {
+	scratch := fmt.Sprintf("%s.partial-%d", backupPath, time.Now().UnixNano())
+	if _, err := db.Exec(fmt.Sprintf("VACUUM INTO %s", quoteSQLiteString(scratch))); err != nil {
+		_ = os.Remove(scratch)
+		return err
+	}
+	if err := checkBackup(scratch); err != nil {
+		_ = os.Remove(scratch)
+		return fmt.Errorf("the new backup did not check out: %w", err)
+	}
+	if err := os.Rename(scratch, backupPath); err != nil {
+		_ = os.Remove(scratch)
+		return err
+	}
+	return nil
+}
+
+// checkBackup reports why a file is not a usable backup: it is not a plain
+// file, it does not open as a database, SQLite's own check finds damage, or
+// it holds no tables. It reads the file as immutable, so the check leaves no
+// journal files beside the backup.
+func checkBackup(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return fmt.Errorf("it is not a plain file (%s)", info.Mode().Type())
+	}
+	u := url.URL{Scheme: "file", Opaque: (&url.URL{Path: path}).EscapedPath(), RawQuery: "mode=ro&immutable=1"}
+	backup, err := sql.Open("sqlite3", u.String())
+	if err != nil {
+		return err
+	}
+	defer backup.Close()
+	var result string
+	if err := backup.QueryRow("PRAGMA quick_check").Scan(&result); err != nil {
+		return fmt.Errorf("it does not read as a database: %w", err)
+	}
+	if result != "ok" {
+		return fmt.Errorf("the database check found damage: %s", result)
+	}
+	if empty, err := hasNoTables(backup); err != nil {
+		return err
+	} else if empty {
+		return errors.New("it holds no tables")
+	}
+	return nil
 }
 
 // quoteSQLiteString renders a string literal for a statement that cannot take

@@ -75,7 +75,7 @@ func (h *MiddlewareHandler) GetMiddlewares(w http.ResponseWriter, r *http.Reques
 			"id":     id,
 			"name":   name,
 			"type":   typ,
-			"config": config,
+			"config": hideSecrets(config),
 		})
 	}
 
@@ -110,6 +110,12 @@ func (h *MiddlewareHandler) CreateMiddleware(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	// A new middleware has nothing saved to keep.
+	if err := keepSecrets(middleware.Config, nil); err != nil {
+		ResponseWithError(w, r, http.StatusBadRequest, err.Error())
+		return
+	}
+
 	// Generate a unique ID
 	id := generateID()
 
@@ -117,7 +123,7 @@ func (h *MiddlewareHandler) CreateMiddleware(w http.ResponseWriter, r *http.Requ
 	configJSON := mustJSON(middleware.Config)
 
 	// Insert into database using a transaction
-	tx, err := h.DB.Begin()
+	tx, err := h.DB.BeginTx(r.Context(), nil)
 	if err != nil {
 		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("beginning transaction: %w", err))
 		return
@@ -139,7 +145,10 @@ func (h *MiddlewareHandler) CreateMiddleware(w http.ResponseWriter, r *http.Requ
 	}
 
 	// Remove from deleted_templates if it was previously deleted (user is re-creating it)
-	_, _ = tx.Exec("DELETE FROM deleted_templates WHERE id = ? AND type = 'middleware'", id)
+	if _, err := tx.Exec("DELETE FROM deleted_templates WHERE id = ? AND type = 'middleware'", id); err != nil {
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to save middleware", fmt.Errorf("clearing the deleted-template mark: %w", err))
+		return
+	}
 
 	// Commit the transaction
 	if err = tx.Commit(); err != nil {
@@ -152,7 +161,7 @@ func (h *MiddlewareHandler) CreateMiddleware(w http.ResponseWriter, r *http.Requ
 		"id":     id,
 		"name":   middleware.Name,
 		"type":   middleware.Type,
-		"config": middleware.Config,
+		"config": hideSecrets(middleware.Config),
 	})
 }
 
@@ -183,7 +192,7 @@ func (h *MiddlewareHandler) GetMiddleware(w http.ResponseWriter, r *http.Request
 		"id":     id,
 		"name":   name,
 		"type":   typ,
-		"config": config,
+		"config": hideSecrets(config),
 	})
 }
 
@@ -211,9 +220,10 @@ func (h *MiddlewareHandler) UpdateMiddleware(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	// Check if middleware exists
-	var exists int
-	err := h.DB.QueryRow("SELECT 1 FROM middlewares WHERE id = ?", id).Scan(&exists)
+	// Check the middleware exists, and read what it has saved so that
+	// secrets sent back as SecretKept keep their saved values.
+	var savedStr string
+	err := h.DB.QueryRow("SELECT config FROM middlewares WHERE id = ?", id).Scan(&savedStr)
 	if errors.Is(err, sql.ErrNoRows) {
 		ResponseWithError(w, r, http.StatusNotFound, "Middleware not found")
 		return
@@ -221,12 +231,18 @@ func (h *MiddlewareHandler) UpdateMiddleware(w http.ResponseWriter, r *http.Requ
 		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("checking middleware existence: %w", err))
 		return
 	}
+	var saved map[string]interface{}
+	_ = json.Unmarshal([]byte(savedStr), &saved)
+	if err := keepSecrets(middleware.Config, saved); err != nil {
+		ResponseWithError(w, r, http.StatusBadRequest, err.Error())
+		return
+	}
 
 	// Convert config to JSON string
 	configJSON := mustJSON(middleware.Config)
 
 	// Update in database using a transaction
-	tx, err := h.DB.Begin()
+	tx, err := h.DB.BeginTx(r.Context(), nil)
 	if err != nil {
 		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("beginning transaction: %w", err))
 		return
@@ -258,7 +274,7 @@ func (h *MiddlewareHandler) UpdateMiddleware(w http.ResponseWriter, r *http.Requ
 		"id":     id,
 		"name":   middleware.Name,
 		"type":   middleware.Type,
-		"config": middleware.Config,
+		"config": hideSecrets(middleware.Config),
 	})
 }
 
@@ -283,7 +299,7 @@ func (h *MiddlewareHandler) DeleteMiddleware(w http.ResponseWriter, r *http.Requ
 	}
 
 	// Delete from database using a transaction
-	tx, err := h.DB.Begin()
+	tx, err := h.DB.BeginTx(r.Context(), nil)
 	if err != nil {
 		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("beginning transaction: %w", err))
 		return

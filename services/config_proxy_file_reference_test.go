@@ -130,7 +130,7 @@ func newChainProxy(t *testing.T, refs string) (*ConfigProxy, string) {
 	}))
 	t.Cleanup(upstream.Close)
 
-	cp := NewConfigProxy(db, newTestConfigManager(t), upstream.URL)
+	cp := newProxyAt(t, db, newTestConfigManager(t), upstream.URL)
 	cp.httpClient = upstream.Client()
 	return cp, routerID
 }

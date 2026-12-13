@@ -24,6 +24,9 @@ func (h *PluginHandler) InstallPlugin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h.staticMu.Lock()
+	defer h.staticMu.Unlock()
+
 	if h.TraefikStaticConfigPath == "" {
 		ResponseWithError(w, r, http.StatusInternalServerError, "Traefik static configuration file path is not configured. Please set it in settings.")
 		return
@@ -120,6 +123,9 @@ func (h *PluginHandler) RemovePlugin(w http.ResponseWriter, r *http.Request) {
 		ResponseWithErrorFor(w, r, http.StatusBadRequest, "The request body is not valid.", err)
 		return
 	}
+
+	h.staticMu.Lock()
+	defer h.staticMu.Unlock()
 
 	if h.TraefikStaticConfigPath == "" {
 		ResponseWithError(w, r, http.StatusInternalServerError, "Traefik static configuration file path is not configured.")

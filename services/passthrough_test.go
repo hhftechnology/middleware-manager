@@ -80,7 +80,7 @@ func TestUpstreamConfigPassesThroughUnchanged(t *testing.T) {
 	}))
 	defer server.Close()
 
-	cp := NewConfigProxy(db, cm, server.URL)
+	cp := newProxyAt(t, db, cm, server.URL)
 	cp.httpClient = server.Client()
 
 	config, err := cp.GetMergedConfig(context.Background())
@@ -136,7 +136,7 @@ func TestMergedConfigKeepsUnknownFieldsBesideOverrides(t *testing.T) {
 	}))
 	defer server.Close()
 
-	cp := NewConfigProxy(db, cm, server.URL)
+	cp := newProxyAt(t, db, cm, server.URL)
 	cp.httpClient = server.Client()
 
 	config, err := cp.GetMergedConfig(context.Background())
@@ -205,7 +205,7 @@ func FuzzTraefikConfigParse(f *testing.F) {
 	}))
 	defer server.Close()
 
-	cp := NewConfigProxy(db, cm, server.URL)
+	cp := newProxyAt(f, db, cm, server.URL)
 	cp.httpClient = server.Client()
 
 	f.Fuzz(func(t *testing.T, raw string) {
@@ -221,6 +221,10 @@ func FuzzTraefikConfigParse(f *testing.F) {
 		if err != nil {
 			// A payload the decoder rejects is reported, not served; that is
 			// the documented behaviour for an upstream that answers nonsense.
+			// A document shaped the way Traefik's own is must not be one.
+			if wellFormedTraefikDocument(want) {
+				t.Fatalf("a well-formed document was refused: %v\n%s", err, raw)
+			}
 			return
 		}
 
@@ -237,6 +241,72 @@ func FuzzTraefikConfigParse(f *testing.F) {
 		// the wrong Go type never reaches the config struct at all.
 		assertSubsetOfServed(t, want, got, raw, served)
 	})
+}
+
+// wellFormedTraefikDocument reports whether a document has the shape Traefik
+// gives its dynamic configuration: each protocol section an object of named
+// objects, and a router's common fields of the types Traefik uses. Anything
+// else the merge may refuse; a document like this it has to serve.
+func wellFormedTraefikDocument(doc map[string]interface{}) bool {
+	for key, value := range doc {
+		switch key {
+		case "http", "tcp", "udp":
+			sections, ok := value.(map[string]interface{})
+			if !ok {
+				return false
+			}
+			for name, section := range sections {
+				entries, ok := section.(map[string]interface{})
+				if !ok {
+					return false
+				}
+				for _, entry := range entries {
+					object, ok := entry.(map[string]interface{})
+					if !ok {
+						return false
+					}
+					if name == "routers" && !wellFormedRouter(object) {
+						return false
+					}
+				}
+			}
+		case "tls":
+			if _, ok := value.(map[string]interface{}); !ok {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func wellFormedRouter(router map[string]interface{}) bool {
+	for field, value := range router {
+		switch field {
+		case "rule", "service", "ruleSyntax":
+			if _, ok := value.(string); !ok {
+				return false
+			}
+		case "priority":
+			if n, ok := value.(float64); !ok || n != float64(int64(n)) {
+				return false
+			}
+		case "entryPoints", "middlewares":
+			list, ok := value.([]interface{})
+			if !ok {
+				return false
+			}
+			for _, item := range list {
+				if _, ok := item.(string); !ok {
+					return false
+				}
+			}
+		case "tls":
+			if _, ok := value.(map[string]interface{}); !ok {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // assertSubsetOfServed checks that every router, service and middleware the

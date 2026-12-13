@@ -79,7 +79,7 @@ func (s *Server) ready(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		fail("data_source", err)
 	default:
-		if err := s.configManager.TestDataSourceConnection(source); err != nil {
+		if err := s.configManager.TestDataSourceConnectionContext(ctx, source); err != nil {
 			fail("data_source", err)
 		} else {
 			pass("data_source")

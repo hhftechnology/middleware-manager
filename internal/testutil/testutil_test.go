@@ -29,6 +29,18 @@ func TestNewTestConfigManagerStartsFromDefaults(t *testing.T) {
 	}
 }
 
+func TestNewTestConfigManagerAtPointsPangolinThere(t *testing.T) {
+	cm := NewTestConfigManagerAt(t, "http://pangolin-under-test:3001/api/v1")
+
+	ds, err := cm.GetDataSource("pangolin")
+	if err != nil {
+		t.Fatalf("reading the Pangolin data source: %v", err)
+	}
+	if ds.URL != "http://pangolin-under-test:3001/api/v1" {
+		t.Errorf("Pangolin URL = %q, want the address given", ds.URL)
+	}
+}
+
 func TestNewRequestPairsARequestWithARecorder(t *testing.T) {
 	tests := []struct {
 		name   string

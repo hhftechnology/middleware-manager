@@ -7,307 +7,137 @@ import (
 )
 
 // Post-migration steps for the resources table. The steps for the other tables
-// are in db_post_migrations_other_tables.go.
+// are in db_post_migrations_other_tables.go. Each step is one call to
+// addColumns, which checks every column on its own and adds the missing ones
+// together with any backfill in one transaction, so an interrupted upgrade
+// leaves either all of a step or none of it.
+
+// column is a column a post-migration step makes sure exists.
+type column struct {
+	name       string
+	definition string
+}
+
+// columnBackfill fills new columns in the same transaction that added them.
+// added holds the names of the columns this run added.
+type columnBackfill func(tx *sql.Tx, added map[string]bool) error
+
+// addColumns adds each column the table does not have yet and runs backfill,
+// all in one transaction. It returns the columns it added. table and the
+// columns are fixed strings in this package, never input.
+func addColumns(db *sql.DB, table string, columns []column, backfill columnBackfill) (map[string]bool, error) {
+	tx, err := db.Begin()
+	if err != nil {
+		return nil, fmt.Errorf("failed to begin the %s upgrade: %w", table, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	added := map[string]bool{}
+	for _, col := range columns {
+		var has bool
+		if err := tx.QueryRow(`SELECT COUNT(*) > 0 FROM pragma_table_info(?) WHERE name = ?`, table, col.name).Scan(&has); err != nil {
+			return nil, fmt.Errorf("failed to check if %s.%s exists: %w", table, col.name, err)
+		}
+		if has {
+			continue
+		}
+		slog.Debug("adding a database column", "column", col.name, "table", table)
+		if _, err := tx.Exec("ALTER TABLE " + table + " ADD COLUMN " + col.name + " " + col.definition); err != nil {
+			return nil, fmt.Errorf("failed to add %s.%s: %w", table, col.name, err)
+		}
+		added[col.name] = true
+	}
+	if backfill != nil && len(added) > 0 {
+		if err := backfill(tx, added); err != nil {
+			return nil, err
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("failed to commit the %s upgrade: %w", table, err)
+	}
+	return added, nil
+}
 
 // addResourceRoutingColumns adds the custom header, priority, source and routing columns to resources.
 func addResourceRoutingColumns(db *sql.DB) error {
-	// Check if existing resources table is missing any of our columns
-	// Check for the custom_headers column
-	var hasCustomHeadersColumn bool
-	err := db.QueryRow(`
-		SELECT COUNT(*) > 0 
-		FROM pragma_table_info('resources') 
-		WHERE name = 'custom_headers'
-	`).Scan(&hasCustomHeadersColumn)
-
-	if err != nil {
-		return fmt.Errorf("failed to check if custom_headers column exists: %w", err)
-	}
-
-	// If the column doesn't exist, we need to add it to the existing table
-	if !hasCustomHeadersColumn {
-		slog.Debug("adding a database column", "column", "custom_headers", "table", "resources")
-
-		if _, err := db.Exec("ALTER TABLE resources ADD COLUMN custom_headers TEXT DEFAULT ''"); err != nil {
-			return fmt.Errorf("failed to add custom_headers column: %w", err)
-		}
-
-	}
-	// Check for router_priority column
-	var hasRouterPriorityColumn bool
-	err = db.QueryRow(`
-		SELECT COUNT(*) > 0 
-		FROM pragma_table_info('resources') 
-		WHERE name = 'router_priority'
-	`).Scan(&hasRouterPriorityColumn)
-
-	if err != nil {
-		return fmt.Errorf("failed to check if router_priority column exists: %w", err)
-	}
-
-	// If the column doesn't exist, add it
-	if !hasRouterPriorityColumn {
-		slog.Debug("adding a database column", "column", "router_priority", "table", "resources")
-
-		if _, err := db.Exec("ALTER TABLE resources ADD COLUMN router_priority INTEGER DEFAULT 100"); err != nil {
-			return fmt.Errorf("failed to add router_priority column: %w", err)
-		}
-
-	}
-	// Check for entrypoints column as well (from previous migration)
-	var hasEntrypointsColumn bool
-	err = db.QueryRow(`
-		SELECT COUNT(*) > 0 
-		FROM pragma_table_info('resources') 
-		WHERE name = 'entrypoints'
-	`).Scan(&hasEntrypointsColumn)
-
-	if err != nil {
-		return fmt.Errorf("failed to check if entrypoints column exists: %w", err)
-	}
-
-	// Check for source_type column
-	var hasSourceTypeColumn bool
-	err = db.QueryRow(`
-    SELECT COUNT(*) > 0 
-    FROM pragma_table_info('resources') 
-    WHERE name = 'source_type'
-`).Scan(&hasSourceTypeColumn)
-
-	if err != nil {
-		return fmt.Errorf("failed to check if source_type column exists: %w", err)
-	}
-
-	// If the column doesn't exist, add it
-	if !hasSourceTypeColumn {
-		slog.Debug("adding a database column", "column", "source_type", "table", "resources")
-
-		if _, err := db.Exec("ALTER TABLE resources ADD COLUMN source_type TEXT DEFAULT ''"); err != nil {
-			return fmt.Errorf("failed to add source_type column: %w", err)
-		}
-
-	}
-
-	// If the column doesn't exist, add the routing columns too
-	if !hasEntrypointsColumn {
-		slog.Debug("adding the routing columns to the resources table")
-
-		// Add columns for HTTP routing
-		if _, err := db.Exec("ALTER TABLE resources ADD COLUMN entrypoints TEXT DEFAULT 'websecure'"); err != nil {
-			return fmt.Errorf("failed to add entrypoints column: %w", err)
-		}
-
-		// Add columns for TLS certificate configuration
-		if _, err := db.Exec("ALTER TABLE resources ADD COLUMN tls_domains TEXT DEFAULT ''"); err != nil {
-			return fmt.Errorf("failed to add tls_domains column: %w", err)
-		}
-
-		// Add columns for TCP SNI routing
-		if _, err := db.Exec("ALTER TABLE resources ADD COLUMN tcp_enabled INTEGER DEFAULT 0"); err != nil {
-			return fmt.Errorf("failed to add tcp_enabled column: %w", err)
-		}
-
-		if _, err := db.Exec("ALTER TABLE resources ADD COLUMN tcp_entrypoints TEXT DEFAULT 'tcp'"); err != nil {
-			return fmt.Errorf("failed to add tcp_entrypoints column: %w", err)
-		}
-
-		if _, err := db.Exec("ALTER TABLE resources ADD COLUMN tcp_sni_rule TEXT DEFAULT ''"); err != nil {
-			return fmt.Errorf("failed to add tcp_sni_rule column: %w", err)
-		}
-
-	}
-	return nil
+	_, err := addColumns(db, "resources", []column{
+		{"custom_headers", "TEXT DEFAULT ''"},
+		{"router_priority", "INTEGER DEFAULT 100"},
+		{"source_type", "TEXT DEFAULT ''"},
+		{"entrypoints", "TEXT DEFAULT 'websecure'"},
+		{"tls_domains", "TEXT DEFAULT ''"},
+		{"tcp_enabled", "INTEGER DEFAULT 0"},
+		{"tcp_entrypoints", "TEXT DEFAULT 'tcp'"},
+		{"tcp_sni_rule", "TEXT DEFAULT ''"},
+	}, nil)
+	return err
 }
 
 // addResourceMTLSColumns adds the per-resource mTLS columns to resources.
 func addResourceMTLSColumns(db *sql.DB) error {
-	var err error
-	// Check for mtls_enabled column (for mTLS per-resource)
-	var hasMTLSEnabledColumn bool
-	err = db.QueryRow(`
-		SELECT COUNT(*) > 0
-		FROM pragma_table_info('resources')
-		WHERE name = 'mtls_enabled'
-	`).Scan(&hasMTLSEnabledColumn)
-
-	if err != nil {
-		return fmt.Errorf("failed to check if mtls_enabled column exists: %w", err)
-	}
-
-	// If the column doesn't exist, add it
-	if !hasMTLSEnabledColumn {
-		slog.Debug("adding a database column", "column", "mtls_enabled", "table", "resources")
-
-		if _, err := db.Exec("ALTER TABLE resources ADD COLUMN mtls_enabled INTEGER DEFAULT 0"); err != nil {
-			return fmt.Errorf("failed to add mtls_enabled column: %w", err)
-		}
-
-	}
-
-	// Check for per-resource mtlswhitelist columns
-	var hasMTLSRulesColumn bool
-	err = db.QueryRow(`
-		SELECT COUNT(*) > 0
-		FROM pragma_table_info('resources')
-		WHERE name = 'mtls_rules'
-	`).Scan(&hasMTLSRulesColumn)
-	if err != nil {
-		return fmt.Errorf("failed to check if mtls_rules column exists: %w", err)
-	}
-	if !hasMTLSRulesColumn {
-		slog.Debug("adding a database column", "column", "mtls_rules", "table", "resources")
-		if _, err := db.Exec("ALTER TABLE resources ADD COLUMN mtls_rules TEXT DEFAULT ''"); err != nil {
-			return fmt.Errorf("failed to add mtls_rules column: %w", err)
-		}
-	}
-
-	var hasMTLSRequestHeadersColumn bool
-	err = db.QueryRow(`
-		SELECT COUNT(*) > 0
-		FROM pragma_table_info('resources')
-		WHERE name = 'mtls_request_headers'
-	`).Scan(&hasMTLSRequestHeadersColumn)
-	if err != nil {
-		return fmt.Errorf("failed to check if mtls_request_headers column exists: %w", err)
-	}
-	if !hasMTLSRequestHeadersColumn {
-		slog.Debug("adding a database column", "column", "mtls_request_headers", "table", "resources")
-		if _, err := db.Exec("ALTER TABLE resources ADD COLUMN mtls_request_headers TEXT DEFAULT ''"); err != nil {
-			return fmt.Errorf("failed to add mtls_request_headers column: %w", err)
-		}
-	}
-
-	var hasMTLSRejectMessageColumn bool
-	err = db.QueryRow(`
-		SELECT COUNT(*) > 0
-		FROM pragma_table_info('resources')
-		WHERE name = 'mtls_reject_message'
-	`).Scan(&hasMTLSRejectMessageColumn)
-	if err != nil {
-		return fmt.Errorf("failed to check if mtls_reject_message column exists: %w", err)
-	}
-	if !hasMTLSRejectMessageColumn {
-		slog.Debug("adding a database column", "column", "mtls_reject_message", "table", "resources")
-		if _, err := db.Exec("ALTER TABLE resources ADD COLUMN mtls_reject_message TEXT DEFAULT ''"); err != nil {
-			return fmt.Errorf("failed to add mtls_reject_message column: %w", err)
-		}
-	}
-
-	var hasMTLSRejectCodeColumn bool
-	err = db.QueryRow(`
-		SELECT COUNT(*) > 0
-		FROM pragma_table_info('resources')
-		WHERE name = 'mtls_reject_code'
-	`).Scan(&hasMTLSRejectCodeColumn)
-	if err != nil {
-		return fmt.Errorf("failed to check if mtls_reject_code column exists: %w", err)
-	}
-	if !hasMTLSRejectCodeColumn {
-		slog.Debug("adding a database column", "column", "mtls_reject_code", "table", "resources")
-		if _, err := db.Exec("ALTER TABLE resources ADD COLUMN mtls_reject_code INTEGER DEFAULT 403"); err != nil {
-			return fmt.Errorf("failed to add mtls_reject_code column: %w", err)
-		}
-	}
-
-	var hasMTLSRefreshIntervalColumn bool
-	err = db.QueryRow(`
-		SELECT COUNT(*) > 0
-		FROM pragma_table_info('resources')
-		WHERE name = 'mtls_refresh_interval'
-	`).Scan(&hasMTLSRefreshIntervalColumn)
-	if err != nil {
-		return fmt.Errorf("failed to check if mtls_refresh_interval column exists: %w", err)
-	}
-	if !hasMTLSRefreshIntervalColumn {
-		slog.Debug("adding a database column", "column", "mtls_refresh_interval", "table", "resources")
-		if _, err := db.Exec("ALTER TABLE resources ADD COLUMN mtls_refresh_interval TEXT DEFAULT ''"); err != nil {
-			return fmt.Errorf("failed to add mtls_refresh_interval column: %w", err)
-		}
-	}
-
-	var hasMTLSExternalDataColumn bool
-	err = db.QueryRow(`
-		SELECT COUNT(*) > 0
-		FROM pragma_table_info('resources')
-		WHERE name = 'mtls_external_data'
-	`).Scan(&hasMTLSExternalDataColumn)
-	if err != nil {
-		return fmt.Errorf("failed to check if mtls_external_data column exists: %w", err)
-	}
-	if !hasMTLSExternalDataColumn {
-		slog.Debug("adding a database column", "column", "mtls_external_data", "table", "resources")
-		if _, err := db.Exec("ALTER TABLE resources ADD COLUMN mtls_external_data TEXT DEFAULT ''"); err != nil {
-			return fmt.Errorf("failed to add mtls_external_data column: %w", err)
-		}
-	}
-	return nil
+	_, err := addColumns(db, "resources", []column{
+		{"mtls_enabled", "INTEGER DEFAULT 0"},
+		{"mtls_rules", "TEXT DEFAULT ''"},
+		{"mtls_request_headers", "TEXT DEFAULT ''"},
+		{"mtls_reject_message", "TEXT DEFAULT ''"},
+		{"mtls_reject_code", "INTEGER DEFAULT 403"},
+		{"mtls_refresh_interval", "TEXT DEFAULT ''"},
+		{"mtls_external_data", "TEXT DEFAULT ''"},
+	}, nil)
+	return err
 }
 
 // addResourceSecurityColumns adds the TLS hardening and secure headers switches to resources.
 func addResourceSecurityColumns(db *sql.DB) error {
-	var err error
-	// Check for tls_hardening_enabled column in resources table
-	var hasTLSHardeningColumn bool
-	err = db.QueryRow(`
-		SELECT COUNT(*) > 0
-		FROM pragma_table_info('resources')
-		WHERE name = 'tls_hardening_enabled'
-	`).Scan(&hasTLSHardeningColumn)
+	_, err := addColumns(db, "resources", []column{
+		{"tls_hardening_enabled", "INTEGER DEFAULT 0"},
+		{"secure_headers_enabled", "INTEGER DEFAULT 0"},
+	}, nil)
+	return err
+}
+
+// addResourceRouterIDColumns adds the manual priority flag and the Pangolin
+// router id to resources, each with its backfill, then the indexes for the
+// lookups by router id and by host.
+func addResourceRouterIDColumns(db *sql.DB) error {
+	added, err := addColumns(db, "resources", []column{
+		// Whether the priority was set by the operator (1) or comes from Pangolin (0).
+		{"router_priority_manual", "INTEGER DEFAULT 0"},
+		// The Pangolin router id, apart from this service's own id.
+		{"pangolin_router_id", "TEXT"},
+	}, backfillRouterColumns)
 	if err != nil {
-		return fmt.Errorf("failed to check if tls_hardening_enabled column exists: %w", err)
+		return err
 	}
-	if !hasTLSHardeningColumn {
-		slog.Debug("adding a database column", "column", "tls_hardening_enabled", "table", "resources")
-		if _, err := db.Exec("ALTER TABLE resources ADD COLUMN tls_hardening_enabled INTEGER DEFAULT 0"); err != nil {
-			return fmt.Errorf("failed to add tls_hardening_enabled column: %w", err)
-		}
+	if added["router_priority_manual"] {
+		slog.Debug("router priorities set before the upgrade are kept as manual overrides")
 	}
 
-	// Check for secure_headers_enabled column in resources table
-	var hasSecureHeadersColumn bool
-	err = db.QueryRow(`
-		SELECT COUNT(*) > 0
-		FROM pragma_table_info('resources')
-		WHERE name = 'secure_headers_enabled'
-	`).Scan(&hasSecureHeadersColumn)
-	if err != nil {
-		return fmt.Errorf("failed to check if secure_headers_enabled column exists: %w", err)
-	}
-	if !hasSecureHeadersColumn {
-		slog.Debug("adding a database column", "column", "secure_headers_enabled", "table", "resources")
-		if _, err := db.Exec("ALTER TABLE resources ADD COLUMN secure_headers_enabled INTEGER DEFAULT 0"); err != nil {
-			return fmt.Errorf("failed to add secure_headers_enabled column: %w", err)
+	for _, stmt := range []string{
+		"CREATE INDEX IF NOT EXISTS idx_resources_pangolin_router_id ON resources(pangolin_router_id)",
+		"CREATE INDEX IF NOT EXISTS idx_resources_host ON resources(host)",
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			return fmt.Errorf("failed to create index: %w", err)
 		}
 	}
 	return nil
 }
 
-// addResourceRouterIDColumns adds the manual priority flag and the Pangolin router id to resources, with the indexes for the lookups by router id and by host.
-func addResourceRouterIDColumns(db *sql.DB) error {
-	var err error
-	// Check for router_priority_manual column in resources table
-	// This tracks whether the priority was manually set by user (1) or from Pangolin (0)
-	var hasRouterPriorityManualColumn bool
-	err = db.QueryRow(`
-		SELECT COUNT(*) > 0
-		FROM pragma_table_info('resources')
-		WHERE name = 'router_priority_manual'
-	`).Scan(&hasRouterPriorityManualColumn)
-	if err != nil {
-		return fmt.Errorf("failed to check if router_priority_manual column exists: %w", err)
-	}
-	if !hasRouterPriorityManualColumn {
-		slog.Debug("adding a database column", "column", "router_priority_manual", "table", "resources")
-		if _, err := db.Exec("ALTER TABLE resources ADD COLUMN router_priority_manual INTEGER DEFAULT 0"); err != nil {
-			return fmt.Errorf("failed to add router_priority_manual column: %w", err)
-		}
-		// Releases before this column (3.x) gave every Pangolin resource the
-		// priority 200 and changed it only when the operator did, and a
-		// database older still gets 100 from the column added above. Any
-		// other value on such a resource is the operator's own, so it is
-		// marked manual; otherwise the next sync would replace it with
-		// Pangolin's.
-		res, err := db.Exec(`UPDATE resources SET router_priority_manual = 1
+// backfillRouterColumns fills the two router columns when they are new.
+//
+// Releases before router_priority_manual (3.x) gave every Pangolin resource
+// the priority 200 and changed it only when the operator did, and a database
+// older still got 100 from router_priority. Any other value on such a
+// resource is the operator's own, so it is marked manual; otherwise the next
+// sync would replace it with Pangolin's.
+//
+// Each existing resource's id is the router id it was created from, so it is
+// copied into pangolin_router_id; left empty, the watcher would not recognise
+// any existing resource.
+func backfillRouterColumns(tx *sql.Tx, added map[string]bool) error {
+	if added["router_priority_manual"] {
+		res, err := tx.Exec(`UPDATE resources SET router_priority_manual = 1
 			WHERE router_priority IS NOT NULL AND router_priority NOT IN (100, 200)
 			AND COALESCE(source_type, '') IN ('', 'pangolin')`)
 		if err != nil {
@@ -317,32 +147,9 @@ func addResourceRouterIDColumns(db *sql.DB) error {
 			slog.Info("router priorities set before the upgrade are kept as manual overrides", "resources", n)
 		}
 	}
-
-	// Check for pangolin_router_id column in resources table
-	// This stores the Pangolin router ID separately from our internal UUID
-	var hasPangolinRouterIDColumn bool
-	err = db.QueryRow(`
-		SELECT COUNT(*) > 0
-		FROM pragma_table_info('resources')
-		WHERE name = 'pangolin_router_id'
-	`).Scan(&hasPangolinRouterIDColumn)
-	if err != nil {
-		return fmt.Errorf("failed to check if pangolin_router_id column exists: %w", err)
-	}
-	if !hasPangolinRouterIDColumn {
-		slog.Debug("adding a database column", "column", "pangolin_router_id", "table", "resources")
-		if err := addPangolinRouterID(db); err != nil {
-			return err
-		}
-	}
-
-	// Indexes for the lookups by Pangolin router id and by host.
-	for _, stmt := range []string{
-		"CREATE INDEX IF NOT EXISTS idx_resources_pangolin_router_id ON resources(pangolin_router_id)",
-		"CREATE INDEX IF NOT EXISTS idx_resources_host ON resources(host)",
-	} {
-		if _, err := db.Exec(stmt); err != nil {
-			return fmt.Errorf("failed to create index: %w", err)
+	if added["pangolin_router_id"] {
+		if _, err := tx.Exec("UPDATE resources SET pangolin_router_id = id WHERE pangolin_router_id IS NULL"); err != nil {
+			return fmt.Errorf("failed to copy resource ids into pangolin_router_id: %w", err)
 		}
 	}
 	return nil

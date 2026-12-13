@@ -43,6 +43,9 @@ type Config struct {
 	// PluginCatalogueURL is where the plugin catalogue is read: the public
 	// Traefik catalogue unless the operator names a mirror.
 	PluginCatalogueURL string
+	// ProviderToken, when set, is the bearer token Traefik must send to read
+	// the configuration this service serves.
+	ProviderToken string
 }
 
 // defaultTraefikAPIURL is used when TRAEFIK_API_URL is unset and no address
@@ -143,6 +146,8 @@ func Run(ctx context.Context, cfg Config, listener net.Listener) error {
 		slog.Warn("ACTIVE_DATA_SOURCE was not applied; set it to pangolin or traefik", "value", cfg.ActiveDataSource, "error", err)
 	}
 
+	warnOpenProvider(configManager, cfg.ProviderToken)
+
 	if listener == nil {
 		listener, err = net.Listen("tcp", ":"+cfg.Port)
 		if err != nil {
@@ -174,6 +179,7 @@ func Run(ctx context.Context, cfg Config, listener net.Listener) error {
 		MTLSCertsRoot:         cfg.MTLSCertsRoot,
 		PluginCatalogueURL:    cfg.PluginCatalogueURL,
 		FileConfigEnabled:     cfg.EnableFileConfig,
+		ProviderToken:         cfg.ProviderToken,
 	}, configManager, cfg.TraefikStaticConfigPath)
 	serverStopped := make(chan error, 1)
 	go func() { serverStopped <- server.Serve(listener) }()
@@ -312,5 +318,20 @@ func LoadConfig(lookup func(string) (string, bool), debug bool) Config {
 		// may name is fixed here, by the operator.
 		MTLSCertsRoot:      getEnv("MTLS_CERTS_ROOT", "/etc/traefik"),
 		PluginCatalogueURL: getEnv("PLUGIN_CATALOGUE_URL", services.PluginCatalogueURL),
+		ProviderToken:      strings.TrimSpace(getEnv("PROVIDER_TOKEN", "")),
 	}
+}
+
+// warnOpenProvider says once, at start, when Pangolin's configuration is
+// behind a credential and this service hands it out without one. Anyone who
+// reaches the port can then read what Pangolin protects.
+func warnOpenProvider(cm *services.ConfigManager, providerToken string) {
+	if providerToken != "" {
+		return
+	}
+	ds, err := cm.GetDataSource("pangolin")
+	if err != nil || (ds.BearerToken == "" && ds.BasicAuth.Password == "") {
+		return
+	}
+	slog.Warn("Pangolin's configuration needs a credential, but this service serves it on /api/v1/traefik-config to anyone who reaches its port; set PROVIDER_TOKEN and send it from Traefik's HTTP provider, or keep the port private")
 }

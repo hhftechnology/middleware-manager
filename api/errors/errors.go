@@ -15,6 +15,7 @@ import (
 	"net/http"
 
 	"github.com/hhftechnology/middleware-manager/internal/httpjson"
+	"github.com/hhftechnology/middleware-manager/internal/logging"
 )
 
 // Code is the stable identifier for a class of failure. It is part of the
@@ -27,6 +28,9 @@ const (
 	// CodeInvalidRequest covers a request this service will not act on: a
 	// body it cannot decode, a parameter outside its allowed shape.
 	CodeInvalidRequest Code = "invalid_request"
+	// CodeUnauthorized covers a request without the credential its route
+	// asks for, such as the provider token on the Traefik provider endpoint.
+	CodeUnauthorized Code = "unauthorized"
 	// CodeNotFound covers an addressed object that does not exist.
 	CodeNotFound Code = "not_found"
 	// CodeConflict covers a request that contradicts the stored state, such
@@ -64,6 +68,7 @@ type definition struct {
 // safe message instead of an empty envelope.
 var catalogue = map[Code]definition{
 	CodeInvalidRequest:      {http.StatusBadRequest, "The request is not valid."},
+	CodeUnauthorized:        {http.StatusUnauthorized, "This request needs a credential."},
 	CodeNotFound:            {http.StatusNotFound, "The requested object does not exist."},
 	CodeConflict:            {http.StatusConflict, "The request conflicts with the current state."},
 	CodeUnprocessable:       {http.StatusUnprocessableEntity, "The request could not be processed."},
@@ -88,22 +93,18 @@ type APIError struct {
 	RequestID string `json:"request_id,omitempty"`
 }
 
-// requestIDKey is where the request id middleware leaves the id on a request's
-// context. It is defined here, and set by package api, so that the envelope
-// does not have to import the package that registers the routes.
-type requestIDKey struct{}
-
-// WithRequestID returns a context carrying the request's id.
+// WithRequestID returns a context carrying the request's id. The id is kept
+// by the logging package, so every log line written with this context names
+// it without each call site adding it.
 func WithRequestID(ctx context.Context, id string) context.Context {
-	return context.WithValue(ctx, requestIDKey{}, id)
+	return logging.WithRequestID(ctx, id)
 }
 
 // RequestIDFrom reads the id this request was given, if it has one. Anything
 // logging about a request uses it, so the log line and the error body the
 // caller holds carry the same id.
 func RequestIDFrom(ctx context.Context) string {
-	id, _ := ctx.Value(requestIDKey{}).(string)
-	return id
+	return logging.RequestIDFrom(ctx)
 }
 
 // Respond answers with the code's own status and message, logging err.

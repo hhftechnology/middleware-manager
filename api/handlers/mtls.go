@@ -197,6 +197,9 @@ func (h *MTLSHandler) GetClient(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The detail is metadata, like the list. The certificate itself only
+	// leaves in the download, which carries its key.
+	client.Cert = ""
 	httpjson.Write(w, http.StatusOK, client)
 }
 
@@ -208,6 +211,10 @@ func (h *MTLSHandler) DownloadClientP12(w http.ResponseWriter, r *http.Request) 
 	}
 
 	p12Data, name, err := h.CertGenerator.GetClientP12(id)
+	if errors.Is(err, services.ErrClientRevoked) {
+		ResponseWithErrorFor(w, r, http.StatusConflict, "This client certificate is revoked, so it can no longer be downloaded.", err)
+		return
+	}
 	if err != nil {
 		ResponseWithErrorFor(w, r, http.StatusNotFound, "Client not found", err)
 		return
@@ -222,7 +229,11 @@ func (h *MTLSHandler) DownloadClientP12(w http.ResponseWriter, r *http.Request) 
 	_, _ = w.Write(p12Data)
 }
 
-// RevokeClient revokes a client certificate
+// RevokeClient marks a client certificate revoked. Middleware Manager then
+// stops offering its download, but Traefik has no revocation list and the
+// whitelist plugin lets any certificate signed by the authority through, so
+// the certificate keeps working until the authority is replaced. The answer
+// says so, so that nobody takes the mark for a lock-out.
 func (h *MTLSHandler) RevokeClient(w http.ResponseWriter, r *http.Request) {
 	id, ok := validParam(w, r, "id", "The client id")
 	if !ok {
@@ -235,10 +246,15 @@ func (h *MTLSHandler) RevokeClient(w http.ResponseWriter, r *http.Request) {
 	}
 
 	httpjson.Write(w, http.StatusOK, map[string]interface{}{
-		"message": "Client certificate revoked successfully",
-		"id":      id,
+		"message":  RevokedNotEnforced,
+		"id":       id,
+		"enforced": false,
 	})
 }
+
+// RevokedNotEnforced is the answer to a revocation: what it did and what it
+// cannot do.
+const RevokedNotEnforced = "Client certificate marked revoked and its download removed. Traefik keeps accepting it until you replace the certificate authority and issue new certificates to your other devices."
 
 // DeleteClient deletes a client certificate
 func (h *MTLSHandler) DeleteClient(w http.ResponseWriter, r *http.Request) {

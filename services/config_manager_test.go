@@ -1,6 +1,8 @@
 package services
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -8,6 +10,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/hhftechnology/middleware-manager/models"
 )
@@ -86,16 +89,25 @@ func TestConfigManagerApplyActiveDataSourceOverride(t *testing.T) {
 
 // TestConfigManagerTestsADataSourceConnection checks the connection test asks
 // each kind of source at its own health path, sends the source's credentials,
-// and reports a refused, failing or unknown source as an error.
+// and reports a refused, failing or unknown source as an error. An answer of
+// 200 that is not what the source sends, a login page for example, fails too.
+// The reason the test gives names the kind of failure without the address.
 func TestConfigManagerTestsADataSourceConnection(t *testing.T) {
 	var gotPath, gotAuth string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotPath, gotAuth = r.URL.Path, r.Header.Get("Authorization")
-		if strings.Contains(gotAuth, "wrong") {
+		switch {
+		case strings.Contains(gotAuth, "wrong"):
 			w.WriteHeader(http.StatusUnauthorized)
-			return
+		case strings.Contains(gotAuth, "html"):
+			_, _ = w.Write([]byte("<html><body>Sign in</body></html>"))
+		case strings.Contains(gotAuth, "object"):
+			_, _ = w.Write([]byte(`{"http":{}}`))
+		case r.URL.Path == "/api/version":
+			_, _ = w.Write([]byte(`{"Version":"3.6.0","Codename":"ramequin"}`))
+		default:
+			_, _ = w.Write([]byte(`{"http":{"routers":{}}}`))
 		}
-		w.WriteHeader(http.StatusOK)
 	}))
 	t.Cleanup(server.Close)
 	closed := httptest.NewServer(http.NotFoundHandler())
@@ -117,16 +129,18 @@ func TestConfigManagerTestsADataSourceConnection(t *testing.T) {
 	}{
 		{"pangolin with basic auth", basic("admin", "secret"), "", "/traefik-config", "Basic YWRtaW46c2VjcmV0"},
 		{"traefik with a bearer token", models.DataSourceConfig{Type: models.TraefikAPI, URL: server.URL, BearerToken: "tok"}, "", "/api/version", "Bearer tok"},
-		{"a source that refuses the credentials", models.DataSourceConfig{Type: models.TraefikAPI, URL: server.URL, BearerToken: "wrong"}, "status code: 401", "/api/version", "Bearer wrong"},
-		{"an unknown kind of source", models.DataSourceConfig{Type: "ftp", URL: server.URL}, "unsupported data source type", "", ""},
-		{"a source nobody answers", models.DataSourceConfig{Type: models.TraefikAPI, URL: closedURL}, "connection test failed", "", ""},
-		{"an address that is not a URL", models.DataSourceConfig{Type: models.TraefikAPI, URL: "http://bad host"}, "failed to create request", "", ""},
+		{"a source that refuses the credentials", models.DataSourceConfig{Type: models.TraefikAPI, URL: server.URL, BearerToken: "wrong"}, "refused the credentials (status 401)", "/api/version", "Bearer wrong"},
+		{"a page that is not Pangolin's configuration", models.DataSourceConfig{Type: models.PangolinAPI, URL: server.URL, BearerToken: "html"}, "not the JSON expected", "/traefik-config", "Bearer html"},
+		{"JSON that is not Traefik's version", models.DataSourceConfig{Type: models.TraefikAPI, URL: server.URL, BearerToken: "object"}, "not Traefik's version", "/api/version", "Bearer object"},
+		{"an unknown kind of source", models.DataSourceConfig{Type: "ftp", URL: server.URL}, "is not supported", "", ""},
+		{"a source nobody answers", models.DataSourceConfig{Type: models.TraefikAPI, URL: closedURL}, "refused the connection", "", ""},
+		{"an address that is not a URL", models.DataSourceConfig{Type: models.TraefikAPI, URL: "http://bad host"}, "address is not valid", "", ""},
 	}
 	cm := newTestConfigManager(t)
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			gotPath, gotAuth = "", ""
-			err := cm.TestDataSourceConnection(tt.config)
+			err := cm.TestDataSourceConnectionContext(context.Background(), tt.config)
 			if tt.wantErr == "" && err != nil {
 				t.Fatalf("error = %v, want none", err)
 			}
@@ -135,6 +149,12 @@ func TestConfigManagerTestsADataSourceConnection(t *testing.T) {
 			}
 			if gotPath != tt.wantPath || gotAuth != tt.wantAuth {
 				t.Errorf("request = %q with %q, want %q with %q", gotPath, gotAuth, tt.wantPath, tt.wantAuth)
+			}
+			if err != nil {
+				reason := ConnectionProblem(err)
+				if strings.Contains(reason, "127.0.0.1") || strings.Contains(reason, "bad host") {
+					t.Errorf("the reason %q names the address", reason)
+				}
 			}
 		})
 	}
@@ -361,5 +381,33 @@ func TestEnsureDefaultDataSourcesPangolinURL(t *testing.T) {
 				t.Errorf("pangolin url after a restart = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestConnectionTestEndsWithItsCaller covers a test asked for by a request
+// that ends first: the test ends with it rather than running to its own
+// timeout.
+func TestConnectionTestEndsWithItsCaller(t *testing.T) {
+	release := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	t.Cleanup(func() { close(release); server.Close() })
+	cm := newTestConfigManager(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	err := cm.TestDataSourceConnectionContext(ctx, models.DataSourceConfig{Type: models.TraefikAPI, URL: server.URL})
+	if err == nil || ConnectionProblem(err) != "the data source did not answer in time" {
+		t.Fatalf("error = %v, want the time limit", err)
+	}
+	if elapsed := time.Since(start); elapsed > 2*time.Second {
+		t.Errorf("the test ran %v, past its caller's limit", elapsed)
+	}
+	if got := ConnectionProblem(errors.New("anything else")); got != "the data source could not be reached" {
+		t.Errorf("ConnectionProblem(other) = %q", got)
 	}
 }

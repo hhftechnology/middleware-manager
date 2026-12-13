@@ -68,7 +68,7 @@ func TestMergeAnswersEachStoredFault(t *testing.T) {
 				tt.fault(faults)
 				proxyDB = faulty
 			}
-			cp := NewConfigProxy(proxyDB, newTestConfigManager(t), server.URL)
+			cp := newProxyAt(t, proxyDB, newTestConfigManager(t), server.URL)
 			cp.httpClient = server.Client()
 
 			config, err := cp.GetMergedConfig(context.Background())

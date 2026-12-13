@@ -32,6 +32,7 @@ func parseResponse(t *testing.T, w *httptest.ResponseRecorder) APIError {
 // rather than answering 500 at runtime.
 var allCodes = []Code{
 	CodeInvalidRequest,
+	CodeUnauthorized,
 	CodeNotFound,
 	CodeConflict,
 	CodeUnprocessable,
@@ -229,7 +230,6 @@ func TestRequestIDFrom(t *testing.T) {
 		want string
 	}{
 		{"absent", context.Background(), ""},
-		{"wrong type", context.WithValue(context.Background(), requestIDKey{}, 42), ""},
 		{"present", WithRequestID(context.Background(), "abc"), "abc"},
 	}
 	for _, tt := range tests {

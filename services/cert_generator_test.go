@@ -514,6 +514,9 @@ func TestCertGenerator_ClientLifecycle(t *testing.T) {
 	if !revoked.Revoked {
 		t.Error("expected client to be revoked")
 	}
+	if p12, _, err := cg.GetClientP12(client.ID); !errors.Is(err, ErrClientRevoked) || p12 != nil {
+		t.Errorf("GetClientP12() of a revoked client = %d bytes, %v; want ErrClientRevoked", len(p12), err)
+	}
 
 	// Delete client
 	err = cg.DeleteClient(client.ID)
@@ -715,7 +718,7 @@ func TestCertGeneratorDatabaseUnavailable(t *testing.T) {
 		{"move the certificates", func(cg *CertGenerator) error {
 			_, err := cg.UpdateCertsBasePath(context.Background(), "next")
 			return err
-		}, "failed to update certs base path"},
+		}, "failed to get mTLS config"},
 		{"get middleware config", func(cg *CertGenerator) error { _, err := cg.GetMiddlewareConfig(); return err }, "failed to get middleware config"},
 		{"update middleware config", func(cg *CertGenerator) error {
 			return cg.UpdateMiddlewareConfig(&models.MTLSMiddlewareConfig{})
@@ -766,5 +769,74 @@ func TestCertGeneratorListsRevokedClients(t *testing.T) {
 	}
 	if len(clients) != 1 || !clients[0].Revoked || clients[0].RevokedAt == nil || !clients[0].RevokedAt.Equal(revokedAt) {
 		t.Errorf("clients = %+v, want one revoked at %v", clients, revokedAt)
+	}
+}
+
+// TestMovingTheCertificatesMovesTheCA covers a change of the certificates
+// folder with a CA in place: the CA is written under the new folder and the
+// path Traefik reads is changed with it. When the new folder cannot be
+// written, neither path changes.
+func TestMovingTheCertificatesMovesTheCA(t *testing.T) {
+	root := t.TempDir()
+	db := newTestSQLDB(t)
+	cg := NewCertGenerator(db)
+	cg.SetCertsRoot(root)
+	if _, err := cg.GenerateCA(models.CreateCARequest{CommonName: "Test CA", ValidityDays: 30}, filepath.Join(root, "old")); err != nil {
+		t.Fatal(err)
+	}
+
+	dir, err := cg.UpdateCertsBasePath(context.Background(), "new")
+	if err != nil {
+		t.Fatalf("UpdateCertsBasePath() error = %v", err)
+	}
+	config, err := cg.GetConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantPath := filepath.Join(dir, "ca", "ca.crt")
+	if config.CertsBasePath != dir || config.CACertPath != wantPath {
+		t.Fatalf("paths = %q and %q, want %q and %q", config.CertsBasePath, config.CACertPath, dir, wantPath)
+	}
+	written, err := os.ReadFile(wantPath)
+	if err != nil || string(written) != config.CACert {
+		t.Fatalf("the CA under the new folder = %q, %v; want the stored CA", written, err)
+	}
+
+	// A file where the folder should be makes the write fail.
+	if err := os.WriteFile(filepath.Join(root, "blocked"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cg.UpdateCertsBasePath(context.Background(), "blocked"); err == nil {
+		t.Fatal("UpdateCertsBasePath() into a file = nil error, want the write refused")
+	}
+	after, err := cg.GetConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.CertsBasePath != dir || after.CACertPath != wantPath {
+		t.Errorf("after a failed move the paths are %q and %q, want them left at %q and %q", after.CertsBasePath, after.CACertPath, dir, wantPath)
+	}
+}
+
+// TestCAWriteDoesNotFollowALinkOutOfTheRoot covers a link planted inside the
+// certificates folder after the path was accepted: the ca folder is a link to
+// a directory outside the root. The write is refused and nothing lands
+// outside.
+func TestCAWriteDoesNotFollowALinkOutOfTheRoot(t *testing.T) {
+	root := t.TempDir()
+	outside := t.TempDir()
+	cg := NewCertGenerator(newTestSQLDB(t))
+	cg.SetCertsRoot(root)
+	if err := os.MkdirAll(filepath.Join(root, "certs"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "certs", "ca")); err != nil {
+		t.Fatal(err)
+	}
+	if err := cg.WriteCACertToFilesystem(filepath.Join(root, "certs"), []byte("pem")); err == nil {
+		t.Fatal("WriteCACertToFilesystem() through a link out of the root = nil error, want it refused")
+	}
+	if entries, _ := os.ReadDir(outside); len(entries) != 0 {
+		t.Errorf("files were written outside the root: %v", entries)
 	}
 }

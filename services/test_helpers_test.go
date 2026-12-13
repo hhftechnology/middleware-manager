@@ -73,3 +73,20 @@ func refuseWrites(t testing.TB, db *database.DB, operation, table string) {
 		t.Fatalf("refusing %s on %s: %v", operation, table, err)
 	}
 }
+
+// newProxyAt returns a proxy that fetches Pangolin's configuration from url.
+// The proxy takes the address from the active Pangolin data source, so the
+// data source is pointed at url too.
+func newProxyAt(t testing.TB, db *database.DB, cm *ConfigManager, url string) *ConfigProxy {
+	t.Helper()
+	if cm != nil && url != "" {
+		ds, err := cm.GetDataSource("pangolin")
+		if err == nil {
+			ds.URL = url
+			if err := cm.UpdateDataSource("pangolin", ds); err != nil {
+				t.Fatalf("pointing the Pangolin data source at %s: %v", url, err)
+			}
+		}
+	}
+	return NewConfigProxy(db, cm, url)
+}

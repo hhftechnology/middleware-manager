@@ -170,15 +170,15 @@ func (h *DataSourceHandler) TestDataSourceConnection(w http.ResponseWriter, r *h
 	// drifted: it probed Traefik at /api/http/routers rather than /api/version
 	// and used a fresh http.Client rather than the shared pooled one, so the
 	// result of a test did not always match the result of real traffic.
-	if err := h.ConfigManager.TestDataSourceConnection(config); err != nil {
-		slog.Info("data source connection test failed", "data_source", name, "error", err)
+	if err := h.ConfigManager.TestDataSourceConnectionContext(r.Context(), config); err != nil {
+		slog.InfoContext(r.Context(), "data source connection test failed", "data_source", name, "error", err)
 		// The status stays 4xx for clients that read it, and the body carries
 		// an explicit success flag so a client can map the outcome from the
 		// payload rather than from transport state.
 		httpjson.Write(w, http.StatusBadRequest, map[string]interface{}{
 			"success": false,
 			"name":    name,
-			"error":   fmt.Sprintf("Connection test failed: %v", err),
+			"error":   "Connection test failed: " + services.ConnectionProblem(err) + ".",
 		})
 		return
 	}

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/hhftechnology/middleware-manager/models"
 )
@@ -37,7 +38,7 @@ func TestConfigProxyCachesAndInvalidates(t *testing.T) {
 	}))
 	defer server.Close()
 
-	cp := NewConfigProxy(db, cm, server.URL)
+	cp := newProxyAt(t, db, cm, server.URL)
 	cp.httpClient = server.Client()
 
 	if _, err := cp.GetMergedConfig(context.Background()); err != nil {
@@ -95,7 +96,7 @@ func TestConfigProxyPreservesServersTransports(t *testing.T) {
 	}))
 	defer server.Close()
 
-	cp := NewConfigProxy(db, cm, server.URL)
+	cp := newProxyAt(t, db, cm, server.URL)
 	cp.httpClient = server.Client()
 
 	config, err := cp.GetMergedConfig(context.Background())
@@ -230,7 +231,7 @@ func TestConfigProxyAppliesAssignedService(t *testing.T) {
 	}))
 	defer server.Close()
 
-	cp := NewConfigProxy(db, cm, server.URL)
+	cp := newProxyAt(t, db, cm, server.URL)
 	cp.httpClient = server.Client()
 
 	config, err := cp.GetMergedConfig(context.Background())
@@ -310,7 +311,7 @@ func TestConfigProxyFailsClosedOnUnreadableAssignments(t *testing.T) {
 	}))
 	defer server.Close()
 
-	cp := NewConfigProxy(db, cm, server.URL)
+	cp := newProxyAt(t, db, cm, server.URL)
 	cp.httpClient = server.Client()
 
 	if _, err := cp.fetchResourceData(); err == nil {
@@ -332,7 +333,7 @@ func TestConfigProxyFailsClosedOnUnreadableAssignments(t *testing.T) {
 func TestFindMatchingRouterIsDeterministic(t *testing.T) {
 	db := newTestDB(t)
 	cm := newTestConfigManager(t)
-	cp := NewConfigProxy(db, cm, "http://127.0.0.1:1")
+	cp := newProxyAt(t, db, cm, "http://127.0.0.1:1")
 
 	routers := map[string]interface{}{
 		"app-redirect": map[string]interface{}{
@@ -372,7 +373,7 @@ func TestFindMatchingRouterIsDeterministic(t *testing.T) {
 func TestFindMatchingRouterRanking(t *testing.T) {
 	db := newTestDB(t)
 	cm := newTestConfigManager(t)
-	cp := NewConfigProxy(db, cm, "http://127.0.0.1:1")
+	cp := newProxyAt(t, db, cm, "http://127.0.0.1:1")
 
 	secure := map[string]interface{}{"rule": "Host(`a.example.com`)", "entryPoints": []interface{}{"websecure"}}
 	plain := map[string]interface{}{"rule": "Host(`a.example.com`)", "entryPoints": []interface{}{"web"}}
@@ -448,7 +449,7 @@ func TestFindMatchingRouterRanking(t *testing.T) {
 func TestApplyResourceOverridesSkipsAnAmbiguousHost(t *testing.T) {
 	db := newTestDB(t)
 	cm := newTestConfigManager(t)
-	cp := NewConfigProxy(db, cm, "http://127.0.0.1:1")
+	cp := newProxyAt(t, db, cm, "http://127.0.0.1:1")
 
 	routers := map[string]interface{}{
 		"catch-all": map[string]interface{}{
@@ -494,7 +495,7 @@ func TestApplyResourceOverridesSkipsAnAmbiguousHost(t *testing.T) {
 func TestApplyResourceOverridesFindsItsOwnPathRouter(t *testing.T) {
 	db := newTestDB(t)
 	cm := newTestConfigManager(t)
-	cp := NewConfigProxy(db, cm, "http://127.0.0.1:1")
+	cp := newProxyAt(t, db, cm, "http://127.0.0.1:1")
 
 	routers := map[string]interface{}{
 		"5-one-router": map[string]interface{}{
@@ -569,7 +570,7 @@ func TestGetMergedConfigIsByteIdentical(t *testing.T) {
 	}))
 	defer server.Close()
 
-	cp := NewConfigProxy(db, cm, server.URL)
+	cp := newProxyAt(t, db, cm, server.URL)
 	cp.httpClient = server.Client()
 
 	var first []byte
@@ -675,7 +676,7 @@ func TestConfigProxyWritesChainsByObjectName(t *testing.T) {
 	}))
 	defer server.Close()
 
-	cp := NewConfigProxy(db, cm, server.URL)
+	cp := newProxyAt(t, db, cm, server.URL)
 	cp.httpClient = server.Client()
 
 	config, err := cp.GetMergedConfig(context.Background())
@@ -854,6 +855,71 @@ func (s servedConfig) assertResolvableNames(t *testing.T) {
 	}
 }
 
+// TestFetchPangolinConfigSendsTheTokenOnlyToItsOwnAddress covers an address
+// changed in Settings after start. The fetch goes to the saved address with
+// the token saved beside it, and the address given at start, which the token
+// was never meant for, hears nothing.
+func TestFetchPangolinConfigSendsTheTokenOnlyToItsOwnAddress(t *testing.T) {
+	db := newTestDB(t)
+	cm := newTestConfigManager(t)
+	const token = "zzsavedtokenzz"
+
+	var oldHits int
+	old := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		oldHits++
+		http.Error(w, "gone", http.StatusGone)
+	}))
+	defer old.Close()
+
+	var gotAuth string
+	saved := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"http":{"routers":{},"services":{},"middlewares":{}}}`))
+	}))
+	defer saved.Close()
+
+	if err := cm.UpdateDataSource("pangolin", models.DataSourceConfig{Type: models.PangolinAPI, URL: saved.URL, BearerToken: token}); err != nil {
+		t.Fatalf("UpdateDataSource: %v", err)
+	}
+	cp := NewConfigProxy(db, cm, old.URL)
+
+	if _, err := cp.GetMergedConfig(context.Background()); err != nil {
+		t.Fatalf("GetMergedConfig() error = %v", err)
+	}
+	if oldHits != 0 {
+		t.Errorf("the address given at start was asked %d times, want none", oldHits)
+	}
+	if gotAuth != "Bearer "+token {
+		t.Errorf("Authorization at the saved address = %q, want its own token", gotAuth)
+	}
+}
+
+// TestFetchPangolinConfigSendsNoCredentialsWithTheStartAddress covers a
+// Pangolin data source with no address: the address given at start is used,
+// and the data source's token is not sent with it.
+func TestFetchPangolinConfigSendsNoCredentialsWithTheStartAddress(t *testing.T) {
+	db := newTestDB(t)
+	cm := newTestConfigManager(t)
+	var gotAuth string
+	start := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"http":{"routers":{},"services":{},"middlewares":{}}}`))
+	}))
+	defer start.Close()
+	if err := cm.UpdateDataSource("pangolin", models.DataSourceConfig{Type: models.PangolinAPI, BearerToken: "zzunusedzz"}); err != nil {
+		t.Fatalf("UpdateDataSource: %v", err)
+	}
+	cp := NewConfigProxy(db, cm, start.URL)
+	if _, err := cp.GetMergedConfig(context.Background()); err != nil {
+		t.Fatalf("GetMergedConfig() error = %v", err)
+	}
+	if gotAuth != "" {
+		t.Errorf("Authorization = %q, want none for an address the token was not saved with", gotAuth)
+	}
+}
+
 // TestFetchPangolinConfigSendsCredentials covers the credentials a self-hosted
 // Pangolin asks for: it answers 401 on /api/v1/traefik-config whenever its own
 // config_token is set, so the token on the data source has to reach the fetch.
@@ -881,7 +947,7 @@ func TestFetchPangolinConfigSendsCredentials(t *testing.T) {
 		t.Fatalf("UpdateDataSource: %v", err)
 	}
 
-	cp := NewConfigProxy(db, cm, server.URL)
+	cp := newProxyAt(t, db, cm, server.URL)
 	cp.httpClient = server.Client()
 
 	if _, err := cp.GetMergedConfig(context.Background()); err != nil {
@@ -1521,5 +1587,77 @@ func TestMapToOrderedTLSKeepsEveryDomainShape(t *testing.T) {
 				t.Errorf("tls = %s, want %s", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestABuildOvertakenByAChangeIsNotCached covers a build still running when
+// a change invalidates the cache: its result answers its own caller but is
+// not cached, so the next request builds again from the changed state. It
+// also covers two builds at once: the one that started later is cached, and
+// the earlier one, finishing last, does not replace it.
+func TestABuildOvertakenByAChangeIsNotCached(t *testing.T) {
+	db := newTestDB(t)
+	cm := newTestConfigManager(t)
+
+	var hits atomic.Int32
+	entered := make(chan int32, 4)
+	release := map[int32]chan struct{}{1: make(chan struct{}), 2: make(chan struct{})}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := hits.Add(1)
+		entered <- n
+		if ch, ok := release[n]; ok {
+			<-ch
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(w, `{"http":{"routers":{"r%d":{"rule":"Host(`+"`a.example.test`"+`)","service":"s"}},"services":{"s":{"loadBalancer":{"servers":[{"url":"http://10.0.0.1"}]}}}}}`, n)
+	}))
+	defer server.Close()
+	cp := newProxyAt(t, db, cm, server.URL)
+	cp.httpClient = server.Client()
+	cp.cacheDuration = time.Hour
+
+	// A change lands while the first build is running.
+	done := make(chan *ProxiedTraefikConfig)
+	go func() {
+		config, _ := cp.GetMergedConfig(context.Background())
+		done <- config
+	}()
+	<-entered
+	cp.InvalidateCache()
+	close(release[1])
+	if config := <-done; config == nil || config.HTTP.Routers["r1"] == nil {
+		t.Fatalf("the first caller got %v, want its own build", config)
+	}
+
+	// Two builds overlap; the later one finishes first.
+	first := make(chan *ProxiedTraefikConfig)
+	go func() {
+		config, _ := cp.GetMergedConfig(context.Background())
+		first <- config
+	}()
+	select {
+	case n := <-entered:
+		if n != 2 {
+			t.Fatalf("build %d started, want build 2", n)
+		}
+	case config := <-first:
+		t.Fatalf("the cache answered with %v; the build overtaken by the change was cached", config.HTTP.Routers)
+	case <-time.After(10 * time.Second):
+		t.Fatal("no build started after the change")
+	}
+	second, err := cp.GetMergedConfig(context.Background())
+	if err != nil || second.HTTP.Routers["r3"] == nil {
+		t.Fatalf("the second build = %v, %v; want upstream answer 3", second, err)
+	}
+	<-entered
+	close(release[2])
+	<-first
+
+	cached, err := cp.GetMergedConfig(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hits.Load() != 3 || cached.HTTP.Routers["r3"] == nil {
+		t.Errorf("after both builds: %d upstream reads and routers %v; want 3 reads and the later build cached", hits.Load(), cached.HTTP.Routers)
 	}
 }

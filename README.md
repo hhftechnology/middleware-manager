@@ -93,6 +93,19 @@ docker inspect -f '{{range.NetworkSettings.Networks}}{{.IPAddress}}{{end}}' midd
 
 and use it in the endpoint, for example `http://172.17.1.3:3456/api/v1/traefik-config`.
 
+If Pangolin's API needs a token, also set `PROVIDER_TOKEN` on Middleware Manager to a long random value, and have Traefik send it, so the configuration that token protects at Pangolin is not open to anyone else here:
+
+```yaml
+providers:
+  http:
+    endpoint: "http://middleware-manager:3456/api/v1/traefik-config"
+    pollInterval: 5s
+    headers:
+      Authorization: "Bearer <the PROVIDER_TOKEN value>"
+```
+
+Without `PROVIDER_TOKEN` the endpoint answers anyone who reaches port 3456, as Pangolin's own endpoint does, and Middleware Manager says so in its log at start when Pangolin's data source has a credential.
+
 To take Middleware Manager out again, point the endpoint back at Pangolin (`http://pangolin:3001/api/v1/traefik-config`) and restart Traefik.
 
 **3. Start it and open it.** Start Middleware Manager, then restart Traefik so it reads the new endpoint:
@@ -338,7 +351,7 @@ Every resource read from Pangolin, active or disabled, with what Middleware Mana
 
 Open a resource for its four tabs.
 
-**Middlewares.** Assign a middleware and its priority. A higher priority runs earlier, and all of them run before the router's own middlewares, Pangolin's authentication included. Middlewares from other providers, such as `crowdsec@file`, can be assigned too.
+**Middlewares.** Assign a middleware and its priority. A higher priority runs earlier, and all of them run before the router's own middlewares, Pangolin's authentication included. Equal priorities always run in the same order: the middlewares made here first, then those from other providers, each group by name. Middlewares from other providers, such as `crowdsec@file`, can be assigned too.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/03-resource-middlewares.webp">
@@ -667,7 +680,7 @@ Menu names differ between Android versions and makers.
 Keeping certificates safe:
 
 - Use a different, strong file password for each certificate.
-- Revoke a certificate in **Security**, **Mutual TLS** as soon as its device is lost.
+- Revoking a certificate in **Security**, **Mutual TLS** marks it and removes its download, but Traefik has no revocation list, so it keeps accepting that certificate. To lock out a lost device, delete the certificate authority, create a new one and issue new certificates to your other devices.
 - Your certificate authority lives in Middleware Manager's database. Back up `DB_PATH`; a lost authority cannot be recovered, and every certificate it issued would have to be replaced.
 - Note each certificate's expiry date and issue a new one before it lapses.
 
@@ -691,6 +704,7 @@ Keeping certificates safe:
 | `CONFIG_DIR` | `/app/config` | Holds `config.json` and the templates files you keep. |
 | `PORT` | `3456` | The port the API and interface listen on. |
 | `UI_PATH` | `/app/ui/dist` | The built interface. |
+| `PROVIDER_TOKEN` | empty | When set, `/api/v1/traefik-config` is served only to requests with `Authorization: Bearer <token>`. Set the same header in Traefik's HTTP provider. |
 | `PLUGIN_CATALOGUE_URL` | Traefik's public catalogue | A mirror of the plugin catalogue, for installs without internet access. |
 | `CHECK_INTERVAL_SECONDS` | `30` | How often resources are read from the data source. |
 | `SERVICE_INTERVAL_SECONDS` | `30` | How often services are read from the data source. |

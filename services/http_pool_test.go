@@ -232,10 +232,3 @@ func TestReadUpstreamBody(t *testing.T) {
 		})
 	}
 }
-
-func TestReadErrorBody(t *testing.T) {
-	body := readErrorBody(strings.NewReader(strings.Repeat("b", maxErrorBody*2)))
-	if len(body) != maxErrorBody {
-		t.Errorf("read %d bytes of an error body, want the cap of %d", len(body), maxErrorBody)
-	}
-}

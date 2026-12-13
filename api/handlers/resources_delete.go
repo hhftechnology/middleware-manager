@@ -36,7 +36,7 @@ func (h *ResourceHandler) DeleteResource(w http.ResponseWriter, r *http.Request)
 	}
 
 	// Delete the resource using a transaction
-	tx, err := h.DB.Begin()
+	tx, err := h.DB.BeginTx(r.Context(), nil)
 	if err != nil {
 		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("beginning transaction: %w", err))
 		return
@@ -94,7 +94,7 @@ func (h *ResourceHandler) DeleteDisabledResources(w http.ResponseWriter, r *http
 	}
 
 	// Use a transaction to remove relationships then resources
-	tx, err := h.DB.Begin()
+	tx, err := h.DB.BeginTx(r.Context(), nil)
 	if err != nil {
 		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("beginning transaction: %w", err))
 		return

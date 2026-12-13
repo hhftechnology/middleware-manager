@@ -31,14 +31,41 @@ func (c ProxiedTraefikConfig) MarshalJSON() ([]byte, error) {
 	}, keptValues(c.Extra))
 }
 
-// UnmarshalJSON reads the known http maps and keeps the rest.
+// UnmarshalJSON reads the known http maps and keeps the rest, and each
+// router's tls value as sent.
 func (h *HTTPConfig) UnmarshalJSON(data []byte) error {
 	extra, err := readSections(data, map[string]interface{}{
 		"middlewares": &h.Middlewares, "routers": &h.Routers,
 		"services": &h.Services, "serversTransports": &h.ServersTransports,
 	})
 	h.Extra = extra
-	return err
+	if err != nil {
+		return err
+	}
+	h.routerTLS = routerTLSBytes(data)
+	return nil
+}
+
+// routerTLSBytes returns each router's tls value as the upstream wrote it.
+// A router that is not an object, or has no tls, is left out.
+func routerTLSBytes(data []byte) map[string]json.RawMessage {
+	var section struct {
+		Routers map[string]json.RawMessage `json:"routers"`
+	}
+	if json.Unmarshal(data, &section) != nil {
+		return nil
+	}
+	out := map[string]json.RawMessage{}
+	for name, raw := range section.Routers {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(raw, &fields) != nil {
+			continue
+		}
+		if tls, ok := fields["tls"]; ok {
+			out[name] = tls
+		}
+	}
+	return out
 }
 
 // MarshalJSON writes the known http maps, then the kept keys.
@@ -79,16 +106,54 @@ func (s UDPConfig) MarshalJSON() ([]byte, error) {
 	}, keptValues(s.Extra))
 }
 
-// UnmarshalJSON reads the tls options and keeps the rest.
+// UnmarshalJSON reads the tls options, each kept as the upstream wrote it,
+// and keeps the rest. An upstream option is never rewritten by this service,
+// so its bytes go back out as they came in.
 func (s *TLSConfig) UnmarshalJSON(data []byte) error {
-	extra, err := readSections(data, map[string]interface{}{"options": &s.Options})
+	var options map[string]json.RawMessage
+	extra, err := readSections(data, map[string]interface{}{"options": &options})
 	s.Extra = extra
-	return err
+	if err != nil {
+		return err
+	}
+	if options != nil {
+		s.sentOptions = true
+		s.Options = make(map[string]interface{}, len(options))
+		for name, raw := range options {
+			s.Options[name] = raw
+		}
+	}
+	return nil
 }
 
-// MarshalJSON writes the tls options, then the kept keys.
+// MarshalJSON writes the tls options, then the kept keys. An options key the
+// upstream sent is written even when it is empty.
 func (s TLSConfig) MarshalJSON() ([]byte, error) {
-	return marshalOrderedObject([]orderedField{mapField("options", s.Options)}, keptValues(s.Extra))
+	options := mapField("options", s.Options)
+	if s.sentOptions {
+		options.omit = false
+		if s.Options == nil {
+			options.value = map[string]interface{}{}
+		}
+	}
+	return marshalOrderedObject([]orderedField{options}, keptValues(s.Extra))
+}
+
+// tlsOptionSettings reads one TLS option as plain values, whether it came
+// from the upstream as bytes or was built here.
+func tlsOptionSettings(value interface{}) (map[string]interface{}, bool) {
+	switch v := value.(type) {
+	case map[string]interface{}:
+		return v, true
+	case json.RawMessage:
+		var settings map[string]interface{}
+		if json.Unmarshal(v, &settings) != nil {
+			return nil, false
+		}
+		return settings, true
+	default:
+		return nil, false
+	}
 }
 
 // readSections decodes each named key of a JSON object into its target and

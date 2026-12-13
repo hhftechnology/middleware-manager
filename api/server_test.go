@@ -118,3 +118,52 @@ func TestServerNoRouteWithoutUI(t *testing.T) {
 		t.Errorf("GET /resources/42 status = %d, want %d when no UI is built", rec2.Code, http.StatusNotFound)
 	}
 }
+
+// TestServerProviderToken covers the two endpoints Traefik's HTTP provider
+// reads. With a provider token set, a request needs it as a bearer token, and
+// everything else, the UI's status check included, is unchanged. Without one
+// they stay open.
+func TestServerProviderToken(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"http":{"routers":{"r":{"rule":"Host(` + "`a.example.test`" + `)","service":"s"}},"services":{"s":{"loadBalancer":{"servers":[{"url":"http://10.0.0.1"}]}}}}}`))
+	}))
+	defer upstream.Close()
+
+	tests := []struct {
+		name   string
+		token  string
+		header string
+		want   int
+	}{
+		{name: "no token set", want: http.StatusOK},
+		{name: "token set, none sent", token: "zzprovider", want: http.StatusUnauthorized},
+		{name: "token set, a wrong one sent", token: "zzprovider", header: "Bearer other", want: http.StatusUnauthorized},
+		{name: "token set and sent", token: "zzprovider", header: "Bearer zzprovider", want: http.StatusOK},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := NewServer(testutil.NewTempDB(t), ServerConfig{Port: "0", PangolinURL: upstream.URL, ProviderToken: tt.token},
+				testutil.NewTestConfigManagerAt(t, upstream.URL), filepath.Join(t.TempDir(), "traefik.yml"))
+			for _, path := range []string{"/api/v1/traefik-config", "/api/traefik-config"} {
+				req := httptest.NewRequest(http.MethodGet, path, nil)
+				if tt.header != "" {
+					req.Header.Set("Authorization", tt.header)
+				}
+				rec := httptest.NewRecorder()
+				srv.router.ServeHTTP(rec, req)
+				if rec.Code != tt.want {
+					t.Errorf("GET %s = %d, want %d: %s", path, rec.Code, tt.want, rec.Body.String())
+				}
+				if rec.Code == http.StatusUnauthorized && strings.Contains(rec.Body.String(), "10.0.0.1") {
+					t.Errorf("a refused request was given the configuration: %s", rec.Body.String())
+				}
+			}
+			rec := httptest.NewRecorder()
+			srv.router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/traefik-config/status", nil))
+			if rec.Code != http.StatusOK {
+				t.Errorf("the status check = %d, want 200 without a token", rec.Code)
+			}
+		})
+	}
+}

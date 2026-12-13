@@ -48,7 +48,7 @@ func TestConfigProxyLogsAFailedBuildOnce(t *testing.T) {
 		_, _ = w.Write([]byte(`{"http":{}}`))
 	}))
 	t.Cleanup(upstream.Close)
-	cp := NewConfigProxy(newTestDB(t), newTestConfigManager(t), upstream.URL)
+	cp := newProxyAt(t, newTestDB(t), newTestConfigManager(t), upstream.URL)
 	buf := captureLogs(t)
 
 	steps := []struct {
@@ -104,7 +104,7 @@ func TestConfigProxyLogsABrokenMiddlewareOnce(t *testing.T) {
 			t.Fatalf("%s: %v", stmt, err)
 		}
 	}
-	cp := NewConfigProxy(db, newTestConfigManager(t), upstream.URL)
+	cp := newProxyAt(t, db, newTestConfigManager(t), upstream.URL)
 	buf := captureLogs(t)
 
 	setConfig := func(config string) {

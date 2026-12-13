@@ -41,7 +41,7 @@ func (h *ServiceHandler) CreateService(w http.ResponseWriter, r *http.Request) {
 	configJSON := mustJSON(service.Config)
 
 	// Insert into database using a transaction
-	tx, err := h.DB.Begin()
+	tx, err := h.DB.BeginTx(r.Context(), nil)
 	if err != nil {
 		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("beginning transaction: %w", err))
 		return
@@ -63,7 +63,10 @@ func (h *ServiceHandler) CreateService(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Remove from deleted_templates if it was previously deleted (user is re-creating it)
-	_, _ = tx.Exec("DELETE FROM deleted_templates WHERE id = ? AND type = 'service'", id)
+	if _, err := tx.Exec("DELETE FROM deleted_templates WHERE id = ? AND type = 'service'", id); err != nil {
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to save service", fmt.Errorf("clearing the deleted-template mark: %w", err))
+		return
+	}
 
 	// Commit the transaction
 	if err = tx.Commit(); err != nil {
@@ -120,7 +123,7 @@ func (h *ServiceHandler) UpdateService(w http.ResponseWriter, r *http.Request) {
 	configJSON := mustJSON(service.Config)
 
 	// Update in database using a transaction
-	tx, err := h.DB.Begin()
+	tx, err := h.DB.BeginTx(r.Context(), nil)
 	if err != nil {
 		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("beginning transaction: %w", err))
 		return
@@ -186,7 +189,7 @@ func (h *ServiceHandler) DeleteService(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Delete from database using a transaction
-	tx, err := h.DB.Begin()
+	tx, err := h.DB.BeginTx(r.Context(), nil)
 	if err != nil {
 		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("beginning transaction: %w", err))
 		return

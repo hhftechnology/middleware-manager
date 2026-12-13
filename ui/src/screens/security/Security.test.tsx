@@ -156,7 +156,7 @@ describe('Security: mutual TLS', () => {
     let dialog = await screen.findByRole('alertdialog', { name: 'Revoke Laptop?' })
     server.set('GET /api/mtls/clients', { body: [{ ...laptop, revoked: true }] })
     await user.click(within(dialog).getByRole('button', { name: 'Revoke certificate' }))
-    expect(await screen.findByText('Laptop revoked')).toBeInTheDocument()
+    expect(await screen.findByText('Laptop marked revoked')).toBeInTheDocument()
     await user.click(await screen.findByRole('button', { name: 'Delete Laptop' }))
     dialog = await screen.findByRole('alertdialog', { name: 'Delete Laptop?' })
     server.set('GET /api/mtls/clients', { body: [] })

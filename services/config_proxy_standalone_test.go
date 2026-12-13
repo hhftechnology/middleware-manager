@@ -90,7 +90,7 @@ func newStandaloneFixture(t *testing.T, routers string) standaloneFixture {
 	if err := cm.SetActiveDataSource("traefik"); err != nil {
 		t.Fatal(err)
 	}
-	f.cp = NewConfigProxy(db, cm, pangolin.URL)
+	f.cp = newProxyAt(t, db, cm, pangolin.URL)
 	f.cp.httpClient = pangolin.Client()
 
 	mustExec(t, f.db, `INSERT INTO middlewares (id, name, type, config) VALUES

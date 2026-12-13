@@ -25,10 +25,6 @@ import (
 // mistake in a document that was never delivered whole.
 const maxUpstreamResponse = 10 << 20
 
-// maxErrorBody caps how much of a failed response is read for the sake of the
-// message. Nothing useful is further in.
-const maxErrorBody = 64 << 10
-
 var (
 	defaultHTTPClient *http.Client
 	httpClientOnce    sync.Once
@@ -138,13 +134,4 @@ func readUpstreamBody(body io.Reader) ([]byte, error) {
 		return nil, fmt.Errorf("the response is larger than the %d byte limit this service reads", maxUpstreamResponse)
 	}
 	return data, nil
-}
-
-// readErrorBody reads as much of a failed response as is worth quoting.
-func readErrorBody(body io.Reader) []byte {
-	data, err := io.ReadAll(io.LimitReader(body, maxErrorBody))
-	if err != nil {
-		return nil
-	}
-	return data
 }

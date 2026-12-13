@@ -40,7 +40,7 @@ func TestServerWarnsAboutFileReferencesOnlyWithoutFileOutput(t *testing.T) {
 			testutil.MustExec(t, db, `INSERT INTO resource_middlewares (resource_id, middleware_id, priority) VALUES ('res-1', 'edge-chain', 100)`)
 
 			srv := NewServer(db, ServerConfig{Port: "0", PangolinURL: upstream.URL, FileConfigEnabled: tt.fileOutput},
-				testutil.NewTestConfigManager(t), filepath.Join(t.TempDir(), "traefik.yml"))
+				testutil.NewTestConfigManagerAt(t, upstream.URL), filepath.Join(t.TempDir(), "traefik.yml"))
 
 			for _, path := range []string{"/api/v1/traefik-config", "/api/traefik-config/status"} {
 				rec := httptest.NewRecorder()

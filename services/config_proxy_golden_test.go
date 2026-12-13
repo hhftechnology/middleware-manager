@@ -46,7 +46,7 @@ func mergedProxy(t *testing.T, upstream string, statements ...string) (map[strin
 	}))
 	defer server.Close()
 
-	cp := NewConfigProxy(db, cm, server.URL)
+	cp := newProxyAt(t, db, cm, server.URL)
 	cp.httpClient = server.Client()
 	config, err := cp.GetMergedConfig(context.Background())
 	if err != nil {
@@ -76,10 +76,14 @@ func decodeJSON(t *testing.T, raw string) map[string]interface{} {
 
 // TestConfigProxyServesPangolinUnchangedWithoutOverrides is the rule this
 // service lives by in Pangolin mode: with no override set by the operator,
-// Traefik receives exactly what Pangolin sent. The fixture is Pangolin
-// 1.28.3's own output, captured from a running instance, with its mutual TLS
-// turned on for one resource and request headers on another; only its shared
-// secret and certificate are replaced by placeholders.
+// Traefik receives exactly what Pangolin sent. The fixture is the response
+// body of Pangolin 1.28.3 (image fosrl/pangolin, revision 3c07287f), read
+// with curl from its /api/v1/traefik-config on 13 Dec 2026, with Pangolin's
+// mutual TLS turned on for resource 1 and a request header on resource 2. The
+// bytes are as served; only the AI gateway's shared secret, which appears
+// twice, is replaced by zeros of the same length. The certificates belong to
+// throwaway test authorities. The byte-for-byte check of the HTTP response is
+// TestTraefikConfigServesPangolinsBytes in api/handlers.
 //
 // Settings that exist but are not an override of a resource are part of the
 // table: a global switch with no resource opted in, a per-resource switch

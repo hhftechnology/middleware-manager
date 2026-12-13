@@ -1,8 +1,11 @@
 package handlers
 
 import (
+	"context"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/hhftechnology/middleware-manager/internal/testutil"
@@ -744,5 +747,45 @@ func TestServiceHandler_GetResourceServiceSurvivesAnUnparsableConfig(t *testing.
 	}
 	if len(config) != 0 {
 		t.Fatalf("expected an empty configuration, got %v", config)
+	}
+}
+
+// A request that has ended writes nothing: its transaction is bound to it.
+func TestWritesStopWithTheirRequest(t *testing.T) {
+	db := testutil.NewTempDB(t)
+	handler := NewServiceHandler(db.DB)
+	seedResource(t, db, "res-1", "active")
+	seedService(t, db, "svc-1")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for _, tc := range []struct {
+		name    string
+		handler http.HandlerFunc
+		path    string
+		body    string
+		id      string
+	}{
+		{"a new service", handler.CreateService, "/api/services", `{"name":"late","type":"loadBalancer","config":{"servers":[{"url":"http://a:80"}]}}`, ""},
+		{"a service assignment", handler.AssignServiceToResource, "/api/resources/res-1/service", `{"service_id":"svc-1"}`, "res-1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequestWithContext(ctx, http.MethodPost, tc.path, strings.NewReader(tc.body))
+			req.Header.Set("Content-Type", "application/json")
+			if tc.id != "" {
+				req.SetPathValue("id", tc.id)
+			}
+			rec := httptest.NewRecorder()
+			tc.handler(rec, req)
+			if rec.Code < 500 {
+				t.Errorf("status = %d, want a failure for an ended request", rec.Code)
+			}
+		})
+	}
+	if n := countRows(t, db, "SELECT COUNT(*) FROM services WHERE name = 'late'"); n != 0 {
+		t.Errorf("services written after the request ended = %d, want 0", n)
+	}
+	if n := countRows(t, db, "SELECT COUNT(*) FROM resource_services WHERE resource_id = 'res-1'"); n != 0 {
+		t.Errorf("assignments written after the request ended = %d, want 0", n)
 	}
 }

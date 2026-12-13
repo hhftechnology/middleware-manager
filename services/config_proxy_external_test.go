@@ -61,7 +61,7 @@ func externalProxySetup(t *testing.T) (*database.DB, *httptest.Server) {
 // and only on the resource it was attached to.
 func TestConfigProxyAttachesNativeMiddlewares(t *testing.T) {
 	db, server := externalProxySetup(t)
-	cp := NewConfigProxy(db, newTestConfigManager(t), server.URL)
+	cp := newProxyAt(t, db, newTestConfigManager(t), server.URL)
 	cp.httpClient = server.Client()
 
 	config, err := cp.GetMergedConfig(context.Background())
@@ -105,7 +105,7 @@ func TestConfigProxyRefusesAnIncompleteNativeList(t *testing.T) {
 			db, server := externalProxySetup(t)
 			faulty, faults := faultdb.Wrap(t, db)
 			tt.fault(faults)
-			cp := NewConfigProxy(faulty, newTestConfigManager(t), server.URL)
+			cp := newProxyAt(t, faulty, newTestConfigManager(t), server.URL)
 			cp.httpClient = server.Client()
 
 			if _, err := cp.fetchResourceData(); err == nil || !strings.Contains(err.Error(), tt.wantErr) {

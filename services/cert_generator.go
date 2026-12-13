@@ -211,14 +211,21 @@ func (cg *CertGenerator) GetClient(id string) (*models.MTLSClient, error) {
 func (cg *CertGenerator) GetClientP12(id string) ([]byte, string, error) {
 	var p12Data []byte
 	var name string
+	var revoked int
 
-	err := cg.db.QueryRow(`SELECT p12, name FROM mtls_clients WHERE id = ?`, id).Scan(&p12Data, &name)
+	err := cg.db.QueryRow(`SELECT p12, name, revoked FROM mtls_clients WHERE id = ?`, id).Scan(&p12Data, &name, &revoked)
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to get client P12: %w", err)
+	}
+	if revoked == 1 {
+		return nil, name, ErrClientRevoked
 	}
 
 	return p12Data, name, nil
 }
+
+// ErrClientRevoked is returned for the download of a revoked certificate.
+var ErrClientRevoked = errors.New("the client certificate is revoked")
 
 // RevokeClient marks a client certificate as revoked
 func (cg *CertGenerator) RevokeClient(id string) error {
@@ -254,31 +261,43 @@ func (cg *CertGenerator) DeleteClient(id string) error {
 
 // WriteCACertToFilesystem writes the CA certificate to the filesystem for Traefik
 func (cg *CertGenerator) WriteCACertToFilesystem(basePath string, caCertPEM []byte) error {
-	// A stored path is checked again here, because one saved before the guard
-	// existed, or under a different root, must not be written to either.
+	_, err := cg.writeCA(basePath, caCertPEM)
+	return err
+}
+
+// writeCA writes the CA certificate as ca/ca.crt under basePath and returns
+// the path Traefik reads it from. A stored path is checked again here, because
+// one saved before the guard existed, or under a different root, must not be
+// written to either. Every directory and file is then made through an os.Root
+// opened at the certificates root, so a link under it, even one planted after
+// the check, cannot carry the write outside.
+func (cg *CertGenerator) writeCA(basePath string, caCertPEM []byte) (string, error) {
 	basePath, err := cg.certsDir(basePath)
 	if err != nil {
-		return err
+		return "", err
+	}
+	rel, err := util.RootRelative(cg.certsRoot, basePath)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrCertsPathRefused, err)
+	}
+	root, err := os.OpenRoot(cg.certsRoot)
+	if err != nil {
+		return "", fmt.Errorf("failed to open the certificates folder: %w", err)
+	}
+	defer root.Close()
+
+	for _, dir := range []string{"ca", "clients"} {
+		if err := root.MkdirAll(filepath.Join(rel, dir), 0o755); err != nil {
+			return "", fmt.Errorf("failed to create the %s folder: %w", dir, err)
+		}
+	}
+	if err := util.WriteFileAtomic(root, filepath.Join(rel, "ca", "ca.crt"), caCertPEM, 0o644); err != nil {
+		return "", fmt.Errorf("failed to write CA certificate: %w", err)
 	}
 
-	caDir := filepath.Join(basePath, "ca")
-	if err := os.MkdirAll(caDir, 0755); err != nil {
-		return fmt.Errorf("failed to create CA directory: %w", err)
-	}
-
-	clientsDir := filepath.Join(basePath, "clients")
-	if err := os.MkdirAll(clientsDir, 0755); err != nil {
-		return fmt.Errorf("failed to create clients directory: %w", err)
-	}
-
-	// Write CA certificate
-	certPath := filepath.Join(caDir, "ca.crt")
-	if err := os.WriteFile(certPath, caCertPEM, 0644); err != nil {
-		return fmt.Errorf("failed to write CA certificate: %w", err)
-	}
-
+	certPath := filepath.Join(basePath, "ca", "ca.crt")
 	slog.Info("mTLS CA certificate written", "file", certPath)
-	return nil
+	return certPath, nil
 }
 
 // GetClientCount returns the number of client certificates
@@ -294,16 +313,43 @@ func (cg *CertGenerator) GetClientCount() (int, error) {
 // UpdateCertsBasePath updates the base path for certificates
 // and returns the path as stored: cleaned and resolved inside the permitted
 // root. A path outside it is refused with ErrCertsPathRefused.
+//
+// With a CA in place, its certificate is written under the new folder first,
+// and the folder and the certificate's path, which Traefik reads, are then
+// saved together. If the write fails nothing is saved, so Traefik keeps
+// reading the file it has.
 func (cg *CertGenerator) UpdateCertsBasePath(ctx context.Context, basePath string) (string, error) {
 	dir, err := cg.certsDir(basePath)
 	if err != nil {
 		return "", err
 	}
-	_, err = cg.db.ExecContext(ctx, `
-		UPDATE mtls_config SET certs_base_path = ?, updated_at = ? WHERE id = 1
-	`, dir, time.Now())
+	config, err := cg.GetConfig()
+	if err != nil {
+		return "", err
+	}
+	if !config.HasCA {
+		if _, err := cg.db.ExecContext(ctx, `
+			UPDATE mtls_config SET certs_base_path = ?, updated_at = ? WHERE id = 1
+		`, dir, time.Now()); err != nil {
+			return "", fmt.Errorf("failed to update certs base path: %w", err)
+		}
+		return dir, nil
+	}
+
+	certPath, err := cg.writeCA(dir, []byte(config.CACert))
+	if err != nil {
+		return "", fmt.Errorf("the CA certificate could not be written under the new folder, so the folder was not changed: %w", err)
+	}
+	// The CA is matched as well, so a CA made or removed in the meantime is
+	// not given a path written for the one before it.
+	result, err := cg.db.ExecContext(ctx, `
+		UPDATE mtls_config SET certs_base_path = ?, ca_cert_path = ?, updated_at = ? WHERE id = 1 AND ca_cert = ?
+	`, dir, certPath, time.Now(), config.CACert)
 	if err != nil {
 		return "", fmt.Errorf("failed to update certs base path: %w", err)
+	}
+	if n, _ := result.RowsAffected(); n == 0 {
+		return "", errors.New("the certificate authority changed while the folder was being moved; try again")
 	}
 	return dir, nil
 }

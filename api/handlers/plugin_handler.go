@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/hhftechnology/middleware-manager/internal/httpjson"
@@ -24,7 +25,12 @@ type PluginHandler struct {
 	DB                      *sql.DB
 	TraefikStaticConfigPath string
 	ConfigManager           *services.ConfigManager
-	pluginFetcher           *services.PluginFetcher
+
+	// staticMu guards TraefikStaticConfigPath and is held across each read,
+	// edit and write of the file it names, so two changes made at once cannot
+	// both start from the same file and lose one of them.
+	staticMu      sync.Mutex
+	pluginFetcher *services.PluginFetcher
 
 	// reads keeps a source that stays unreadable from writing the same
 	// warning each time the plugins screen is opened.
@@ -243,6 +249,8 @@ func (h *PluginHandler) mergeWithLocalConfig(apiPlugins []models.PluginResponse,
 
 // getLocalInstalledPlugins reads the Traefik static config and returns installed plugins
 func (h *PluginHandler) getLocalInstalledPlugins() (map[string]map[string]interface{}, error) {
+	h.staticMu.Lock()
+	defer h.staticMu.Unlock()
 	if h.TraefikStaticConfigPath == "" {
 		return nil, errors.New("static configuration path for Traefik is not set")
 	}

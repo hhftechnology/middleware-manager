@@ -56,7 +56,7 @@ func (h *ServiceHandler) AssignServiceToResource(w http.ResponseWriter, r *http.
 	}
 
 	// Insert or update the resource service relationship using a transaction
-	tx, err := h.DB.Begin()
+	tx, err := h.DB.BeginTx(r.Context(), nil)
 	if err != nil {
 		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("beginning transaction: %w", err))
 		return
@@ -109,7 +109,7 @@ func (h *ServiceHandler) RemoveServiceFromResource(w http.ResponseWriter, r *htt
 	}
 
 	// Delete the relationship using a transaction
-	tx, err := h.DB.Begin()
+	tx, err := h.DB.BeginTx(r.Context(), nil)
 	if err != nil {
 		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("beginning transaction: %w", err))
 		return

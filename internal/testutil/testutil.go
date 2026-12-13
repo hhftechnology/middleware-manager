@@ -46,6 +46,22 @@ func NewTestConfigManager(t *testing.T) *services.ConfigManager {
 	return cm
 }
 
+// NewTestConfigManagerAt returns a config manager whose Pangolin data source
+// points at url, which is where the config proxy fetches from.
+func NewTestConfigManagerAt(t *testing.T, url string) *services.ConfigManager {
+	t.Helper()
+	cm := NewTestConfigManager(t)
+	ds, err := cm.GetDataSource("pangolin")
+	if err != nil {
+		t.Fatalf("reading the Pangolin data source: %v", err)
+	}
+	ds.URL = url
+	if err := cm.UpdateDataSource("pangolin", ds); err != nil {
+		t.Fatalf("pointing the Pangolin data source at %s: %v", url, err)
+	}
+	return cm
+}
+
 // NewRequest returns a request for a handler under test and the recorder its
 // response is written to. Path parameters are set on the request with
 // SetPathValue, as the server's router would set them.

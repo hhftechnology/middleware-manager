@@ -13,6 +13,8 @@
 package logging
 
 import (
+	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"regexp"
@@ -95,20 +97,77 @@ func replaceAttr(_ []string, a slog.Attr) slog.Attr {
 	if isSecretKey(a.Key) {
 		return slog.String(a.Key, redactedMarker)
 	}
-	if a.Value.Kind() == slog.KindString {
+	switch a.Value.Kind() {
+	case slog.KindString:
 		if scrubbed := Scrub(a.Value.String()); scrubbed != a.Value.String() {
 			return slog.String(a.Key, scrubbed)
+		}
+	case slog.KindAny:
+		// An error or anything else that prints itself is turned into its
+		// text here, so the same scrubbing applies: the handler would print
+		// it unscrubbed otherwise.
+		switch v := a.Value.Any().(type) {
+		case error:
+			return slog.String(a.Key, Scrub(v.Error()))
+		case fmt.Stringer:
+			return slog.String(a.Key, Scrub(v.String()))
 		}
 	}
 	return a
 }
 
+// requestIDKey is where a request's id is kept on its context.
+type requestIDKey struct{}
+
+// WithRequestID returns a context carrying a request's id.
+func WithRequestID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, requestIDKey{}, id)
+}
+
+// RequestIDFrom reads the id a context's request was given, if it has one.
+func RequestIDFrom(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	id, _ := ctx.Value(requestIDKey{}).(string)
+	return id
+}
+
+// requestIDHandler adds request_id to a line logged with a request's context,
+// so every line a request causes can be found by the id its caller was given.
+type requestIDHandler struct {
+	slog.Handler
+}
+
+func (h requestIDHandler) Handle(ctx context.Context, record slog.Record) error {
+	if id := RequestIDFrom(ctx); id != "" {
+		named := false
+		record.Attrs(func(a slog.Attr) bool {
+			named = a.Key == "request_id"
+			return !named
+		})
+		if !named {
+			record = record.Clone()
+			record.AddAttrs(slog.String("request_id", id))
+		}
+	}
+	return h.Handler.Handle(ctx, record)
+}
+
+func (h requestIDHandler) WithAttrs(attrs []slog.Attr) slog.Handler {
+	return requestIDHandler{h.Handler.WithAttrs(attrs)}
+}
+
+func (h requestIDHandler) WithGroup(name string) slog.Handler {
+	return requestIDHandler{h.Handler.WithGroup(name)}
+}
+
 // NewHandler returns the handler every log line goes through.
 func NewHandler(w io.Writer, level slog.Level) slog.Handler {
-	return slog.NewTextHandler(w, &slog.HandlerOptions{
+	return requestIDHandler{slog.NewTextHandler(w, &slog.HandlerOptions{
 		Level:       level,
 		ReplaceAttr: replaceAttr,
-	})
+	})}
 }
 
 // ParseLevel reads the value of LOG_LEVEL. An unrecognised value is reported

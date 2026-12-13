@@ -29,8 +29,10 @@ var errOutsideRoot = errors.New("resolved path is outside the UI root")
 type staticFileServer struct {
 	// root is absolute and cleaned, so prefix containment is meaningful.
 	root string
-	// index is the absolute path of the SPA entry document.
-	index string
+	// files is the root opened as an os.Root. Every file is opened through
+	// it, so a link swapped in after resolve checked a path still cannot
+	// reach outside the root.
+	files *os.Root
 }
 
 // newStaticFileServer prepares a server for the directory at uiPath. It fails
@@ -53,11 +55,18 @@ func newStaticFileServer(uiPath string) (*staticFileServer, error) {
 	if !stat.IsDir() {
 		return nil, errors.New("UI path is not a directory: " + root)
 	}
-	index := filepath.Join(root, "index.html")
-	if _, err := os.Stat(index); err != nil {
+	files, err := os.OpenRoot(root)
+	if err != nil {
 		return nil, err
 	}
-	return &staticFileServer{root: root, index: index}, nil
+	s := &staticFileServer{root: root, files: files}
+	// The entry document is checked like any other file: one that is a link
+	// out of the root is a misconfiguration, not something to serve.
+	if _, err := s.resolve("/index.html"); err != nil {
+		_ = files.Close()
+		return nil, err
+	}
+	return s, nil
 }
 
 // resolve maps a request path to a file inside the root.
@@ -114,8 +123,15 @@ func (s *staticFileServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.serveFile(w, r, file)
 		return
 	}
-	// Anything unresolved that is not a real file is a client-side route.
-	s.serveFile(w, r, s.index)
+	// Anything unresolved that is not a real file is a client-side route. The
+	// entry document goes through the same resolver, so it is held to the
+	// same containment as a file asked for by name.
+	index, err := s.resolve("/index.html")
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	s.serveFile(w, r, index)
 }
 
 // serveFile writes an already-resolved file.
@@ -128,7 +144,12 @@ func (s *staticFileServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // settled by resolve, so the only job left here is to write bytes, with the
 // content type, modification time and range handling ServeContent provides.
 func (s *staticFileServer) serveFile(w http.ResponseWriter, r *http.Request, name string) {
-	f, err := os.Open(name)
+	rel, err := filepath.Rel(s.root, name)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	f, err := s.files.Open(rel)
 	if err != nil {
 		http.NotFound(w, r)
 		return

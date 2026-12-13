@@ -136,10 +136,32 @@ func (s *mergeState) sortedWarnings() []ProxyWarning {
 	return out
 }
 
+// defaultTLSOption is the TLS option Traefik gives a TLS router that names
+// none. When the upstream declares it, such a router is using the upstream's
+// settings, client certificates included, even though it names no option.
+const defaultTLSOption = "default"
+
+// effectiveTLSOption names the TLS option a router's TLS block is actually
+// served with, and whether the upstream owns it. A router that names no
+// option inherits the upstream's "default" when the upstream declares one.
+func (s *mergeState) effectiveTLSOption(tlsConfig map[string]interface{}) (name string, upstream bool) {
+	name, _ = tlsConfig["options"].(string)
+	if name == "" {
+		name = defaultTLSOption
+		if _, declared := s.upstream[objectKindTLSOption][name]; !declared {
+			return "", false
+		}
+	}
+	_, upstream = s.upstream[objectKindTLSOption][name]
+	return name, upstream
+}
+
 // routerTLSBlock says why this service may not choose a router's TLS options,
-// or returns "" when it may: the router uses TLS and the upstream named no
-// option for it. A router whose options the upstream chose keeps them, and
-// Pangolin's mutual TLS in particular is never replaced or weakened.
+// or returns "" when it may: the router uses TLS, and the option it is served
+// with, named or inherited, is not one the upstream declared. A router whose
+// options the upstream chose keeps them, and Pangolin's mutual TLS in
+// particular is never replaced or weakened, even when the option's name looks
+// like one of this service's.
 func (s *mergeState) routerTLSBlock(config *ProxiedTraefikConfig, router map[string]interface{}) (code, message string) {
 	raw, present := router["tls"]
 	if !present {
@@ -149,11 +171,14 @@ func (s *mergeState) routerTLSBlock(config *ProxiedTraefikConfig, router map[str
 	if !ok {
 		return warnUpstreamTLS, "Pangolin set this router's TLS in a form this service does not change, so mutual TLS and hardened TLS are not applied."
 	}
-	current, _ := tlsConfig["options"].(string)
-	if current == "" || current == mtlsVerifyOption || current == tlsHardenedOption {
+	current, upstream := s.effectiveTLSOption(tlsConfig)
+	if current == "" {
 		return "", ""
 	}
-	if s.upstreamClientAuth(config, current) {
+	if !upstream && (current == mtlsVerifyOption || current == tlsHardenedOption) {
+		return "", ""
+	}
+	if upstream && s.upstreamClientAuth(config, current) {
 		return warnPangolinMTLS, fmt.Sprintf("Pangolin's mutual TLS is on for this resource (TLS option %q), so its TLS settings are left as Pangolin set them and this service's mutual TLS and hardened TLS are not applied.", current)
 	}
 	return warnUpstreamTLS, fmt.Sprintf("The router already uses the TLS option %q from Pangolin, so this service's mutual TLS and hardened TLS are not applied.", current)
@@ -166,7 +191,7 @@ func (s *mergeState) upstreamClientAuth(config *ProxiedTraefikConfig, option str
 	if _, upstream := s.upstream[objectKindTLSOption][option]; !upstream {
 		return false
 	}
-	settings, ok := config.TLS.Options[option].(map[string]interface{})
+	settings, ok := tlsOptionSettings(config.TLS.Options[option])
 	if !ok {
 		return false
 	}
@@ -174,15 +199,17 @@ func (s *mergeState) upstreamClientAuth(config *ProxiedTraefikConfig, option str
 	return clientAuth
 }
 
-// notePangolinMTLS records the resource when its router uses Pangolin's own
-// mutual TLS. It runs for every resource, so the screen can say a setting
-// will not apply before anyone turns it on.
+// notePangolinMTLS records the resource when its router is served with
+// Pangolin's own mutual TLS, by name or through the inherited default. It
+// runs for every resource, so the screen can say a setting will not apply
+// before anyone turns it on, and it decides with the same rule the merge
+// uses.
 func (s *mergeState) notePangolinMTLS(config *ProxiedTraefikConfig, resourceID string, router map[string]interface{}) {
 	tlsConfig, ok := router["tls"].(map[string]interface{})
 	if !ok {
 		return
 	}
-	if option, _ := tlsConfig["options"].(string); option != "" && s.upstreamClientAuth(config, option) {
+	if option, upstream := s.effectiveTLSOption(tlsConfig); upstream && s.upstreamClientAuth(config, option) {
 		s.pangolinMTLS[resourceID] = struct{}{}
 	}
 }

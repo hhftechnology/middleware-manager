@@ -237,7 +237,7 @@ test('set up mutual TLS: authority, client certificate, default rules, a resourc
 
   await open(page, '/security/mtls', 'Security')
   await pressAndConfirm(page, 'Revoke Laptop', 'Revoke Laptop?', 'Revoke certificate')
-  await confirmed(page, 'Laptop revoked')
+  await confirmed(page, 'Laptop marked revoked')
   await expect(row.getByText('Revoked')).toBeVisible()
   await expect(row.getByRole('link', { name: 'Download Laptop' })).toHaveCount(0)
   await pressAndConfirm(page, 'Delete Laptop', 'Delete Laptop?', 'Delete certificate')

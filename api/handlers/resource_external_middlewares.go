@@ -59,7 +59,7 @@ func (h *ResourceHandler) AssignExternalMiddleware(w http.ResponseWriter, r *htt
 	}
 
 	// Insert or update using a transaction
-	tx, err := h.DB.Begin()
+	tx, err := h.DB.BeginTx(r.Context(), nil)
 	if err != nil {
 		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("beginning transaction: %w", err))
 		return
@@ -115,7 +115,7 @@ func (h *ResourceHandler) RemoveExternalMiddleware(w http.ResponseWriter, r *htt
 		return
 	}
 
-	tx, err := h.DB.Begin()
+	tx, err := h.DB.BeginTx(r.Context(), nil)
 	if err != nil {
 		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("beginning transaction: %w", err))
 		return

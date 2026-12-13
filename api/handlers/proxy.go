@@ -1,6 +1,9 @@
 package handlers
 
 import (
+	"bytes"
+	"encoding/json"
+	"log/slog"
 	"net/http"
 
 	apierrors "github.com/hhftechnology/middleware-manager/api/errors"
@@ -36,9 +39,30 @@ func (h *ProxyHandler) GetTraefikConfig(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// Return the merged configuration
-	// Traefik expects a JSON response with http, tcp, udp, tls sections
-	httpjson.Write(w, http.StatusOK, config)
+	// Traefik expects a JSON response with http, tcp, udp, tls sections.
+	writeTraefikConfig(w, config)
+}
+
+// writeTraefikConfig sends the configuration Traefik reads. When nothing was
+// changed it is Pangolin's response byte for byte. Otherwise it is encoded
+// without HTML escaping, so a rule's && reaches Traefik as written.
+func writeTraefikConfig(w http.ResponseWriter, config *services.ProxiedTraefikConfig) {
+	body, ok := config.Verbatim()
+	if !ok {
+		var buf bytes.Buffer
+		enc := json.NewEncoder(&buf)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(config); err != nil {
+			slog.Error("the Traefik configuration could not be encoded", "error", err)
+			httpjson.Write(w, http.StatusInternalServerError, map[string]string{
+				"message": "The Traefik configuration could not be encoded. See the service log for the reason."})
+			return
+		}
+		body = bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
+	}
+	w.Header().Set("Content-Type", httpjson.ContentType)
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(body)
 }
 
 // InvalidateCache forces the proxy to fetch fresh configuration

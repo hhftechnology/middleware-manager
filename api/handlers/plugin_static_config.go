@@ -3,7 +3,7 @@ package handlers
 import (
 	"errors"
 	"fmt"
-	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -18,22 +18,26 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// staticConfigExtensions are the formats Traefik reads a static configuration
-// from. Containment alone would still allow a caller to overwrite any file in
-// the configured directory, so the name has to look like a configuration file
-// as well.
-var staticConfigExtensions = []string{".yml", ".yaml", ".toml"}
+// staticConfigExtensions are the static configuration formats this handler
+// reads and writes. Containment alone would still allow a caller to overwrite
+// any file in the configured directory, so the name has to look like a
+// configuration file as well. TOML is left out: the file is parsed and written
+// as YAML, which would turn a TOML file into one Traefik cannot read.
+var staticConfigExtensions = []string{".yml", ".yaml"}
 
 // GetTraefikStaticConfigPath returns the current Traefik static config path
 func (h *PluginHandler) GetTraefikStaticConfigPath(w http.ResponseWriter, r *http.Request) {
-	if h.TraefikStaticConfigPath == "" {
+	h.staticMu.Lock()
+	path := h.TraefikStaticConfigPath
+	h.staticMu.Unlock()
+	if path == "" {
 		httpjson.Write(w, http.StatusOK, map[string]interface{}{
 			"path":    "",
 			"message": "Traefik static config path is not currently set.",
 		})
 		return
 	}
-	httpjson.Write(w, http.StatusOK, map[string]interface{}{"path": h.TraefikStaticConfigPath})
+	httpjson.Write(w, http.StatusOK, map[string]interface{}{"path": path})
 }
 
 // UpdatePathBody defines the request body for updating config path
@@ -57,8 +61,10 @@ func (h *PluginHandler) UpdateTraefikStaticConfigPath(w http.ResponseWriter, r *
 		return
 	}
 
+	h.staticMu.Lock()
 	oldPath := h.TraefikStaticConfigPath
 	h.TraefikStaticConfigPath = cleanPath
+	h.staticMu.Unlock()
 	slog.Info("Traefik static configuration path changed", "from", oldPath, "to", cleanPath)
 
 	httpjson.Write(w, http.StatusOK, map[string]interface{}{
@@ -91,8 +97,33 @@ func (h *PluginHandler) resolveStaticConfigPath(candidate string) (string, error
 	return resolved, nil
 }
 
+// openStaticConfig opens the configured directory as an os.Root and returns
+// filePath relative to it. Every read and write of the static configuration
+// goes through that root, so a link planted in the directory, at the file or
+// at a backup or temporary name, cannot carry it outside.
+func (h *PluginHandler) openStaticConfig(filePath string) (*os.Root, string, error) {
+	resolved, err := h.resolveStaticConfigPath(filePath)
+	if err != nil {
+		return nil, "", fmt.Errorf("refusing a path outside the configured directory: %w", err)
+	}
+	name, err := util.RootRelative(h.staticConfigRoot, resolved)
+	if err != nil {
+		return nil, "", err
+	}
+	root, err := os.OpenRoot(h.staticConfigRoot)
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to open the configuration directory: %w", err)
+	}
+	return root, name, nil
+}
+
 func (h *PluginHandler) readTraefikStaticConfig(filePath string) (map[string]interface{}, error) {
-	yamlFile, err := os.ReadFile(filePath)
+	root, name, err := h.openStaticConfig(filePath)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	yamlFile, err := root.ReadFile(name)
 	if err != nil {
 		return nil, err
 	}
@@ -104,48 +135,58 @@ func (h *PluginHandler) readTraefikStaticConfig(filePath string) (map[string]int
 	return config, nil
 }
 
+// writeTraefikStaticConfig backs the file up, then replaces it with config.
+// The caller holds staticMu across its read, edit and this write, so two
+// changes cannot both read the same file and lose one of them.
 func (h *PluginHandler) writeTraefikStaticConfig(filePath string, config map[string]interface{}) error {
 	// Checked again at the write itself, not only where the path was accepted.
 	// Every caller passes h.TraefikStaticConfigPath, which the update endpoint
 	// already confines, but this is the function that does the writing and a
 	// future caller may not have gone through that endpoint.
-	if _, err := h.resolveStaticConfigPath(filePath); err != nil {
-		return fmt.Errorf("refusing to write outside the configured directory: %w", err)
+	root, name, err := h.openStaticConfig(filePath)
+	if err != nil {
+		return err
 	}
+	defer root.Close()
 
-	original, _ := os.ReadFile(filePath)
+	original, readErr := root.ReadFile(name)
 	updatedYaml, err := marshalStaticConfig(original, config)
 	if err != nil {
 		return fmt.Errorf("failed to prepare updated Traefik configuration: %w", err)
 	}
 
-	// Create backup
-	backupPath := filePath + ".bak." + time.Now().Format("20060102150405")
-	if err := copyFile(filePath, backupPath); err != nil {
-		slog.Warn("the Traefik static configuration could not be backed up before it was changed; check that its folder is writable", "error", err)
-	} else {
-		slog.Info("the Traefik static configuration was backed up", "file", backupPath)
+	dir, base := filepath.Dir(name), filepath.Base(name)
+	switch {
+	case readErr == nil:
+		// The backup and the temporary file get new names that must not
+		// exist yet, so nothing already there, a link included, is written
+		// through.
+		backup, err := util.WriteNew(root, dir, base+".bak."+time.Now().Format("20060102150405")+".%s", original, 0o644)
+		if err != nil {
+			slog.Warn("the Traefik static configuration could not be backed up before it was changed; check that its folder is writable", "error", err)
+		} else {
+			slog.Info("the Traefik static configuration was backed up", "file", filepath.Join(h.staticConfigRoot, backup))
+		}
+	case !errors.Is(readErr, fs.ErrNotExist):
+		slog.Warn("the Traefik static configuration could not be read for a backup before it was changed", "error", readErr)
 	}
 
-	// Write to temp file first
-	tempFile := filePath + ".tmp"
-	if err := os.WriteFile(tempFile, updatedYaml, 0644); err != nil {
-		_ = os.Remove(tempFile)
+	tempFile, err := util.WriteNew(root, dir, base+".tmp.%s", updatedYaml, 0o644)
+	if err != nil {
 		return fmt.Errorf("failed to write configuration: %w", err)
 	}
+	defer func() { _ = root.Remove(tempFile) }()
 
 	// Atomic rename
-	if err := renameFile(tempFile, filePath); err != nil {
+	if err := renameFile(root, tempFile, name); err != nil {
 		if !errors.Is(err, syscall.EBUSY) && !errors.Is(err, syscall.EXDEV) {
-			_ = os.Remove(tempFile)
 			return fmt.Errorf("failed to finalize configuration: %w", err)
 		}
 		// A file bind-mounted on its own (a volume such as
 		// ./traefik.yml:/etc/traefik/traefik.yml) cannot be replaced by a
 		// rename, so it is rewritten where it stands. The backup above is
 		// the way back if that write is cut short.
-		defer func() { _ = os.Remove(tempFile) }()
-		if err := writeInPlace(filePath, updatedYaml); err != nil {
+		if err := writeInPlace(root, name, updatedYaml); err != nil {
 			return fmt.Errorf("failed to write configuration in place: %w", err)
 		}
 		slog.Debug("the Traefik static configuration is mounted as a single file, so it was rewritten in place", "file", filePath)
@@ -154,14 +195,16 @@ func (h *PluginHandler) writeTraefikStaticConfig(filePath string, config map[str
 	return nil
 }
 
-// renameFile is os.Rename, replaceable in tests to stand for a mount that
-// refuses a rename.
-var renameFile = os.Rename
+// renameFile is os.Root.Rename, replaceable in tests to stand for a mount
+// that refuses a rename.
+var renameFile = func(root *os.Root, oldName, newName string) error {
+	return root.Rename(oldName, newName)
+}
 
 // writeInPlace truncates and rewrites an existing file, keeping its inode,
 // so a file bind-mounted on its own stays the one the mount shows.
-func writeInPlace(filePath string, data []byte) error {
-	f, err := os.OpenFile(filePath, os.O_WRONLY|os.O_TRUNC, 0)
+func writeInPlace(root *os.Root, name string, data []byte) error {
+	f, err := root.OpenFile(name, os.O_WRONLY|os.O_TRUNC, 0)
 	if err != nil {
 		return err
 	}
@@ -226,24 +269,4 @@ func configuredPluginKey(plugins map[string]interface{}, moduleName string) (str
 		}
 	}
 	return "", false
-}
-
-func copyFile(src, dst string) error {
-	sourceFile, err := os.Open(src)
-	if err != nil {
-		return fmt.Errorf("could not open source file %s: %w", src, err)
-	}
-	defer sourceFile.Close()
-
-	destinationFile, err := os.Create(dst)
-	if err != nil {
-		return fmt.Errorf("could not create destination file %s: %w", dst, err)
-	}
-	defer destinationFile.Close()
-
-	_, err = io.Copy(destinationFile, sourceFile)
-	if err != nil {
-		return fmt.Errorf("could not copy content: %w", err)
-	}
-	return destinationFile.Sync()
 }

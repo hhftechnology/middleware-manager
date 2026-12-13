@@ -75,11 +75,7 @@ func (cp *ConfigProxy) applyResourceOverrides(config *ProxiedTraefikConfig, stat
 		}
 
 		// Build a combined list of internal + external middlewares sorted by priority
-		type middlewareEntry struct {
-			Name     string
-			Priority int
-		}
-		var allAssigned []middlewareEntry
+		var allAssigned []assignedMiddleware
 		for _, mw := range resource.Middlewares {
 			// The router must name the middleware the way the configuration
 			// declares it, which is the sanitised id. Naming it by its display
@@ -96,15 +92,12 @@ func (cp *ConfigProxy) applyResourceOverrides(config *ProxiedTraefikConfig, stat
 				// upstream's middleware in place of the one assigned.
 				continue
 			}
-			allAssigned = append(allAssigned, middlewareEntry{Name: objectName, Priority: mw.Priority})
+			allAssigned = append(allAssigned, assignedMiddleware{Name: objectName, Priority: mw.Priority})
 		}
 		for _, ext := range resource.ExternalMiddlewares {
-			allAssigned = append(allAssigned, middlewareEntry(ext))
+			allAssigned = append(allAssigned, assignedMiddleware{Name: ext.Name, Priority: ext.Priority, External: true})
 		}
-		// Sort by priority (highest first) for consistent ordering
-		sort.SliceStable(allAssigned, func(i, j int) bool {
-			return allAssigned[i].Priority > allAssigned[j].Priority
-		})
+		sortAssigned(allAssigned)
 
 		// Add all assigned middlewares (internal by ID, external by name)
 		for _, entry := range allAssigned {
@@ -290,4 +283,31 @@ func secureHeadersMiddleware(resource *resourceData, securityCfg *securityConfig
 			"customResponseHeaders": customResponseHeaders,
 		},
 	}
+}
+
+// assignedMiddleware is a middleware assigned to a resource, made here or
+// named from another provider (External).
+type assignedMiddleware struct {
+	Name     string
+	Priority int
+	External bool
+}
+
+// sortAssigned puts a resource's assigned middlewares in the order they run:
+// the highest priority first. Equal priorities used to keep the order the
+// database returned them in, which can change, so an authentication step and
+// a header middleware could swap places between two builds. A tie now puts
+// the middlewares made here before those from other providers, then sorts by
+// name, so the same assignments always give the same chain.
+func sortAssigned(list []assignedMiddleware) {
+	sort.SliceStable(list, func(i, j int) bool {
+		a, b := list[i], list[j]
+		if a.Priority != b.Priority {
+			return a.Priority > b.Priority
+		}
+		if a.External != b.External {
+			return !a.External
+		}
+		return a.Name < b.Name
+	})
 }

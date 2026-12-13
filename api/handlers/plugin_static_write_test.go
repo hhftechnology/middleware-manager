@@ -2,11 +2,16 @@ package handlers
 
 import (
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // TestWriteTraefikStaticConfigOnASingleFileMount checks the write when the
@@ -41,7 +46,7 @@ func TestWriteTraefikStaticConfigOnASingleFileMount(t *testing.T) {
 			}
 			was := inode()
 			old := renameFile
-			renameFile = func(string, string) error { return tt.renameErr }
+			renameFile = func(*os.Root, string, string) error { return tt.renameErr }
 			t.Cleanup(func() { renameFile = old })
 
 			handler := NewPluginHandler(nil, path, nil)
@@ -73,8 +78,8 @@ func TestWriteTraefikStaticConfigOnASingleFileMount(t *testing.T) {
 					t.Error("the file was replaced, not rewritten where it stands")
 				}
 			}
-			if _, err := os.Stat(path + ".tmp"); !os.IsNotExist(err) {
-				t.Errorf("the temporary file was left behind (%v)", err)
+			if left, _ := filepath.Glob(path + ".tmp*"); len(left) != 0 {
+				t.Errorf("the temporary file was left behind: %v", left)
 			}
 		})
 	}
@@ -82,7 +87,92 @@ func TestWriteTraefikStaticConfigOnASingleFileMount(t *testing.T) {
 
 // TestWriteInPlaceReportsAFileItCannotOpen covers the fallback's own failure.
 func TestWriteInPlaceReportsAFileItCannotOpen(t *testing.T) {
-	if err := writeInPlace(filepath.Join(t.TempDir(), "missing", "traefik.yml"), []byte("x")); err == nil {
+	root, err := os.OpenRoot(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := writeInPlace(root, filepath.Join("missing", "traefik.yml"), []byte("x")); err == nil {
 		t.Fatal("writeInPlace() = nil for a file that does not exist")
+	}
+}
+
+// TestStaticConfigWriteDoesNotFollowLinks covers links planted in the
+// configured directory: at the old backup and temporary names, which are no
+// longer used, and at the file itself pointing outside. Nothing is written
+// outside the directory.
+func TestStaticConfigWriteDoesNotFollowLinks(t *testing.T) {
+	dir := t.TempDir()
+	outside := t.TempDir()
+	path := filepath.Join(dir, "traefik.yml")
+	if err := os.WriteFile(path, []byte("entryPoints: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"traefik.yml.tmp", "traefik.yml.bak." + time.Now().Format("20060102150405")} {
+		if err := os.Symlink(filepath.Join(outside, name), filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	handler := NewPluginHandler(nil, path, nil)
+	plugins := map[string]interface{}{"experimental": map[string]interface{}{"plugins": map[string]interface{}{
+		"geoblock": map[string]interface{}{"moduleName": "github.com/PascalMinder/geoblock", "version": "v0.3.3"},
+	}}}
+	if err := handler.writeTraefikStaticConfig(path, plugins); err != nil {
+		t.Fatalf("writeTraefikStaticConfig() error = %v", err)
+	}
+	if entries, _ := os.ReadDir(outside); len(entries) != 0 {
+		t.Fatalf("files were written outside the directory: %v", entries)
+	}
+
+	// The file itself a link out of the directory: refused, and the target
+	// is not touched.
+	target := filepath.Join(outside, "elsewhere.yml")
+	if err := os.WriteFile(target, []byte("kept\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	linked := filepath.Join(dir, "linked.yml")
+	if err := os.Symlink(target, linked); err != nil {
+		t.Fatal(err)
+	}
+	if err := handler.writeTraefikStaticConfig(linked, plugins); err == nil {
+		t.Error("writeTraefikStaticConfig() through a link out of the directory = nil error, want it refused")
+	}
+	if raw, _ := os.ReadFile(target); string(raw) != "kept\n" {
+		t.Errorf("the file outside the directory changed: %q", raw)
+	}
+}
+
+// TestConcurrentPluginInstallsKeepEveryChange installs several plugins at
+// once. Each read, edit and write holds the same lock, so every plugin is in
+// the file at the end.
+func TestConcurrentPluginInstallsKeepEveryChange(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "traefik.yml")
+	if err := os.WriteFile(path, []byte("entryPoints: {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	handler := NewPluginHandler(nil, path, nil)
+	const installs = 8
+	var wg sync.WaitGroup
+	for i := range installs {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			body := fmt.Sprintf(`{"moduleName":"github.com/example/plugin%d","version":"v1.0.0"}`, i)
+			rec := httptest.NewRecorder()
+			handler.InstallPlugin(rec, httptest.NewRequest(http.MethodPost, "/api/plugins/install", strings.NewReader(body)))
+			if rec.Code != http.StatusOK {
+				t.Errorf("install %d = %d: %s", i, rec.Code, rec.Body.String())
+			}
+		}()
+	}
+	wg.Wait()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range installs {
+		if !strings.Contains(string(raw), fmt.Sprintf("github.com/example/plugin%d", i)) {
+			t.Errorf("plugin%d is missing from the file:\n%s", i, raw)
+		}
 	}
 }

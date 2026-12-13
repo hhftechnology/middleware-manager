@@ -1,9 +1,12 @@
 package handlers
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -241,7 +244,7 @@ func TestProxyHandlerReportsSkippedOverrides(t *testing.T) {
 				VALUES ('res-1', 'router-1', 'app.example.com', 'svc', 'org', 'site', 'active', 'websecure', ?)`, tt.hardening); err != nil {
 				t.Fatalf("insert resource: %v", err)
 			}
-			handler := NewProxyHandler(services.NewConfigProxy(db, testutil.NewTestConfigManager(t), pangolin.URL))
+			handler := NewProxyHandler(services.NewConfigProxy(db, testutil.NewTestConfigManagerAt(t, pangolin.URL), pangolin.URL))
 
 			c, rec := testutil.NewRequest(t, http.MethodGet, "/api/traefik-config/status", nil)
 			handler.GetProxyStatus(rec, c)
@@ -270,6 +273,92 @@ func TestProxyHandlerReportsSkippedOverrides(t *testing.T) {
 			// TLS settings before anyone tries one.
 			if !reflect.DeepEqual(body.PangolinMTLS, []string{"res-1"}) {
 				t.Errorf("pangolin_mtls = %v, want [res-1]: %s", body.PangolinMTLS, rec.Body.String())
+			}
+		})
+	}
+}
+
+// TestTraefikConfigServesPangolinsBytes covers the endpoint Traefik polls,
+// read as bytes. With no override the body is Pangolin's own response, byte
+// for byte. With an override on one resource, Pangolin's TLS option and the
+// other router's tls block still go out as Pangolin wrote them, in its key
+// order, which the reordered copy of the fixture checks: its keys are in an
+// order a re-encoding would not keep. Pangolin writes no spacing, and the
+// encoder writes none either.
+func TestTraefikConfigServesPangolinsBytes(t *testing.T) {
+	fixture, err := os.ReadFile(filepath.Join("..", "..", "services", "testdata", "pangolin-traefik-config.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	routerTLS := []byte(`"tls":{"certResolver":"letsencrypt","options":"resource-1-mtls"}`)
+	optionStart := bytes.Index(fixture, []byte(`"resource-1-mtls":{"clientAuth":{"caFiles"`))
+	if optionStart < 0 || !bytes.Contains(fixture, routerTLS) {
+		t.Fatal("the fixture no longer has Pangolin's mutual TLS on router 1")
+	}
+	// The option runs to the end of the document, less the three braces that
+	// close options, tls and the document.
+	option := fixture[optionStart : len(fixture)-3]
+
+	// The same document with router 1's tls keys swapped and the option's two
+	// keys swapped.
+	reorderedTLS := []byte(`"tls":{"options":"resource-1-mtls","certResolver":"letsencrypt"}`)
+	caFiles := option[len(`"resource-1-mtls":{"clientAuth":{`):bytes.Index(option, []byte(`,"clientAuthType"`))]
+	reorderedOption := []byte(`"resource-1-mtls":{"clientAuth":{"clientAuthType":"RequireAndVerifyClientCert",` + string(caFiles) + `}}`)
+	reordered := bytes.Replace(fixture, routerTLS, reorderedTLS, 1)
+	reordered = bytes.Replace(reordered, option, reorderedOption, 1)
+	if bytes.Equal(reordered, fixture) {
+		t.Fatal("the reordered copy is the fixture")
+	}
+
+	const hardenApp2 = `UPDATE resources SET tls_hardening_enabled = 1 WHERE id = 'res-2'`
+	tests := []struct {
+		name      string
+		upstream  []byte
+		statement string
+		identical bool
+		keep      [][]byte
+	}{
+		{name: "no override", upstream: fixture, identical: true},
+		{name: "no override, keys in another order", upstream: reordered, identical: true},
+		{name: "hardened TLS on the resource Pangolin left alone", upstream: fixture, statement: hardenApp2,
+			keep: [][]byte{option, routerTLS}},
+		{name: "hardened TLS, Pangolin's keys in another order", upstream: reordered, statement: hardenApp2,
+			keep: [][]byte{reorderedOption, reorderedTLS}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pangolin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json; charset=utf-8")
+				_, _ = w.Write(tt.upstream)
+			}))
+			defer pangolin.Close()
+			db := testutil.NewTempDB(t)
+			testutil.MustExec(t, db, `INSERT INTO resources (id, pangolin_router_id, host, service_id, org_id, site_id, status, entrypoints, router_priority) VALUES
+				('res-1', '1-app1-router', 'app1.example.test', '1-app1-service', 'test', '1', 'active', 'websecure', 100),
+				('res-2', '2-app2-router', 'app2.example.test', '2-app2-service', 'test', '1', 'active', 'websecure', 100)`)
+			if tt.statement != "" {
+				testutil.MustExec(t, db, tt.statement)
+			}
+			handler := NewProxyHandler(services.NewConfigProxy(db, testutil.NewTestConfigManagerAt(t, pangolin.URL), pangolin.URL))
+			c, rec := testutil.NewRequest(t, http.MethodGet, "/api/v1/traefik-config", nil)
+			handler.GetTraefikConfig(rec, c)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("code = %d: %s", rec.Code, rec.Body.String())
+			}
+			body := rec.Body.Bytes()
+			if tt.identical {
+				if !bytes.Equal(body, tt.upstream) {
+					t.Fatalf("the body is not Pangolin's response\n got: %s\nwant: %s", body, tt.upstream)
+				}
+				return
+			}
+			if !bytes.Contains(body, []byte(`"mm-tls-hardened"`)) {
+				t.Fatalf("the override is missing: %s", body)
+			}
+			for _, part := range tt.keep {
+				if !bytes.Contains(body, part) {
+					t.Errorf("not served as Pangolin wrote it: %s\nin: %s", part, body)
+				}
 			}
 		})
 	}

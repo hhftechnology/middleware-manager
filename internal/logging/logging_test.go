@@ -2,6 +2,8 @@ package logging
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"log"
 	"log/slog"
 	"strings"
@@ -228,4 +230,52 @@ func FuzzScrub(f *testing.F) {
 			t.Fatalf("Scrub(%q) kept certificate material", value)
 		}
 	})
+}
+
+// TestHandlerScrubsErrors covers an error passed as an attribute, which the
+// text handler would otherwise print as it is: its text is scrubbed like a
+// string's.
+func TestHandlerScrubsErrors(t *testing.T) {
+	var buf bytes.Buffer
+	logger := slog.New(NewHandler(&buf, slog.LevelDebug))
+	logger.Info("fetch failed",
+		"error", errors.New(`Get "https://admin:hunter22@pangolin.example.test/api": refused`),
+		"value", stringer("Bearer abcdefgh123"))
+	out := buf.String()
+	for _, secret := range []string{"hunter22", "abcdefgh123"} {
+		if strings.Contains(out, secret) {
+			t.Errorf("the log line holds %q: %s", secret, out)
+		}
+	}
+}
+
+type stringer string
+
+func (s stringer) String() string { return string(s) }
+
+// TestHandlerAddsTheRequestID covers a line logged with a request's context:
+// it names the request's id once, also when the call site named it already,
+// and a context with no id, or an id of the wrong type, adds nothing.
+func TestHandlerAddsTheRequestID(t *testing.T) {
+	tests := []struct {
+		name  string
+		ctx   context.Context
+		attrs []any
+		want  int
+	}{
+		{"with an id", WithRequestID(context.Background(), "req-1"), nil, 1},
+		{"named at the call site too", WithRequestID(context.Background(), "req-1"), []any{"request_id", "req-1"}, 1},
+		{"without an id", context.Background(), nil, 0},
+		{"an id of the wrong type", context.WithValue(context.Background(), requestIDKey{}, 42), nil, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			logger := slog.New(NewHandler(&buf, slog.LevelDebug)).With("component", "test")
+			logger.InfoContext(tt.ctx, "something happened", tt.attrs...)
+			if got := strings.Count(buf.String(), "request_id="); got != tt.want {
+				t.Errorf("request_id appears %d times, want %d: %s", got, tt.want, buf.String())
+			}
+		})
+	}
 }

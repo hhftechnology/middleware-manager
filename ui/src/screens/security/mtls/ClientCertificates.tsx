@@ -24,7 +24,7 @@ function clientState(client: MTLSClient): { label: string; tone: 'green' | 'red'
 }
 
 function ClientActions({ client }: { client: MTLSClient }) {
-  const revoke = useChange(() => mtlsApi.revokeClient(client.id), { invalidate, success: `${client.name} revoked` })
+  const revoke = useChange(() => mtlsApi.revokeClient(client.id), { invalidate, success: `${client.name} marked revoked` })
   const remove = useChange(() => mtlsApi.deleteClient(client.id), { invalidate, success: `${client.name} deleted` })
   return (
     <div className="flex items-center justify-end gap-2">
@@ -41,7 +41,7 @@ function ClientActions({ client }: { client: MTLSClient }) {
             </Button>
           }
           title={`Revoke ${client.name}?`}
-          description="Whoever holds this certificate can no longer reach resources with mutual TLS. This cannot be undone."
+          description="Middleware Manager marks it revoked and stops offering its download. Traefik has no revocation list, so it keeps accepting this certificate until you replace the certificate authority and issue new certificates to your other devices. This cannot be undone."
           actionLabel="Revoke certificate"
           onConfirm={() => revoke.mutateAsync(undefined)}
         />

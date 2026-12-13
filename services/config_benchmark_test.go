@@ -85,7 +85,7 @@ func benchmarkProxy(b *testing.B, payload []byte, resources int) *ConfigProxy {
 	}))
 	b.Cleanup(server.Close)
 
-	cp := NewConfigProxy(db, newTestConfigManager(b), server.URL)
+	cp := newProxyAt(b, db, newTestConfigManager(b), server.URL)
 	cp.httpClient = server.Client()
 	return cp
 }

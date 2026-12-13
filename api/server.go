@@ -70,6 +70,9 @@ type ServerConfig struct {
 	// FileConfigEnabled is true when the file writer also declares this
 	// service's middlewares on Traefik's file provider.
 	FileConfigEnabled bool
+	// ProviderToken, when set, is the bearer token Traefik's HTTP provider
+	// must send to read the configuration endpoints.
+	ProviderToken string
 }
 
 // NewServer creates a new API server
@@ -160,13 +163,13 @@ func NewServer(dbWrapper *database.DB, config ServerConfig, configManager *servi
 	}
 
 	// Configure routes
-	server.setupRoutes(config.UIPath)
+	server.setupRoutes(config.UIPath, config.ProviderToken)
 
 	return server
 }
 
 // setupRoutes configures all the routes for the API server
-func (s *Server) setupRoutes(uiPath string) {
+func (s *Server) setupRoutes(uiPath, providerToken string) {
 	// Liveness, readiness and version. Liveness deliberately checks nothing
 	// beyond the process; see api/version.go for why.
 	s.handle(http.MethodGet, "/health", s.health)
@@ -279,14 +282,15 @@ func (s *Server) setupRoutes(uiPath string) {
 
 	// Config Proxy Routes - Proxies Pangolin config with MW-manager additions
 	// This endpoint is designed for Traefik's HTTP provider
-	s.handle(http.MethodGet, "/api/traefik-config", s.proxyHandler.GetTraefikConfig)
+	providerConfig := requireProviderToken(providerToken, s.proxyHandler.GetTraefikConfig)
+	s.handle(http.MethodGet, "/api/traefik-config", providerConfig)
 	s.handle(http.MethodPost, "/api/traefik-config/invalidate", s.proxyHandler.InvalidateCache)
 	s.handle(http.MethodGet, "/api/traefik-config/status", s.proxyHandler.GetProxyStatus)
 
 	// API v1 routes - for Traefik HTTP provider compatibility
 	// Traefik expects the endpoint at /api/v1/traefik-config (same as Pangolin)
 	// Config Proxy endpoint - replaces Pangolin's /api/v1/traefik-config
-	s.handle(http.MethodGet, "/api/v1/traefik-config", s.proxyHandler.GetTraefikConfig)
+	s.handle(http.MethodGet, "/api/v1/traefik-config", providerConfig)
 	s.handle(http.MethodPost, "/api/v1/traefik-config/invalidate", s.proxyHandler.InvalidateCache)
 	s.handle(http.MethodGet, "/api/v1/traefik-config/status", s.proxyHandler.GetProxyStatus)
 

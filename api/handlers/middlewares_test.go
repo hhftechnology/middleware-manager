@@ -418,3 +418,90 @@ func TestMiddlewareHandler_ValidMiddlewareTypes(t *testing.T) {
 		})
 	}
 }
+
+// TestMiddlewareSecretsAreWriteOnly covers saved secrets, such as a CrowdSec
+// bouncer key: no answer carries them, a save that sends the stand-in back
+// keeps them, a save with a new value replaces them, and a stand-in with
+// nothing saved under it is refused.
+func TestMiddlewareSecretsAreWriteOnly(t *testing.T) {
+	const key = "zzbouncerkeyzz"
+	db := testutil.NewTempDB(t)
+	handler := NewMiddlewareHandler(db.DB)
+	testutil.MustExec(t, db, `INSERT INTO middlewares (id, name, type, config) VALUES ('cs', 'crowdsec', 'plugin',
+		'{"plugin":{"crowdsec":{"enabled":true,"crowdsecLapiKey":"`+key+`","captchaSiteKey":"public-site-key","list":[{"redisCachePassword":"zzredispwzz"}]}}}')`)
+
+	saved := func() string {
+		var config string
+		if err := db.QueryRow("SELECT config FROM middlewares WHERE id = 'cs'").Scan(&config); err != nil {
+			t.Fatalf("reading the saved config: %v", err)
+		}
+		return config
+	}
+	noSecret := func(what, body string) {
+		t.Helper()
+		if bytes.Contains([]byte(body), []byte("zz")) {
+			t.Errorf("%s carries a saved secret: %s", what, body)
+		}
+	}
+
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/middlewares", nil)
+	handler.GetMiddlewares(rec, c)
+	noSecret("the list", rec.Body.String())
+
+	c, rec = testutil.NewRequest(t, http.MethodGet, "/api/middlewares/cs", nil)
+	c.SetPathValue("id", "cs")
+	handler.GetMiddleware(rec, c)
+	body := rec.Body.String()
+	noSecret("the detail", body)
+	if !bytes.Contains([]byte(body), []byte(SecretKept)) || !bytes.Contains([]byte(body), []byte("public-site-key")) {
+		t.Fatalf("the detail should show the stand-in and leave the public site key: %s", body)
+	}
+
+	// Saving what was read keeps both secrets.
+	var read struct {
+		Name   string                 `json:"name"`
+		Type   string                 `json:"type"`
+		Config map[string]interface{} `json:"config"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &read); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	put := func(config map[string]interface{}) *bytes.Buffer {
+		b, _ := json.Marshal(map[string]interface{}{"name": read.Name, "type": read.Type, "config": config})
+		return bytes.NewBuffer(b)
+	}
+	c, rec = testutil.NewRequest(t, http.MethodPut, "/api/middlewares/cs", put(read.Config))
+	c.SetPathValue("id", "cs")
+	handler.UpdateMiddleware(rec, c)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("saving what was read = %d: %s", rec.Code, rec.Body.String())
+	}
+	noSecret("the save answer", rec.Body.String())
+	if got := saved(); !bytes.Contains([]byte(got), []byte(key)) || !bytes.Contains([]byte(got), []byte("zzredispwzz")) {
+		t.Fatalf("saving what was read lost a secret: %s", got)
+	}
+
+	// A new value replaces the saved one.
+	read.Config["plugin"].(map[string]interface{})["crowdsec"].(map[string]interface{})["crowdsecLapiKey"] = "new-key"
+	c, rec = testutil.NewRequest(t, http.MethodPut, "/api/middlewares/cs", put(read.Config))
+	c.SetPathValue("id", "cs")
+	handler.UpdateMiddleware(rec, c)
+	if rec.Code != http.StatusOK || !bytes.Contains([]byte(saved()), []byte(`"new-key"`)) {
+		t.Fatalf("a new key was not saved: %d %s", rec.Code, saved())
+	}
+
+	// A stand-in where nothing is saved is refused, on create and on update.
+	c, rec = testutil.NewRequest(t, http.MethodPost, "/api/middlewares", bytes.NewBufferString(
+		`{"name":"copy","type":"plugin","config":{"plugin":{"crowdsec":{"crowdsecLapiKey":"`+SecretKept+`"}}}}`))
+	handler.CreateMiddleware(rec, c)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("creating with the stand-in = %d, want 400", rec.Code)
+	}
+	read.Config["plugin"].(map[string]interface{})["crowdsec"].(map[string]interface{})["apiToken"] = SecretKept
+	c, rec = testutil.NewRequest(t, http.MethodPut, "/api/middlewares/cs", put(read.Config))
+	c.SetPathValue("id", "cs")
+	handler.UpdateMiddleware(rec, c)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("a stand-in with nothing saved under it = %d, want 400", rec.Code)
+	}
+}

@@ -2,6 +2,7 @@ package database
 
 import (
 	"database/sql"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -274,7 +275,7 @@ func TestAddSecurityPostQuantumColumnFailures(t *testing.T) {
 		close bool
 		want  string
 	}{
-		{name: "database closed", close: true, want: "failed to check if security_config.post_quantum_only exists"},
+		{name: "database closed", close: true, want: "failed to begin the security_config upgrade"},
 		{name: "no security_config table", want: "failed to add security_config.post_quantum_only"},
 	}
 	for _, tt := range tests {
@@ -326,5 +327,91 @@ INSERT INTO resources (id, host, service_id, org_id, site_id, router_priority, s
 		if got != manual {
 			t.Errorf("%s (priority %d): router_priority_manual = %d, want %d", id, priority, got, manual)
 		}
+	}
+}
+
+// TestAddColumnsIsAllOrNothing covers an upgrade interrupted inside a step:
+// a backfill that fails takes back the columns of its step, so the next
+// start sees them missing and does the whole step again.
+func TestAddColumnsIsAllOrNothing(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "older.db")
+	writeOlderDatabase(t, path, `ALTER TABLE resources ADD COLUMN router_priority INTEGER DEFAULT 200;
+ALTER TABLE resources ADD COLUMN source_type TEXT DEFAULT '';
+INSERT INTO resources (id, host, service_id, org_id, site_id, router_priority, source_type) VALUES
+  ('changed', 'b.example.com', 's1', 'org', 'site', 333, 'pangolin');`)
+	raw, err := sql.Open("sqlite3", sqliteDSN(path))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer raw.Close()
+
+	stopped := errors.New("stopped")
+	_, err = addColumns(raw, "resources", []column{{"router_priority_manual", "INTEGER DEFAULT 0"}, {"pangolin_router_id", "TEXT"}},
+		func(tx *sql.Tx, added map[string]bool) error {
+			if err := backfillRouterColumns(tx, added); err != nil {
+				return err
+			}
+			return stopped
+		})
+	if !errors.Is(err, stopped) {
+		t.Fatalf("err = %v, want the stop", err)
+	}
+	db := &DB{DB: raw}
+	if got := columnsOf(t, db, "resources"); got["router_priority_manual"] || got["pangolin_router_id"] {
+		t.Fatalf("columns after a failed step = %v, want neither router column", got)
+	}
+
+	if err := addResourceRouterIDColumns(raw); err != nil {
+		t.Fatalf("the step run again: %v", err)
+	}
+	var manual int
+	var routerID string
+	if err := raw.QueryRow(`SELECT router_priority_manual, pangolin_router_id FROM resources WHERE id = 'changed'`).Scan(&manual, &routerID); err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if manual != 1 || routerID != "changed" {
+		t.Errorf("after the step ran again: manual %d, router id %q; want 1 and the resource id", manual, routerID)
+	}
+}
+
+// TestAddColumnsChecksEachColumn covers a database left with only some of a
+// step's columns: each missing one is added, and a backfill runs only for the
+// columns this run added.
+func TestAddColumnsChecksEachColumn(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "partial.db")
+	writeOlderDatabase(t, path, `ALTER TABLE resources ADD COLUMN entrypoints TEXT DEFAULT 'websecure';
+ALTER TABLE resources ADD COLUMN tls_domains TEXT DEFAULT '';
+ALTER TABLE resources ADD COLUMN router_priority INTEGER DEFAULT 200;
+ALTER TABLE resources ADD COLUMN source_type TEXT DEFAULT '';
+ALTER TABLE resources ADD COLUMN router_priority_manual INTEGER DEFAULT 0;
+INSERT INTO resources (id, host, service_id, org_id, site_id, router_priority, source_type) VALUES
+  ('changed', 'b.example.com', 's1', 'org', 'site', 333, 'pangolin');`)
+	raw, err := sql.Open("sqlite3", sqliteDSN(path))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer raw.Close()
+	db := &DB{DB: raw}
+
+	if err := addResourceRoutingColumns(raw); err != nil {
+		t.Fatalf("routing columns: %v", err)
+	}
+	got := columnsOf(t, db, "resources")
+	for _, name := range []string{"custom_headers", "tcp_enabled", "tcp_entrypoints", "tcp_sni_rule"} {
+		if !got[name] {
+			t.Errorf("column %s was not added next to the routing columns already there", name)
+		}
+	}
+
+	if err := addResourceRouterIDColumns(raw); err != nil {
+		t.Fatalf("router columns: %v", err)
+	}
+	var manual int
+	var routerID string
+	if err := raw.QueryRow(`SELECT router_priority_manual, pangolin_router_id FROM resources WHERE id = 'changed'`).Scan(&manual, &routerID); err != nil {
+		t.Fatalf("read: %v", err)
+	}
+	if manual != 0 || routerID != "changed" {
+		t.Errorf("manual %d, router id %q; want the existing flag left alone and the router id filled", manual, routerID)
 	}
 }

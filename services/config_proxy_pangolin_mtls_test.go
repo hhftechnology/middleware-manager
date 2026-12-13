@@ -82,11 +82,40 @@ func TestConfigProxyLeavesPangolinMTLSInPlace(t *testing.T) {
 			statements:   []string{globalMTLSOn, mtlsResource},
 			wantWarnings: []ProxyWarning{upstreamTLS("modern")},
 		},
+		{
+			// A router that names no option is served with the upstream's
+			// "default", so Pangolin's client certificates still apply.
+			name:         "Pangolin's default option asks for client certificates",
+			extra:        `,"default":{"clientAuth":{"caFiles":["-----BEGIN CERTIFICATE-----placeholder"],"clientAuthType":"RequireAndVerifyClientCert"}}`,
+			statements:   []string{globalMTLSOn, mtlsResource, hardenResource},
+			wantWarnings: []ProxyWarning{pangolinMTLS("default")},
+			wantCovered:  []string{"res-1"},
+		},
+		{
+			name:         "Pangolin's default option without client certificates",
+			extra:        `,"default":{"minVersion":"VersionTLS12"}`,
+			statements:   []string{hardenResource},
+			wantWarnings: []ProxyWarning{upstreamTLS("default")},
+		},
+		{
+			// An option Pangolin sends under this service's own name is still
+			// Pangolin's.
+			name:         "Pangolin's option named like this service's",
+			option:       "mm-mtls-verify",
+			extra:        `,"mm-mtls-verify":{"clientAuth":{"caFiles":["-----BEGIN CERTIFICATE-----placeholder"],"clientAuthType":"RequireAndVerifyClientCert"}}`,
+			statements:   []string{globalMTLSOn, mtlsResource},
+			wantWarnings: []ProxyWarning{pangolinMTLS("mm-mtls-verify")},
+			wantCovered:  []string{"res-1"},
+		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			upstream := strings.NewReplacer("%OPTION%", tt.option, "%EXTRA%", tt.extra).Replace(pangolinMTLSUpstream)
+			upstream := pangolinMTLSUpstream
+			if tt.option == "" {
+				upstream = strings.Replace(upstream, `,"options":"%OPTION%"`, "", 1)
+			}
+			upstream = strings.NewReplacer("%OPTION%", tt.option, "%EXTRA%", tt.extra).Replace(upstream)
 			doc, cp := mergedWithResource(t, upstream, tt.statements...)
 			if want := decodeJSON(t, upstream); !reflect.DeepEqual(doc, want) {
 				t.Errorf("served\n%s\nwant Pangolin's own\n%s", jsonOf(t, doc), jsonOf(t, want))

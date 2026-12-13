@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -212,5 +213,59 @@ func TestIsAPIPath(t *testing.T) {
 		if got := isAPIPath(tt.path); got != tt.want {
 			t.Errorf("isAPIPath(%q) = %v, want %v", tt.path, got, tt.want)
 		}
+	}
+}
+
+// TestStaticFileServerFallbackStaysInTheRoot covers the entry document turned
+// into a link out of the root: refused at start, and if it changes after the
+// start, a client-side route gets a 404 rather than the file the link names.
+func TestStaticFileServerFallbackStaysInTheRoot(t *testing.T) {
+	uiRoot, secret := newTestUI(t)
+	index := filepath.Join(uiRoot, "index.html")
+
+	s, err := newStaticFileServer(uiRoot)
+	if err != nil {
+		t.Fatalf("newStaticFileServer() error = %v", err)
+	}
+	t.Cleanup(func() { _ = s.files.Close() })
+
+	if err := os.Remove(index); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, index); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := httptest.NewRecorder()
+	s.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/resources/abc", nil))
+	if rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "do-not-serve") {
+		t.Errorf("a client-side route with the entry document linked out = %d %q, want 404", rec.Code, rec.Body.String())
+	}
+
+	if _, err := newStaticFileServer(uiRoot); err == nil {
+		t.Error("newStaticFileServer() accepted an entry document that links out of the root")
+	}
+}
+
+// TestStaticFileServerServeFileOpensInsideTheRoot covers a path that resolve
+// approved and that is then swapped for a link out: the open itself refuses.
+func TestStaticFileServerServeFileOpensInsideTheRoot(t *testing.T) {
+	uiRoot, secret := newTestUI(t)
+	s, err := newStaticFileServer(uiRoot)
+	if err != nil {
+		t.Fatalf("newStaticFileServer() error = %v", err)
+	}
+	t.Cleanup(func() { _ = s.files.Close() })
+	app := filepath.Join(s.root, "assets", "app.js")
+	if err := os.Remove(app); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secret, app); err != nil {
+		t.Fatal(err)
+	}
+	rec := httptest.NewRecorder()
+	s.serveFile(rec, httptest.NewRequest(http.MethodGet, "/assets/app.js", nil), app)
+	if rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "do-not-serve") {
+		t.Errorf("serveFile through a swapped link = %d %q, want 404", rec.Code, rec.Body.String())
 	}
 }

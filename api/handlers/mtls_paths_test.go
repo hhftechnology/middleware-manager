@@ -159,9 +159,13 @@ func TestMTLSHandler_ClientLifecycle(t *testing.T) {
 		if strings.Contains(rec.Body.String(), "BEGIN CERTIFICATE") {
 			t.Errorf("the list carries a client certificate: %s", rec.Body.String())
 		}
-		got := wantStatus(t, call(t, handler.GetClient, http.MethodGet, "/api/mtls/clients/"+id, "", params("id", id)), http.StatusOK)
+		detail := call(t, handler.GetClient, http.MethodGet, "/api/mtls/clients/"+id, "", params("id", id))
+		got := wantStatus(t, detail, http.StatusOK)
 		if got["id"] != id || got["name"] != name {
 			t.Errorf("client = %v, want id %s named %q", got, id, name)
+		}
+		if _, has := got["cert"]; has || strings.Contains(detail.Body.String(), "BEGIN") {
+			t.Errorf("the detail carries certificate material: %s", detail.Body.String())
 		}
 	})
 
@@ -180,11 +184,16 @@ func TestMTLSHandler_ClientLifecycle(t *testing.T) {
 
 	t.Run("a client is revoked and then deleted", func(t *testing.T) {
 		got := wantStatus(t, call(t, handler.RevokeClient, http.MethodPost, "/api/mtls/clients/"+id+"/revoke", "", params("id", id)), http.StatusOK)
-		if got["id"] != id {
-			t.Errorf("revoke = %v", got)
+		if got["id"] != id || got["enforced"] != false || got["message"] != RevokedNotEnforced {
+			t.Errorf("revoke = %v, want the answer that says Traefik still accepts it", got)
 		}
 		if n := countRows(t, db, "SELECT COUNT(*) FROM mtls_clients WHERE id = ? AND revoked = 1", id); n != 1 {
 			t.Errorf("revoked clients with id %s = %d, want 1", id, n)
+		}
+		download := call(t, handler.DownloadClientP12, http.MethodGet, "/api/mtls/clients/"+id+"/p12", "", params("id", id))
+		wantError(t, download, http.StatusConflict, "conflict")
+		if strings.Contains(download.Header().Get("Content-Type"), "pkcs12") {
+			t.Error("a revoked certificate was still offered for download")
 		}
 		got = wantStatus(t, call(t, handler.DeleteClient, http.MethodDelete, "/api/mtls/clients/"+id, "", params("id", id)), http.StatusOK)
 		if got["id"] != id {
