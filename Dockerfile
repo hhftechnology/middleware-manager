@@ -48,7 +48,9 @@ RUN CGO_ENABLED=0 GOOS=linux \
 FROM alpine:3.23
 
 # Install runtime dependencies
-RUN apk add --no-cache ca-certificates curl tzdata
+# The health check uses the wget built into the base image, so no HTTP
+# client package is installed.
+RUN apk add --no-cache ca-certificates tzdata
 
 WORKDIR /app
 
@@ -81,7 +83,7 @@ EXPOSE 3456
 
 # Health check
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
-    CMD curl -f http://localhost:3456/health || exit 1
+    CMD wget -q -O /dev/null http://localhost:3456/health || exit 1
 
 # Run the application
 CMD ["/app/middleware-manager"]

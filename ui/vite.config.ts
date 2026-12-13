@@ -23,6 +23,25 @@ export default defineConfig({
   build: {
     outDir: 'dist',
     sourcemap: false,
+    rolldownOptions: {
+      output: {
+        // Libraries go in their own files, grouped by what changes together,
+        // so an app update does not make the browser download React again.
+        codeSplitting: {
+          groups: [
+            { name: 'react', test: /node_modules[\\/](react|react-dom|scheduler)[\\/]/ },
+            { name: 'router', test: /node_modules[\\/]react-router[\\/]/ },
+            { name: 'base-ui', test: /node_modules[\\/](@base-ui|@floating-ui|tabbable)[\\/]/ },
+            { name: 'data', test: /node_modules[\\/](@tanstack|zod)[\\/]/ },
+            { name: 'styling', test: /node_modules[\\/](tailwind-variants|tailwind-merge|clsx)[\\/]/ },
+            { name: 'vendor', test: /node_modules[\\/]/ },
+            // Shared app code (design system, api, helpers) used by most
+            // screens, kept in one file instead of many small ones.
+            { name: 'app', test: /src[\\/](design-system|components|api|lib|hooks)[\\/]/ },
+          ],
+        },
+      },
+    },
   },
   test: {
     environment: 'jsdom',

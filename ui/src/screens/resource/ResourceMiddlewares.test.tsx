@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 
 import { makeResource } from '@/test/fixtures'
@@ -112,7 +112,7 @@ describe('Resource middlewares', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Delete resource' }))
     expect(await screen.findByText('Deleted app1.example.test')).toBeInTheDocument()
     expect(server.writes()).toEqual([{ method: 'DELETE', path: '/api/resources/app1-router', body: undefined }])
-    expect(router.state.location.search).toBe('?status=disabled')
+    await waitFor(() => expect(router.state.location.search).toBe('?status=disabled'))
     expect(server.sinceFirstWrite().filter((call) => call.startsWith('GET /api/resources/app1-router'))).toEqual([])
   })
 

@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 
 import { secureHeaders } from '@/test/api'
@@ -124,7 +124,7 @@ describe('Security: mutual TLS', () => {
     })
     expect(await screen.findByText('The mtlswhitelist plugin is not installed')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Open the catalogue' }))
-    expect(router.state.location.pathname).toBe('/plugins/catalogue')
+    await waitFor(() => expect(router.state.location.pathname).toBe('/plugins/catalogue'))
   })
 
   it('lists client certificates with their state and how to get each one', async () => {

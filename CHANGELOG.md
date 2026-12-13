@@ -30,6 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The UI loads each screen the first time it opens, and its libraries come in separate files grouped by what changes together, so the largest file is 279 kB instead of one 988 kB file and an update to the app does not make the browser download React again.
+- The CI workflows use the current major versions of their actions (checkout, setup-go, setup-node and upload-artifact v7, pnpm setup v6, Docker build-push v7, Docker login, buildx and QEMU v4), all on Node 24.
 - A change saved through the API reaches Traefik on its next poll. The merged configuration was cached for five seconds, so an attached or removed middleware could take that long; any successful write now ends the cache.
 - The container image builds the UI with pnpm on Node 22 and runs on Alpine 3.23, from Alpine 3.18.
 - The hardened TLS and mTLS options this service creates (`mm-tls-hardened`, `mm-mtls-verify`) no longer list `X25519`, `CurveP384` and `CurveP521` as their only curves. That list replaced Traefik's defaults and turned post-quantum key exchange off; without it a client that offers `X25519MLKEM768` gets it, and classical clients are still served.
@@ -75,6 +77,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- `curl` and the nine packages it needs are no longer in the image; the container's health check uses the `wget` built into the base image. The image is about 5 MB smaller on disk and about 2 MB smaller to download.
 - Around a thousand lines of unreachable code: duplicate database accessors, two sets of transaction helpers, a parallel cleanup manager, the generator's abandoned router and service builders, unused identifier helpers, a service schema step that looked for a file no release has shipped, and a second creation of the external middleware table. Nothing on the Traefik configuration contract was touched.
 - Code only tests could reach: the in-memory cache package, the JSON conversion helpers, the HTTP router, middleware and service wrapper types, a second resource fetcher, the plugin catalogue page parser, two host extraction helpers, a duration-quote cleaner that no handler called, and the running flags the background tasks kept only for tests.
 - A helper in the file configuration writer that returned what it was given unchanged.
@@ -90,6 +93,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The CI step that looks for unreachable code no longer fails when it finds none.
 - A router priority set in a 3.x release survives the upgrade. 3.x had no record of which priorities were set by hand, so the first sync replaced every one with Pangolin's; a Pangolin resource whose priority is not one of the old defaults (100 or 200) is now kept as a manual override.
 - A middleware, service or priority put on one path of a host Pangolin splits into several path routers (#113) now reaches that path's router. The manager keeps a resource's router id in a normalized form ending in `-router-auth`, which current Pangolin does not use, so the lookup fell back to the host, which several routers share, and the override reached no router at all.
 - The data source connection test with a body that gives no address (`{}`, or only a type) tests the stored settings, as an empty body already did. It answered that the address was not acceptable.
