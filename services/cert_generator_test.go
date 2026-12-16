@@ -427,8 +427,12 @@ func TestCertGenerator_GenerateClientCert(t *testing.T) {
 	if client.Cert == "" {
 		t.Error("expected non-empty Cert")
 	}
-	if client.Key == "" {
-		t.Error("expected non-empty Key")
+	var storedKey string
+	if err := db.QueryRow(`SELECT key FROM mtls_clients WHERE id = ?`, client.ID).Scan(&storedKey); err != nil {
+		t.Fatal(err)
+	}
+	if storedKey != "" {
+		t.Error("the client's private key was stored outside its encrypted bundle")
 	}
 	if len(client.P12) == 0 {
 		t.Error("expected non-empty P12 data")

@@ -372,7 +372,8 @@ func (cg *CertGenerator) retireClient(id string, remove bool) error {
 	if remove {
 		_, err = tx.Exec(`DELETE FROM mtls_clients WHERE id = ?`, id)
 	} else {
-		_, err = tx.Exec(`UPDATE mtls_clients SET revoked = 1, revoked_at = COALESCE(revoked_at, ?) WHERE id = ?`, now, id)
+		// The bundle goes with it: a revoked certificate is never handed out.
+		_, err = tx.Exec(`UPDATE mtls_clients SET revoked = 1, revoked_at = COALESCE(revoked_at, ?), p12 = NULL, key = '' WHERE id = ?`, now, id)
 	}
 	if err != nil {
 		return fmt.Errorf("failed to revoke client: %w", err)

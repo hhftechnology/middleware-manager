@@ -359,12 +359,6 @@ func (cg *CertGenerator) GenerateClientCert(req models.CreateClientRequest) (*mo
 		Bytes: clientCertDER,
 	})
 
-	// Encode client private key to PEM
-	clientKeyPEM := pem.EncodeToMemory(&pem.Block{
-		Type:  "RSA PRIVATE KEY",
-		Bytes: x509.MarshalPKCS1PrivateKey(clientKey),
-	})
-
 	// Parse the client certificate for PKCS#12
 	clientCert, err := x509.ParseCertificate(clientCertDER)
 	if err != nil {
@@ -405,7 +399,6 @@ func (cg *CertGenerator) GenerateClientCert(req models.CreateClientRequest) (*mo
 		ID:              clientID,
 		Name:            req.Name,
 		Cert:            string(clientCertPEM),
-		Key:             string(clientKeyPEM),
 		P12:             p12Data,
 		P12PasswordHint: passwordHint,
 		Subject:         subjectStr,
@@ -416,11 +409,13 @@ func (cg *CertGenerator) GenerateClientCert(req models.CreateClientRequest) (*mo
 		CreatedAt:       time.Now(),
 	}
 
-	// Save to database
+	// Save to database. The private key is kept only inside the bundle,
+	// which is encrypted with the bundle's password and removed when it is
+	// downloaded or the certificate is revoked.
 	_, err = cg.db.Exec(`
 		INSERT INTO mtls_clients (id, name, cert, key, p12, p12_password_hint, subject, serial, expiry, revoked, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, client.ID, client.Name, client.Cert, client.Key, client.P12, client.P12PasswordHint, client.Subject, client.Serial, client.Expiry, 0, client.CreatedAt)
+		VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?)
+	`, client.ID, client.Name, client.Cert, client.P12, client.P12PasswordHint, client.Subject, client.Serial, client.Expiry, 0, client.CreatedAt)
 	if err != nil {
 		return nil, fmt.Errorf("failed to save client to database: %w", err)
 	}

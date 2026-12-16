@@ -79,6 +79,22 @@ func addMTLSCALayoutColumns(db *sql.DB) error {
 	return err
 }
 
+// dropMTLSClientKeys removes the copies of client private keys that earlier
+// releases kept beside the encrypted bundle, and the bundles of revoked
+// certificates. A bundle not yet downloaded still holds its key, so it stays
+// downloadable. It runs at every start and changes nothing once done.
+func dropMTLSClientKeys(db *sql.DB) error {
+	result, err := db.Exec(`UPDATE mtls_clients SET key = '', p12 = CASE WHEN revoked = 1 THEN NULL ELSE p12 END
+		WHERE key != '' OR (revoked = 1 AND p12 IS NOT NULL)`)
+	if err != nil {
+		return fmt.Errorf("failed to remove stored client keys: %w", err)
+	}
+	if n, err := result.RowsAffected(); err == nil && n > 0 {
+		slog.Info("removed stored copies of client certificate keys", "clients", n)
+	}
+	return nil
+}
+
 func parseCertificatePEM(data string) (*x509.Certificate, error) {
 	block, _ := pem.Decode([]byte(data))
 	if block == nil {

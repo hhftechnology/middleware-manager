@@ -40,7 +40,6 @@ type MTLSClient struct {
 	ID              string `json:"id"`
 	Name            string `json:"name"`
 	Cert            string `json:"cert,omitempty"`
-	Key             string `json:"-"` // Never expose private key via API
 	P12             []byte `json:"-"` // Binary data, downloaded separately
 	P12PasswordHint string `json:"p12_password_hint,omitempty"`
 	Subject         string `json:"subject"`

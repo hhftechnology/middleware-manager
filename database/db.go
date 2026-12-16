@@ -183,6 +183,7 @@ func runPostMigrationUpdates(db *sql.DB) error {
 		addSecurityPostQuantumColumn,
 		addMTLSRevocationColumns,
 		addMTLSCALayoutColumns,
+		dropMTLSClientKeys,
 	} {
 		if err := update(db); err != nil {
 			return err
