@@ -26,6 +26,7 @@ export const keys = {
     config: ['mtls', 'config'] as const,
     clients: ['mtls', 'clients'] as const,
     plugin: ['mtls', 'plugin'] as const,
+    revocation: ['mtls', 'revocation'] as const,
     whitelist: ['mtls', 'whitelist'] as const,
   },
   datasource: { all: ['datasource'] as const },

@@ -29,6 +29,11 @@ type MTLSHandler struct {
 	DB                      *sql.DB
 	CertGenerator           *services.CertGenerator
 	TraefikStaticConfigPath string
+	// Sources finds Traefik's API, to read back whether Traefik has loaded a
+	// revocation. Without it a revocation's state is left unchecked.
+	Sources DataSources
+	// Client reads Traefik's API; the shared pool when nil.
+	Client *http.Client
 }
 
 // NewMTLSHandler creates a new mTLS handler
@@ -253,6 +258,8 @@ func (h *MTLSHandler) DownloadClientP12(w http.ResponseWriter, r *http.Request) 
 // ignores it and lets the certificate through. So the answer says whether
 // Traefik's static configuration loads the HHF build, and enforced is true
 // only then, so that nobody takes the mark for a lock-out when it is not one.
+// state is what Traefik's API says at that moment, which is usually pending:
+// GET /api/mtls/revocation says when Traefik has loaded it.
 func (h *MTLSHandler) RevokeClient(w http.ResponseWriter, r *http.Request) {
 	id, ok := validParam(w, r, "id", "The client id")
 	if !ok {
@@ -270,6 +277,7 @@ func (h *MTLSHandler) RevokeClient(w http.ResponseWriter, r *http.Request) {
 	}
 
 	enforced := h.pluginEnforcesRevocation()
+	status := h.revocationStatus(r.Context())
 	message := RevokedEnforced
 	if !enforced {
 		message = RevokedNotEnforced
@@ -278,6 +286,7 @@ func (h *MTLSHandler) RevokeClient(w http.ResponseWriter, r *http.Request) {
 		"message":  message,
 		"id":       id,
 		"enforced": enforced,
+		"state":    status.State,
 	})
 }
 

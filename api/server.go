@@ -131,6 +131,9 @@ func NewServer(dbWrapper *database.DB, config ServerConfig, configManager *servi
 	// Initialize MTLSHandler for mTLS certificate management
 	mtlsHandler := handlers.NewMTLSHandler(db)
 	mtlsHandler.SetTraefikConfigPath(traefikStaticConfigPath)
+	if configManager != nil {
+		mtlsHandler.Sources = configManager
+	}
 	mtlsHandler.CertGenerator.SetCertsRoot(config.MTLSCertsRoot)
 	mtlsHandler.CertGenerator.SetKeyPassphrase(config.MTLSKeyPassphrase)
 	if config.MTLSKeyPassphraseUnreadable {
@@ -281,6 +284,7 @@ func (s *Server) setupRoutes(uiPath, providerToken string) {
 	s.handle(http.MethodPut, "/api/mtls/clients/{id}/revoke", s.mtlsHandler.RevokeClient)
 	s.handle(http.MethodDelete, "/api/mtls/clients/{id}", s.mtlsHandler.DeleteClient)
 	s.handle(http.MethodGet, "/api/mtls/crl", s.mtlsHandler.GetCRL)
+	s.handle(http.MethodGet, "/api/mtls/revocation", s.mtlsHandler.GetRevocationStatus)
 	s.handle(http.MethodPost, "/api/mtls/ca/rollover", s.mtlsHandler.RolloverCA)
 	s.handle(http.MethodPost, "/api/mtls/ca/end-overlap", s.mtlsHandler.EndCAOverlap)
 	// Plugin detection and middleware configuration

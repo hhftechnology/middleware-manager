@@ -254,6 +254,7 @@ func walk() []call {
 		{route: "GET /api/mtls/clients/{id}", path: "/api/mtls/clients/{client}", want: ok},
 		{route: "GET /api/mtls/clients/{id}/download", path: "/api/mtls/clients/{client}/download", want: ok},
 		{route: "PUT /api/mtls/clients/{id}/revoke", path: "/api/mtls/clients/{client}/revoke", want: ok},
+		{route: "GET /api/mtls/revocation", path: "/api/mtls/revocation", want: ok},
 		{route: "DELETE /api/mtls/clients/{id}", path: "/api/mtls/clients/{client}", want: ok},
 		{route: "GET /api/mtls/crl", path: "/api/mtls/crl", want: ok},
 		{route: "POST /api/mtls/ca/rollover", path: "/api/mtls/ca/rollover", body: `{"common_name":"Walk CA 2","validity_days":1,"overlap_days":1}`, want: ok},

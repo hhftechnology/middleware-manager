@@ -1,0 +1,191 @@
+package services
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"sort"
+
+	"github.com/hhftechnology/middleware-manager/models"
+)
+
+// How far a revocation has got. Marking a certificate revoked in the
+// database changes nothing at the door: Traefik refuses it only once every
+// mtlswhitelist middleware it runs is HHF Technology's build and has loaded
+// the serial. So the state is read back from Traefik itself.
+const (
+	// RevocationRecorded: the plugin Traefik is set up to load cannot refuse
+	// a revoked certificate, so the mark stays in Middleware Manager only.
+	RevocationRecorded = "recorded"
+	// RevocationPending: the plugin can refuse it, but Traefik has not yet
+	// loaded the serial into every mtlswhitelist middleware, or reports one
+	// of them as not working.
+	RevocationPending = "pending"
+	// RevocationEnforced: every mtlswhitelist middleware Traefik runs is
+	// working and lists the serial.
+	RevocationEnforced = "enforced"
+	// RevocationUnchecked: the plugin can refuse it, but Traefik's API could
+	// not be read, so nobody knows whether it has loaded the serial.
+	RevocationUnchecked = "unchecked"
+)
+
+// RevocationLoad is what Traefik's API says about the mtlswhitelist
+// middlewares it runs.
+type RevocationLoad struct {
+	// Middlewares counts the mtlswhitelist middlewares Traefik runs.
+	Middlewares int
+	// Failing names the ones Traefik reports as not working.
+	Failing []string
+	// serials holds, for each working middleware, the serials it lists.
+	serials []map[string]bool
+}
+
+// Carries reports whether every mtlswhitelist middleware is working and
+// lists the serial. With no such middleware there is nothing that could
+// refuse the certificate, so the answer is no.
+func (l RevocationLoad) Carries(serial string) bool {
+	if l.Middlewares == 0 || len(l.Failing) > 0 {
+		return false
+	}
+	for _, listed := range l.serials {
+		if !listed[serial] {
+			return false
+		}
+	}
+	return true
+}
+
+// ReadRevocationLoad reads the HTTP middlewares from Traefik's API and keeps
+// the mtlswhitelist ones.
+func ReadRevocationLoad(ctx context.Context, client *http.Client, source models.DataSourceConfig) (RevocationLoad, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, source.URL+"/api/http/middlewares", nil)
+	if err != nil {
+		return RevocationLoad{}, fmt.Errorf("failed to create the request to Traefik: %w", err)
+	}
+	if source.BasicAuth.Username != "" {
+		req.SetBasicAuth(source.BasicAuth.Username, source.BasicAuth.Password)
+	}
+	if source.BearerToken != "" {
+		req.Header.Set("Authorization", "Bearer "+source.BearerToken)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return RevocationLoad{}, fmt.Errorf("traefik's API could not be reached: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return RevocationLoad{}, fmt.Errorf("traefik's API answered %d", resp.StatusCode)
+	}
+	body, err := readUpstreamBody(resp.Body)
+	if err != nil {
+		return RevocationLoad{}, err
+	}
+	return parseRevocationLoad(body)
+}
+
+// traefikPluginMiddleware is the part of a middleware in Traefik's API that
+// the check needs.
+type traefikPluginMiddleware struct {
+	Name   string                                `json:"name"`
+	Status string                                `json:"status"`
+	Plugin map[string]map[string]json.RawMessage `json:"plugin"`
+}
+
+func parseRevocationLoad(body []byte) (RevocationLoad, error) {
+	middlewares, err := decodePluginMiddlewares(body)
+	if err != nil {
+		return RevocationLoad{}, err
+	}
+	var load RevocationLoad
+	for _, mw := range middlewares {
+		conf, ok := mw.Plugin["mtlswhitelist"]
+		if !ok {
+			continue
+		}
+		load.Middlewares++
+		if mw.Status != "enabled" {
+			load.Failing = append(load.Failing, mw.Name)
+			continue
+		}
+		listed := map[string]bool{}
+		if raw, ok := conf["revokedSerials"]; ok {
+			serials, err := decodeSerials(raw)
+			if err != nil {
+				return RevocationLoad{}, fmt.Errorf("the revoked serials of %s could not be read: %w", mw.Name, err)
+			}
+			for _, s := range serials {
+				listed[s] = true
+			}
+		}
+		load.serials = append(load.serials, listed)
+	}
+	sort.Strings(load.Failing)
+	return load, nil
+}
+
+// decodeSerials reads a list of serials. Some providers hand lists on as
+// objects keyed "0", "1" and so on, so those are read too. Numbers are kept
+// as written, so a long decimal serial keeps every digit.
+func decodeSerials(raw json.RawMessage) ([]string, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	var value interface{}
+	if err := dec.Decode(&value); err != nil {
+		return nil, err
+	}
+	var items []interface{}
+	switch v := value.(type) {
+	case []interface{}:
+		items = v
+	case map[string]interface{}:
+		for _, item := range v {
+			items = append(items, item)
+		}
+	default:
+		return nil, fmt.Errorf("a list was expected")
+	}
+	serials := make([]string, 0, len(items))
+	for _, item := range items {
+		serials = append(serials, fmt.Sprint(item))
+	}
+	return serials, nil
+}
+
+// decodePluginMiddlewares accepts the list Traefik answers with, and the map
+// some versions and proxies use, named by key.
+func decodePluginMiddlewares(body []byte) ([]traefikPluginMiddleware, error) {
+	list, err := DecodeArrayOrMap(body, func(mw *traefikPluginMiddleware, name string) {
+		if mw.Name == "" {
+			mw.Name = name
+		}
+	})
+	if err != nil {
+		return nil, fmt.Errorf("traefik's middlewares could not be read: %w", err)
+	}
+	return list, nil
+}
+
+// TraefikAPISource picks the data source that reads Traefik's own API: the
+// active one when it is Traefik, else the one named "traefik", else the
+// first Traefik source by name. ok is false when none has an address.
+func TraefikAPISource(active models.DataSourceConfig, sources map[string]models.DataSourceConfig) (models.DataSourceConfig, bool) {
+	if active.Type == models.TraefikAPI && active.URL != "" {
+		return active, true
+	}
+	if s, found := sources["traefik"]; found && s.Type == models.TraefikAPI && s.URL != "" {
+		return s, true
+	}
+	names := make([]string, 0, len(sources))
+	for name := range sources {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		if s := sources[name]; s.Type == models.TraefikAPI && s.URL != "" {
+			return s, true
+		}
+	}
+	return models.DataSourceConfig{}, false
+}

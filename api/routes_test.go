@@ -43,6 +43,7 @@ var wantRoutes = []route{
 	{"GET", "/api/mtls/clients"},
 	{"GET", "/api/mtls/clients/{id}"},
 	{"GET", "/api/mtls/crl"},
+	{"GET", "/api/mtls/revocation"},
 	{"POST", "/api/mtls/ca/rollover"},
 	{"POST", "/api/mtls/ca/end-overlap"},
 	{"GET", "/api/mtls/clients/{id}/download"},

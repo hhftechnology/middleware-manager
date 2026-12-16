@@ -2,10 +2,11 @@ import { useQuery } from '@tanstack/react-query'
 import { Users } from 'lucide-react'
 
 import { keys } from '@/api/keys'
-import { mtlsApi, type MTLSClient } from '@/api/mtls'
+import { mtlsApi, type MTLSClient, type RevocationStatus } from '@/api/mtls'
 import { ConfirmAction } from '@/components/ConfirmAction'
 import { QueryState } from '@/components/QueryState'
 import { Badge } from '@/design-system/components/Badge'
+import { Banner } from '@/design-system/components/Banner'
 import { Button } from '@/design-system/components/Button'
 import { ContentBlock } from '@/design-system/components/ContentBlock'
 import { Table, type TableColumn } from '@/design-system/components/Table'
@@ -17,13 +18,40 @@ import { NewClientForm } from './NewClientForm'
 
 const invalidate = [keys.mtls.all]
 
-function clientState(client: MTLSClient): { label: string; tone: 'green' | 'red' | 'neutral' | 'amber' } {
-  if (client.revoked) return { label: 'Revoked', tone: 'red' }
+type Tone = 'green' | 'red' | 'neutral' | 'amber'
+
+/** How a revoked certificate stands at Traefik's door, from what Traefik's API says. */
+function revokedState(client: MTLSClient, revocation: RevocationStatus | undefined): { label: string; tone: Tone } {
+  switch (revocation?.state) {
+    case 'recorded':
+      return { label: 'Revoked here only', tone: 'amber' }
+    case 'unchecked':
+      return { label: 'Revoked, not confirmed', tone: 'neutral' }
+    case 'pending':
+      if (revocation.pending?.includes(client.id)) return { label: 'Revoked, waiting for Traefik', tone: 'amber' }
+      return { label: 'Revoked', tone: 'red' }
+    default:
+      return { label: 'Revoked', tone: 'red' }
+  }
+}
+
+function clientState(client: MTLSClient, revocation: RevocationStatus | undefined): { label: string; tone: Tone } {
+  if (client.revoked) return revokedState(client, revocation)
   if (isPast(client.expiry)) return { label: 'Expired', tone: 'neutral' }
   if (client.ca_status === 'retired') return { label: 'Old authority', tone: 'neutral' }
   if (client.ca_status === 'previous') return { label: 'Replace soon', tone: 'amber' }
   return { label: 'Valid', tone: 'green' }
 }
+
+/** The banner over the list, for each state in which Traefik does not yet refuse every revoked certificate. */
+const REVOCATION_TITLE: Partial<Record<RevocationStatus['state'], string>> = {
+  pending: 'Traefik has not loaded every revocation yet',
+  recorded: 'Traefik still accepts revoked certificates',
+  unchecked: 'Traefik could not be asked about revocations',
+}
+
+/** While Traefik has not loaded a revocation, ask it again this often. */
+const PENDING_REFRESH_MS = 5000
 
 const REVOKE_ENFORCED =
   'Traefik refuses this certificate once it loads the new configuration, usually within a few seconds. It stops offering its download too. This cannot be undone.'
@@ -33,8 +61,12 @@ const REVOKE_NOT_ENFORCED =
 function ClientActions({ client, enforced }: { client: MTLSClient; enforced: boolean }) {
   const revoke = useChange(() => mtlsApi.revokeClient(client.id), {
     invalidate,
-    success: (_args, result) =>
-      result?.enforced === false ? `${client.name} marked revoked, but Traefik still accepts it` : `${client.name} revoked`,
+    success: (_args, result) => {
+      if (result?.enforced === false || result?.state === 'recorded') {
+        return `${client.name} marked revoked, but Traefik still accepts it`
+      }
+      return result?.state === 'pending' ? `${client.name} revoked. Waiting for Traefik to load it.` : `${client.name} revoked`
+    },
   })
   const remove = useChange(() => mtlsApi.deleteClient(client.id), { invalidate, success: `${client.name} deleted` })
   const download = useChange(
@@ -92,14 +124,14 @@ function ClientActions({ client, enforced }: { client: MTLSClient; enforced: boo
   )
 }
 
-const columns = (enforced: boolean): TableColumn<MTLSClient>[] => [
+const columns = (enforced: boolean, revocation: RevocationStatus | undefined): TableColumn<MTLSClient>[] => [
   { key: 'name', header: 'Name' },
   {
     key: 'state',
     header: 'State',
-    sortValue: (client) => clientState(client).label,
+    sortValue: (client) => clientState(client, revocation).label,
     renderCell: (client) => {
-      const state = clientState(client)
+      const state = clientState(client, revocation)
       return <Badge color={state.tone}>{state.label}</Badge>
     },
   },
@@ -118,18 +150,35 @@ export function ClientCertificates() {
   const clients = useQuery({ queryKey: keys.mtls.clients, queryFn: mtlsApi.clients })
   const plugin = useQuery({ queryKey: keys.mtls.plugin, queryFn: mtlsApi.pluginCheck })
   const enforced = plugin.data?.supports_revocation === true
+  const anyRevoked = (clients.data ?? []).some((client) => client.revoked)
+  const revocation = useQuery({
+    queryKey: keys.mtls.revocation,
+    queryFn: mtlsApi.revocation,
+    enabled: anyRevoked,
+    refetchInterval: (query) => (query.state.data?.state === 'pending' ? PENDING_REFRESH_MS : false),
+  })
+  const status = anyRevoked ? revocation.data : undefined
+  const warn = status ? status.state in REVOCATION_TITLE : false
   return (
     <ContentBlock headingLevel={2}>
       <ContentBlock.Header icon={Users}>Client certificates</ContentBlock.Header>
       <ContentBlock.Content>
         <div className="flex flex-col gap-6">
+          {status && warn ? (
+            <Banner
+              type={status.state === 'pending' ? 'info' : 'warning'}
+              title={REVOCATION_TITLE[status.state]}
+            >
+              {status.message}
+            </Banner>
+          ) : null}
           <QueryState query={clients} label="client certificates">
             {(list) => (
               <Table<MTLSClient>
                 label="Client certificates"
                 sortable
                 idKey="id"
-                columns={columns(enforced)}
+                columns={columns(enforced, status)}
                 data={list}
                 emptyState="No client certificates yet. Make one for each person or device."
               />

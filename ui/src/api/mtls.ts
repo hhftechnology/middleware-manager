@@ -47,9 +47,19 @@ export const pluginCheckSchema = z.object({
 })
 
 export const revokeResultSchema = z
-  .object({ enforced: z.boolean().nullish(), message: z.string().nullish() })
+  .object({ enforced: z.boolean().nullish(), message: z.string().nullish(), state: z.string().nullish() })
   .passthrough()
   .nullish()
+
+/** Whether Traefik refuses the revoked certificates yet, read back from Traefik's API. */
+export const revocationStatusSchema = z.object({
+  state: z.enum(['none', 'recorded', 'pending', 'enforced', 'unchecked']),
+  message: z.string(),
+  middlewares: z.number().nullish(),
+  failing: z.array(z.string()).nullish(),
+  pending: z.array(z.string()).nullish(),
+})
+export type RevocationStatus = z.infer<typeof revocationStatusSchema>
 
 export const whitelistDefaultsSchema = z.object({
   rules: z.string(),
@@ -95,6 +105,7 @@ export const mtlsApi = {
   /** Takes the client's bundle. The server hands each bundle out once and then forgets its key. */
   downloadClient: (id: string, name: string) =>
     requestFile(`/api/mtls/clients/${encodeURIComponent(id)}/download`, `${name}.p12`),
+  revocation: () => request('GET', '/api/mtls/revocation', revocationStatusSchema),
   pluginCheck: () => request('GET', '/api/mtls/plugin/check', pluginCheckSchema),
   whitelistDefaults: () => request('GET', '/api/mtls/middleware/config', whitelistDefaultsSchema),
   setWhitelistDefaults: (config: WhitelistDefaults) =>
