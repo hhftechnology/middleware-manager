@@ -54,9 +54,10 @@ if [[ -z "$declared" ]]; then
   echo "No version found in $source_file." >&2
   exit 1
 fi
-if [[ "$(printf '%s\n%s\n' "${latest#v}" "$declared" | sort -V | tail -1)" == "$declared" && "${latest#v}" != "$declared" ]]; then
+# A floor only: a bump that reaches higher, such as a major release, wins.
+if [[ "$(printf '%s\n%s\n' "${next#v}" "$declared" | sort -V | tail -1)" == "$declared" && "${next#v}" != "$declared" ]]; then
   next="v$declared"
-  reason="the source declares $declared, higher than $latest"
+  reason="the source declares $declared, higher than a $bump step from $latest"
 else
   reason="$bump step from $latest"
 fi
