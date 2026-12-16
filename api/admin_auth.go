@@ -18,7 +18,9 @@ import (
 
 // sessionCookie carries a signed admin session in the browser. It is
 // HttpOnly, so a script on the page cannot read it, and SameSite=Strict, so
-// another site cannot make the browser send it.
+// another site cannot make the browser send it. SameSite still lets a page on
+// a sibling subdomain send it, so a change made with the cookie must also come
+// from this service's own origin, or from one CORS_ORIGIN names.
 const sessionCookie = "mm_session"
 
 // sessionLifetime is how long a sign-in lasts.
@@ -35,17 +37,26 @@ const failedSignInDelay = 500 * time.Millisecond
 // are refused, since anyone who reaches the port could otherwise issue a
 // client certificate Traefik accepts.
 type adminAuth struct {
-	token []byte
-	key   []byte
-	now   func() time.Time
-	delay time.Duration
+	token   []byte
+	key     []byte
+	now     func() time.Time
+	delay   time.Duration
+	origins *http.CrossOriginProtection
 }
 
-func newAdminAuth(token string) *adminAuth {
+// newAdminAuth takes the admin token and the origins, besides this service's
+// own, that may make changes with a session cookie.
+func newAdminAuth(token string, trustedOrigins []string) *adminAuth {
 	key := make([]byte, 32)
 	// rand.Read does not fail on the platforms Go supports.
 	_, _ = rand.Read(key)
-	return &adminAuth{token: []byte(token), key: key, now: time.Now, delay: failedSignInDelay}
+	origins := http.NewCrossOriginProtection()
+	for _, origin := range trustedOrigins {
+		// An origin that is not scheme://host is one no browser sends, so
+		// it trusts nothing and is left out.
+		_ = origins.AddTrustedOrigin(origin)
+	}
+	return &adminAuth{token: []byte(token), key: key, now: time.Now, delay: failedSignInDelay, origins: origins}
 }
 
 func (a *adminAuth) required() bool { return len(a.token) > 0 }
@@ -88,11 +99,21 @@ func (a *adminAuth) validSession(value string) bool {
 // authenticated says whether the request carries the admin token or a
 // session signed by this process.
 func (a *adminAuth) authenticated(r *http.Request) bool {
+	return a.bearer(r) || a.hasSession(r)
+}
+
+// bearer says whether the request carries the admin token itself. A browser
+// adds no Authorization header on its own, so another site cannot borrow it.
+func (a *adminAuth) bearer(r *http.Request) bool {
+	token, ok := strings.CutPrefix(strings.TrimSpace(r.Header.Get("Authorization")), "Bearer ")
+	return ok && a.tokenMatches(strings.TrimSpace(token))
+}
+
+// hasSession says whether the request brings a session signed by this
+// process.
+func (a *adminAuth) hasSession(r *http.Request) bool {
 	if !a.required() {
 		return false
-	}
-	if bearer, ok := strings.CutPrefix(strings.TrimSpace(r.Header.Get("Authorization")), "Bearer "); ok && a.tokenMatches(strings.TrimSpace(bearer)) {
-		return true
 	}
 	cookie, err := r.Cookie(sessionCookie)
 	return err == nil && a.validSession(cookie.Value)
@@ -137,8 +158,19 @@ func (a *adminAuth) guard(method, path string, next http.HandlerFunc) http.Handl
 		}
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		if !a.authenticated(r) {
+		if a.bearer(r) {
+			next(w, r)
+			return
+		}
+		if !a.hasSession(r) {
 			apierrors.RespondMessage(w, r, apierrors.CodeUnauthorized, "Sign in with the admin token.", nil)
+			return
+		}
+		// The browser sends the cookie for any page on the same site, so a
+		// change must come from an origin this service trusts. Reads pass.
+		if err := a.origins.Check(r); err != nil {
+			apierrors.RespondMessage(w, r, apierrors.CodeForbidden,
+				"This change came from a page on another origin, so it was refused. Make it from Middleware Manager's own page.", err)
 			return
 		}
 		next(w, r)

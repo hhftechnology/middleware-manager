@@ -98,18 +98,20 @@ func (cp *ConfigProxy) applyRouterTLS(config *ProxiedTraefikConfig, state *merge
 	if !wantMTLS && !wantHardening {
 		return nil
 	}
-	if standalone {
+	// A router without a TLS block of its own falls through to
+	// routerTLSBlock, which explains it.
+	if tlsConfig, ok := router["tls"].(map[string]interface{}); standalone && ok {
 		want := tlsHardenedOption
 		if wantMTLS {
 			want = mtlsVerifyOption
 		}
-		if message := standaloneTLSConflict(router, want); message != "" {
+		if message := standaloneTLSConflict(tlsConfig, want); message != "" {
 			state.warn(ProxyWarning{ResourceID: resource.ID, Router: routerKey, Code: warnStandaloneTLS, Message: message})
 			return nil
 		}
 		// The original names this option, served by this provider: the copy
 		// names it the same way, so both routers agree.
-		router["tls"].(map[string]interface{})["options"] = want
+		tlsConfig["options"] = want
 	}
 	if code, message := state.routerTLSBlock(config, router); code != "" {
 		state.warn(ProxyWarning{ResourceID: resource.ID, Router: routerKey, Code: code, Message: message})
@@ -147,12 +149,7 @@ func (cp *ConfigProxy) applyRouterTLS(config *ProxiedTraefikConfig, state *merge
 // standaloneTLSConflict says why the copy of a router may not take the TLS
 // option want, or returns "" when the original router, whose options the
 // copy carries, already names that option of this service's.
-func standaloneTLSConflict(router map[string]interface{}, want string) string {
-	tlsConfig, ok := router["tls"].(map[string]interface{})
-	if !ok {
-		// routerTLSBlock explains a router without TLS.
-		return ""
-	}
+func standaloneTLSConflict(tlsConfig map[string]interface{}, want string) string {
 	current, _ := tlsConfig["options"].(string)
 	base, provider, _ := strings.Cut(current, "@")
 	if base == want && (provider == "" || provider == httpProviderName) {

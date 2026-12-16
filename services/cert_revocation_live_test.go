@@ -68,27 +68,41 @@ func TestReadRevocationLoad(t *testing.T) {
 	}
 }
 
-func TestTraefikAPISource(t *testing.T) {
+func TestTraefikAPISources(t *testing.T) {
 	traefik := models.DataSourceConfig{Type: models.TraefikAPI, URL: "http://traefik:8080"}
-	other := models.DataSourceConfig{Type: models.TraefikAPI, URL: "http://edge:8080"}
+	edge := models.DataSourceConfig{Type: models.TraefikAPI, URL: "http://edge:8080"}
 	pangolin := models.DataSourceConfig{Type: models.PangolinAPI, URL: "http://pangolin"}
+	lone := models.DataSourceConfig{Type: models.TraefikAPI, URL: "http://lone:8080"}
 
 	for _, c := range []struct {
 		name    string
 		active  models.DataSourceConfig
 		sources map[string]models.DataSourceConfig
-		want    string
+		want    []string
 	}{
-		{"the active Traefik source", other, map[string]models.DataSourceConfig{"traefik": traefik}, other.URL},
-		{"the one named traefik", pangolin, map[string]models.DataSourceConfig{"edge": other, "traefik": traefik}, traefik.URL},
-		{"the first Traefik source by name", pangolin, map[string]models.DataSourceConfig{"b": other, "a": traefik, "p": pangolin, "traefik": {Type: models.TraefikAPI}}, traefik.URL},
-		{"none", pangolin, map[string]models.DataSourceConfig{"p": pangolin}, ""},
+		{"every Traefik source by name", pangolin, map[string]models.DataSourceConfig{"traefik": traefik, "edge": edge, "p": pangolin, "blank": {Type: models.TraefikAPI}}, []string{"edge", "traefik"}},
+		{"an address listed twice is read once", traefik, map[string]models.DataSourceConfig{"a": traefik, "b": traefik}, []string{"a"}},
+		{"an active Traefik no named source reaches", lone, map[string]models.DataSourceConfig{"traefik": traefik}, []string{"traefik", "active"}},
+		{"none", pangolin, map[string]models.DataSourceConfig{"p": pangolin}, nil},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			got, ok := TraefikAPISource(c.active, c.sources)
-			if got.URL != c.want || ok != (c.want != "") {
-				t.Fatalf("TraefikAPISource = %q, %v; want %q", got.URL, ok, c.want)
+			var got []string
+			for _, instance := range TraefikAPISources(c.active, c.sources) {
+				got = append(got, instance.Name)
+			}
+			if strings.Join(got, ",") != strings.Join(c.want, ",") {
+				t.Fatalf("TraefikAPISources = %v, want %v", got, c.want)
 			}
 		})
+	}
+
+	var load RevocationLoad
+	load.Add(RevocationLoad{Middlewares: 1, serials: []map[string]bool{{"7": true}}})
+	if !load.Carries("7") {
+		t.Fatal("one Traefik that lists the serial carries it")
+	}
+	load.Add(RevocationLoad{Middlewares: 1, serials: []map[string]bool{{}}})
+	if load.Carries("7") {
+		t.Error("a second Traefik that does not list the serial still accepts the certificate")
 	}
 }

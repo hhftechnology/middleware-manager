@@ -167,25 +167,40 @@ func decodePluginMiddlewares(body []byte) ([]traefikPluginMiddleware, error) {
 	return list, nil
 }
 
-// TraefikAPISource picks the data source that reads Traefik's own API: the
-// active one when it is Traefik, else the one named "traefik", else the
-// first Traefik source by name. ok is false when none has an address.
-func TraefikAPISource(active models.DataSourceConfig, sources map[string]models.DataSourceConfig) (models.DataSourceConfig, bool) {
-	if active.Type == models.TraefikAPI && active.URL != "" {
-		return active, true
-	}
-	if s, found := sources["traefik"]; found && s.Type == models.TraefikAPI && s.URL != "" {
-		return s, true
-	}
+// TraefikInstance is a data source that reads one Traefik's own API.
+type TraefikInstance struct {
+	Name   string
+	Source models.DataSourceConfig
+}
+
+// TraefikAPISources lists every data source that reads a Traefik's own API,
+// by name, each address once, so a revocation is confirmed on every Traefik
+// this service knows of and not on one picked among them. The active source
+// counts too when it is a Traefik that no named source reaches.
+func TraefikAPISources(active models.DataSourceConfig, sources map[string]models.DataSourceConfig) []TraefikInstance {
 	names := make([]string, 0, len(sources))
 	for name := range sources {
 		names = append(names, name)
 	}
 	sort.Strings(names)
+	seen := map[string]bool{}
+	var instances []TraefikInstance
 	for _, name := range names {
-		if s := sources[name]; s.Type == models.TraefikAPI && s.URL != "" {
-			return s, true
+		if s := sources[name]; s.Type == models.TraefikAPI && s.URL != "" && !seen[s.URL] {
+			seen[s.URL] = true
+			instances = append(instances, TraefikInstance{Name: name, Source: s})
 		}
 	}
-	return models.DataSourceConfig{}, false
+	if active.Type == models.TraefikAPI && active.URL != "" && !seen[active.URL] {
+		instances = append(instances, TraefikInstance{Name: "active", Source: active})
+	}
+	return instances
+}
+
+// Add folds another Traefik's middlewares into l, so a serial counts as
+// carried only when every Traefik read lists it.
+func (l *RevocationLoad) Add(other RevocationLoad) {
+	l.Middlewares += other.Middlewares
+	l.Failing = append(l.Failing, other.Failing...)
+	l.serials = append(l.serials, other.serials...)
 }

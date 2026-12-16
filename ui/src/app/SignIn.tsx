@@ -14,7 +14,7 @@ import { Heading, Text } from '@/design-system/components/Text'
  * Asks for the admin token the operator set as ADMIN_TOKEN. The token is sent
  * once and traded for a session cookie the page cannot read.
  */
-export function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
+export function SignIn({ onSignedIn }: { onSignedIn: () => void | Promise<void> }) {
   const [token, setToken] = useState('')
   const [error, setError] = useState<unknown>(null)
   const [pending, setPending] = useState(false)
@@ -34,7 +34,7 @@ export function SignIn({ onSignedIn }: { onSignedIn: () => void }) {
               .login(token.trim())
               .then(() => {
                 setToken('')
-                onSignedIn()
+                return onSignedIn()
               })
               .catch((cause: unknown) => setError(cause))
               .finally(() => setPending(false))

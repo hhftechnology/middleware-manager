@@ -137,6 +137,36 @@ func TestMTLSHandler_RevocationReadBackFromTraefik(t *testing.T) {
 		t.Errorf("status = %v, want two middlewares and nothing pending", got)
 	}
 
+	// A second Traefik counts too: until it lists the serial, the revocation
+	// is pending, and once both do the answer names both.
+	edge := &fakeTraefik{status: http.StatusOK, body: `[{"name":"mtls-auth@http","status":"enabled","plugin":{"mtlswhitelist":{}}}]`}
+	edgeServer := httptest.NewServer(edge)
+	t.Cleanup(edgeServer.Close)
+	handler.Sources = fakeSources{
+		active: models.DataSourceConfig{Type: models.PangolinAPI, URL: "http://pangolin"},
+		sources: map[string]models.DataSourceConfig{
+			"traefik": {Type: models.TraefikAPI, URL: server.URL},
+			"edge":    {Type: models.TraefikAPI, URL: edgeServer.URL},
+		},
+	}
+	wantState(status(), services.RevocationPending, revocationPendingMessage)
+	edge.set(http.StatusInternalServerError, "")
+	got = status()
+	wantState(got, services.RevocationUnchecked, revocationUncheckedMessage)
+	if checked, _ := got["checked"].([]interface{}); len(checked) != 0 {
+		t.Errorf("checked = %v, want none once the first Traefik read fails", got["checked"])
+	}
+	edge.set(http.StatusOK, `[{"name":"mtls-auth@http","status":"enabled","plugin":{"mtlswhitelist":{"revokedSerials":["`+serial+`"]}}}]`)
+	got = status()
+	wantState(got, services.RevocationEnforced, revocationEnforcedMessage)
+	if !strings.HasSuffix(got["message"].(string), "edge, traefik.") {
+		t.Errorf("message = %q, want it to name both Traefik instances", got["message"])
+	}
+	handler.Sources = fakeSources{
+		active:  models.DataSourceConfig{Type: models.PangolinAPI, URL: "http://pangolin"},
+		sources: map[string]models.DataSourceConfig{"traefik": {Type: models.TraefikAPI, URL: server.URL}},
+	}
+
 	// A serial a provider wrote as a number keeps every digit.
 	traefik.set(http.StatusOK, `{"mtls-auth@http":{"status":"enabled","plugin":{"mtlswhitelist":{"revokedSerials":[`+serial+`]}}}}`)
 	wantState(status(), services.RevocationEnforced, revocationEnforcedMessage)

@@ -73,7 +73,7 @@ middleware-manager:
     - "127.0.0.1:3456:3456"
 ```
 
-`ADMIN_TOKEN` protects the web UI and the API: the UI asks for it, and a script sends it as `Authorization: Bearer <token>`. Make it at least 16 characters, for example with `openssl rand -hex 24`, and different from `PROVIDER_TOKEN`. To keep it out of the environment, put it in a file such as a Docker secret and set `ADMIN_TOKEN_FILE` to its path. Without an admin token the UI needs no sign-in, and creating, renewing or revoking certificates and downloading a client certificate are refused.
+`ADMIN_TOKEN` protects the web UI and the API: the UI asks for it, and a script sends it as `Authorization: Bearer <token>`. Make it at least 16 characters, for example with `openssl rand -hex 24`, and different from `PROVIDER_TOKEN`. A change made from the UI is refused when the browser says it came from a page on another origin, so another site, or another subdomain of yours, cannot make it with your session; list an origin in `CORS_ORIGIN`, with `ALLOW_CORS` on, to allow it. To keep it out of the environment, put it in a file such as a Docker secret and set `ADMIN_TOKEN_FILE` to its path. Without an admin token the UI needs no sign-in, and creating, renewing or revoking certificates and downloading a client certificate are refused.
 
 `TRAEFIK_API_URL` feeds the Traefik live view and plugin status. In the installer's layout Traefik shares Gerbil's network, so its API answers as `gerbil:8080`; if your Traefik runs as its own service, use `http://traefik:8080`. Traefik's API must be on (`api.insecure: true`, as in the [full example](#a-full-example-of-traefiks-static-configuration) further down).
 
@@ -168,7 +168,11 @@ Standalone mode is partial in 5.0.0 and will be completed in 5.1.
 <details>
 <summary><b>Other ways to run it: docker run</b></summary>
 
+Make the admin token first and keep it: you sign in to Middleware Manager with it, and it is shown nowhere else.
+
 ```bash
+ADMIN_TOKEN="$(openssl rand -hex 24)"
+echo "$ADMIN_TOKEN"   # keep this somewhere safe
 docker run -d --name middleware-manager --restart unless-stopped \
   --network <the network Traefik and Pangolin are on> \
   -p 127.0.0.1:3456:3456 \
@@ -178,7 +182,7 @@ docker run -d --name middleware-manager --restart unless-stopped \
   -e ACTIVE_DATA_SOURCE=pangolin \
   -e PANGOLIN_API_URL=http://pangolin:3001/api/v1 \
   -e TRAEFIK_STATIC_CONFIG_PATH=/etc/traefik/traefik_config.yml \
-  -e ADMIN_TOKEN="$(openssl rand -hex 24)" \
+  -e ADMIN_TOKEN="$ADMIN_TOKEN" \
   hhftechnology/middleware-manager:latest
 ```
 
@@ -528,7 +532,7 @@ The menu folds into a sheet on small screens, and on a desktop the rail collapse
 
 Revoking a client certificate in **Security**, **Mutual TLS**, or deleting one that has not expired, adds its serial number to a revocation list. Middleware Manager puts the list in the `mtlswhitelist` middleware's configuration as `revokedSerials`, and Traefik refuses that certificate once it loads the new configuration, usually within a few seconds. A request that sends no certificate still goes through your whitelist rules as before; a revoked certificate is refused even when a rule would let its address in.
 
-Middleware Manager checks that Traefik has done so rather than assume it. `GET /api/mtls/revocation` reads Traefik's own middlewares through the Traefik data source and answers `enforced` only when every `mtlswhitelist` middleware Traefik runs is working and lists every revoked serial. Until then it answers `pending`, naming the clients Traefik has not caught up with and any middleware Traefik reports as not working. It answers `recorded` when Traefik does not load HHF Technology's build, so nothing refuses the certificate, and `unchecked` when Traefik's API cannot be read. The **Mutual TLS** tab shows a revoked certificate as waiting for Traefik until it is enforced, and asks again every few seconds.
+Middleware Manager checks that Traefik has done so rather than assume it. `GET /api/mtls/revocation` reads Traefik's own middlewares through every Traefik data source with an API address, so each Traefik instance you run should be one, and answers `enforced` only when every `mtlswhitelist` middleware Traefik runs is working and lists every revoked serial. Until then it answers `pending`, naming the clients Traefik has not caught up with and any middleware Traefik reports as not working. It answers `recorded` when Traefik does not load HHF Technology's build, so nothing refuses the certificate, and `unchecked` when any Traefik's API cannot be read. `checked` names the instances it asked; a Traefik that is not a data source is not checked. The **Mutual TLS** tab shows a revoked certificate as waiting for Traefik until it is enforced, and asks again every few seconds.
 
 That build is also stricter about the rules themselves. An `ipRange` rule checks the address the connection came from, and reads `X-Forwarded-For` only from a proxy listed in the rule's `trustedProxies`, so Traefik behind Cloudflare or another proxy needs those proxies' ranges there. An `allOf`, `anyOf` or `noneOf` group with no rules, or a `header` rule with no headers, stops the middleware from loading.
 

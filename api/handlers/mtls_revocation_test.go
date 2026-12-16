@@ -72,6 +72,11 @@ func TestMTLSHandler_RevocationAndRollover(t *testing.T) {
 	}
 	wantError(t, call(t, handler.RolloverCA, http.MethodPost, "/api/mtls/ca/rollover", `{"common_name":"Again"}`, nil), http.StatusConflict, "conflict")
 
+	// Another change to the CAs got there first: nothing is changed.
+	testutil.MustExec(t, db, `CREATE TRIGGER skip_end BEFORE UPDATE ON mtls_config WHEN NEW.previous_ca_cert = '' BEGIN SELECT RAISE(IGNORE); END`)
+	wantError(t, call(t, handler.EndCAOverlap, http.MethodPost, "/api/mtls/ca/end-overlap", "", nil), http.StatusConflict, "conflict")
+	testutil.MustExec(t, db, `DROP TRIGGER skip_end`)
+
 	wantStatus(t, call(t, handler.EndCAOverlap, http.MethodPost, "/api/mtls/ca/end-overlap", "", nil), http.StatusOK)
 	after, err := handler.CertGenerator.GetConfig()
 	if err != nil {

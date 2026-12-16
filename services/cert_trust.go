@@ -28,6 +28,14 @@ const (
 // overlap is still running: only one replaced CA is kept.
 var ErrRolloverInProgress = errors.New("a CA rollover is already in progress; end its overlap before starting another")
 
+// ErrCAChanged is returned when the CA was replaced while a certificate was
+// being made; making it again uses the new CA.
+var ErrCAChanged = errors.New("the certificate authority changed while the certificate was being made; try again")
+
+// ErrOverlapChanged is returned when the CAs changed while an overlap was
+// being ended, so it was left as it is.
+var ErrOverlapChanged = errors.New("the certificate authorities changed while the overlap was being ended; nothing was changed")
+
 // ErrNoCA is returned when an action needs a CA and none is configured.
 var ErrNoCA = errors.New("CA not configured - please create a CA first")
 
@@ -119,10 +127,15 @@ func (s *caState) clientCAStatus(certPEM string, now time.Time) string {
 func (cg *CertGenerator) publishTrustLocked() error {
 	state, err := loadCAState(cg.db)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errTrustNotSaved, err)
 	}
 	return cg.writeTrustLocked(state, state.trustBundle(time.Now()))
 }
+
+// errTrustNotSaved marks a failure to read or save the CA in the database,
+// as against one to write its file, which the CA kept in the database can
+// recover from.
+var errTrustNotSaved = errors.New("the CA's trust could not be saved")
 
 // writeTrustLocked writes bundle as the file Traefik trusts and saves its
 // path. The caller holds cg.mu.
@@ -130,19 +143,28 @@ func (cg *CertGenerator) writeTrustLocked(state *caState, bundle string) error {
 	if state.issuerPEM == "" {
 		return nil
 	}
-	certPath, err := cg.writeCA(state.basePath, []byte(bundle))
+	certPath, err := cg.stageCA(state.basePath, []byte(bundle))
 	if err != nil {
 		return err
 	}
-	if certPath == state.certPath {
-		return nil
+	if certPath != state.certPath {
+		// Matched on the CA, so a CA replaced meanwhile keeps its own path.
+		if _, err := cg.db.Exec(`UPDATE mtls_config SET ca_cert_path = ?, updated_at = ? WHERE id = 1 AND ca_cert = ?`,
+			certPath, time.Now(), state.issuerPEM); err != nil {
+			return fmt.Errorf("%w: failed to save the CA certificate's path: %w", errTrustNotSaved, err)
+		}
 	}
-	// Matched on the CA, so a CA replaced meanwhile keeps its own path.
-	if _, err := cg.db.Exec(`UPDATE mtls_config SET ca_cert_path = ?, updated_at = ? WHERE id = 1 AND ca_cert = ?`,
-		certPath, time.Now(), state.issuerPEM); err != nil {
-		return fmt.Errorf("failed to save the CA certificate's path: %w", err)
-	}
+	cg.writeAliasAfterSave(state.basePath, []byte(bundle))
 	return nil
+}
+
+// writeAliasAfterSave writes ca/ca.crt once a change is saved. The saved
+// path is the content-addressed file, so a failure here leaves Traefik
+// right; only a hand-written Traefik file that names ca/ca.crt lags.
+func (cg *CertGenerator) writeAliasAfterSave(basePath string, bundle []byte) {
+	if err := cg.writeCAAlias(basePath, bundle); err != nil {
+		slog.Warn("ca/ca.crt could not be updated; Traefik reads the CA from its content-addressed file, but a Traefik file that names ca/ca.crt still has the old CA", "error", err)
+	}
 }
 
 // RolloverCA makes a new CA that signs every client certificate from now on.
@@ -200,7 +222,8 @@ func (cg *CertGenerator) RolloverCA(req models.RolloverCARequest) (*models.MTLSC
 	// The bundle that trusts both CAs is written before the new CA is saved,
 	// so a client given a certificate by the new CA is never refused because
 	// the file Traefik reads was not written.
-	certPath, err := cg.writeCA(current.basePath, []byte(caBundle(string(pair.rootPEM), string(pair.issuerPEM))+previous))
+	bundle := []byte(caBundle(string(pair.rootPEM), string(pair.issuerPEM)) + previous)
+	certPath, err := cg.stageCA(current.basePath, bundle)
 	if err != nil {
 		return nil, fmt.Errorf("failed to write the CA certificates for Traefik: %w", err)
 	}
@@ -227,6 +250,7 @@ func (cg *CertGenerator) RolloverCA(req models.RolloverCARequest) (*models.MTLSC
 	if n, _ := result.RowsAffected(); n != 1 {
 		return nil, errors.New("the certificate authority changed while the new one was being made; try again")
 	}
+	cg.writeAliasAfterSave(current.basePath, bundle)
 
 	if err := cg.refreshCRLLocked(); err != nil {
 		slog.Warn("the mTLS certificate revocation list could not be written", "error", err)
@@ -267,18 +291,28 @@ func (cg *CertGenerator) endOverlapLocked() error {
 	if state.prevPEM == "" {
 		return nil
 	}
-	// Traefik is given the bundle without the replaced CA before the CA is
-	// forgotten. A failed write leaves the overlap saved, so it is tried
-	// again rather than reported as ended while Traefik still trusts it.
-	if err := cg.writeTrustLocked(state, caBundle(state.rootPEM, state.issuerPEM)); err != nil {
+	// The bundle without the replaced CA is written first, and its path is
+	// saved in the same change that forgets the replaced CA, so the two
+	// cannot disagree. A failed write leaves the overlap saved, so it is
+	// tried again rather than reported as ended while Traefik still trusts
+	// it. The change is matched on both CAs: one that changed meanwhile is
+	// left as it is.
+	bundle := caBundle(state.rootPEM, state.issuerPEM)
+	certPath, err := cg.stageCA(state.basePath, []byte(bundle))
+	if err != nil {
 		return fmt.Errorf("failed to write the CA certificates for Traefik without the previous CA: %w", err)
 	}
-	if _, err := cg.db.Exec(`
-		UPDATE mtls_config SET previous_ca_cert = '', previous_ca_key = '', previous_ca_until = NULL, updated_at = ?
-		WHERE id = 1 AND previous_ca_cert = ?
-	`, time.Now(), state.prevPEM); err != nil {
+	result, err := cg.db.Exec(`
+		UPDATE mtls_config SET ca_cert_path = ?, previous_ca_cert = '', previous_ca_key = '', previous_ca_until = NULL, updated_at = ?
+		WHERE id = 1 AND previous_ca_cert = ? AND ca_cert = ?
+	`, certPath, time.Now(), state.prevPEM, state.issuerPEM)
+	if err != nil {
 		return fmt.Errorf("failed to end the CA overlap: %w", err)
 	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return ErrOverlapChanged
+	}
+	cg.writeAliasAfterSave(state.basePath, []byte(bundle))
 	if err := cg.refreshCRLLocked(); err != nil {
 		slog.Warn("the mTLS certificate revocation list could not be written", "error", err)
 	}

@@ -186,6 +186,10 @@ func (h *MTLSHandler) CreateClient(w http.ResponseWriter, r *http.Request) {
 		ResponseWithErrorFor(w, r, http.StatusConflict, caKeyUnavailable, err)
 		return
 	}
+	if errors.Is(err, services.ErrCAChanged) {
+		ResponseWithErrorFor(w, r, http.StatusConflict, "The certificate authority was replaced while the certificate was being made. Create it again to have it signed by the new one.", err)
+		return
+	}
 	if err != nil {
 		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "The client certificate could not be created.", err)
 		return
@@ -358,7 +362,12 @@ func (h *MTLSHandler) RolloverCA(w http.ResponseWriter, r *http.Request) {
 
 // EndCAOverlap stops trusting the CA a rollover replaced.
 func (h *MTLSHandler) EndCAOverlap(w http.ResponseWriter, r *http.Request) {
-	if err := h.CertGenerator.EndCAOverlap(); err != nil {
+	err := h.CertGenerator.EndCAOverlap()
+	if errors.Is(err, services.ErrOverlapChanged) {
+		ResponseWithErrorFor(w, r, http.StatusConflict, "The certificate authorities changed while the overlap was being ended, so nothing was changed. Reload the page and check them again.", err)
+		return
+	}
+	if err != nil {
 		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "The overlap could not be ended, so the previous certificate authority is still trusted. Check that the certificates folder is writable and try again.", err)
 		return
 	}

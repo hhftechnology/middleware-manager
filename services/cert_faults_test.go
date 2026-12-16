@@ -130,8 +130,9 @@ func TestCAReadsReportADatabaseThatFails(t *testing.T) {
 	if _, err := ActiveRevokedSerials(db); err == nil {
 		t.Error("ActiveRevokedSerials() read a missing table")
 	}
-	if _, err := cg.GetConfig(); err == nil {
-		t.Error("GetConfig() counted the revoked certificates in a missing table")
+	// The count is only shown, so GetConfig still answers, with none counted.
+	if config, err := cg.GetConfig(); err != nil || config.RevokedCount != 0 {
+		t.Errorf("GetConfig() = %+v, %v; want the configuration with no count", config, err)
 	}
 	if err := refreshCRL(cg); err == nil {
 		t.Error("RefreshCRL() signed a CRL without the revoked list")
@@ -281,4 +282,40 @@ func refreshCRL(cg *CertGenerator) error {
 	cg.mu.Lock()
 	defer cg.mu.Unlock()
 	return cg.refreshCRLLocked()
+}
+
+// TestCAChangesThatCannotBeSavedAreReported covers saves that the database
+// turns down. Enabling mTLS reports a CA path it could not save, and ending
+// an overlap that another change got to first leaves both CAs as they were.
+func TestCAChangesThatCannotBeSavedAreReported(t *testing.T) {
+	cg, db, _ := newCA(t, "")
+	// An earlier release saved ca/ca.crt, so enabling moves the path.
+	if _, err := db.Exec(`UPDATE mtls_config SET ca_cert_path = 'old' WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TRIGGER refuse_path BEFORE UPDATE OF ca_cert_path ON mtls_config BEGIN SELECT RAISE(ABORT, 'refused'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := cg.EnableMTLS(); !errors.Is(err, errTrustNotSaved) {
+		t.Errorf("EnableMTLS() error = %v, want the path not saved", err)
+	}
+	if _, err := db.Exec(`DROP TRIGGER refuse_path`); err != nil {
+		t.Fatal(err)
+	}
+
+	rollover := models.RolloverCARequest{CreateCARequest: models.CreateCARequest{CommonName: "Next", ValidityDays: 30}, OverlapDays: 1}
+	if _, err := cg.RolloverCA(rollover); err != nil {
+		t.Fatal(err)
+	}
+	// The overlap's change is skipped, as if another request changed the
+	// CAs between reading and saving them.
+	if _, err := db.Exec(`CREATE TRIGGER skip_end BEFORE UPDATE ON mtls_config WHEN NEW.previous_ca_cert = '' BEGIN SELECT RAISE(IGNORE); END`); err != nil {
+		t.Fatal(err)
+	}
+	if err := cg.EndCAOverlap(); !errors.Is(err, ErrOverlapChanged) {
+		t.Errorf("EndCAOverlap() error = %v, want ErrOverlapChanged", err)
+	}
+	if got := mustQuery(t, db, `SELECT COALESCE(previous_ca_cert, '') FROM mtls_config WHERE id = 1`); got == "" {
+		t.Error("the replaced CA was forgotten")
+	}
 }

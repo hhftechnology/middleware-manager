@@ -12,7 +12,6 @@ import (
 	"fmt"
 	"log/slog"
 	"math/big"
-	"path/filepath"
 	"time"
 
 	"github.com/google/uuid"
@@ -158,7 +157,13 @@ func (cg *CertGenerator) GenerateCA(req models.CreateCARequest, basePath string)
 	// its content, so a new CA gives Traefik a new path and a running Traefik
 	// loads it; see caFileName.
 	bundle := caBundle(string(pair.rootPEM), string(pair.issuerPEM))
-	certPath := filepath.Join(basePath, "ca", caFileName([]byte(bundle)))
+	// The file is written before anything is saved: a new CA clears the
+	// revoked list, and a CA whose file Traefik cannot read would leave the
+	// old CA trusted with nothing it revoked still refused.
+	certPath, err := cg.stageCA(basePath, []byte(bundle))
+	if err != nil {
+		return nil, fmt.Errorf("the CA certificate could not be written for Traefik, so nothing was changed: %w", err)
+	}
 	now := time.Now()
 	notAfter := pair.notAfter
 
@@ -209,11 +214,7 @@ func (cg *CertGenerator) GenerateCA(req models.CreateCARequest, basePath string)
 		return nil, fmt.Errorf("failed to save CA to database: %w", err)
 	}
 
-	// Write CA certificate to filesystem for Traefik
-	if _, err := cg.writeCA(basePath, []byte(bundle)); err != nil {
-		slog.Warn("the mTLS CA certificate could not be written for Traefik; it is kept in the database, so check that the certificates folder is writable and save the mTLS settings again", "error", err)
-		// Don't fail - cert is in database, user can manually extract
-	}
+	cg.writeAliasAfterSave(basePath, []byte(bundle))
 	if err := cg.refreshCRLLocked(); err != nil {
 		slog.Warn("the mTLS certificate revocation list could not be written", "error", err)
 	}
@@ -231,33 +232,34 @@ func caBundle(rootPEM, issuerPEM string) string {
 }
 
 // issuingCA reads the CA that signs client certificates now: its certificate,
-// its key, and the chain a client presents with its own certificate.
-func (cg *CertGenerator) issuingCA() (*x509.Certificate, crypto.Signer, []*x509.Certificate, error) {
+// its key, the chain a client presents with its own certificate, and the CA's
+// PEM as stored, which the client is saved against.
+func (cg *CertGenerator) issuingCA() (*x509.Certificate, crypto.Signer, []*x509.Certificate, string, error) {
 	var caCertPEM, caKey, rootPEM string
 	err := cg.db.QueryRow(`SELECT ca_cert, ca_key, ca_root_cert FROM mtls_config WHERE id = 1`).Scan(&caCertPEM, &caKey, &rootPEM)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("failed to get CA from database: %w", err)
+		return nil, nil, nil, "", fmt.Errorf("failed to get CA from database: %w", err)
 	}
 	if caCertPEM == "" || caKey == "" {
-		return nil, nil, nil, fmt.Errorf("CA not configured - please create a CA first")
+		return nil, nil, nil, "", fmt.Errorf("CA not configured - please create a CA first")
 	}
 	caCert, err := parseCertPEM(caCertPEM)
 	if err != nil {
-		return nil, nil, nil, fmt.Errorf("failed to parse CA certificate: %w", err)
+		return nil, nil, nil, "", fmt.Errorf("failed to parse CA certificate: %w", err)
 	}
 	signer, err := cg.loadSigner(caKey)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, "", err
 	}
 	chain := []*x509.Certificate{caCert}
 	if rootPEM != "" {
 		root, err := parseCertPEM(rootPEM)
 		if err != nil {
-			return nil, nil, nil, fmt.Errorf("failed to parse the root CA certificate: %w", err)
+			return nil, nil, nil, "", fmt.Errorf("failed to parse the root CA certificate: %w", err)
 		}
 		chain = append(chain, root)
 	}
-	return caCert, signer, chain, nil
+	return caCert, signer, chain, caCertPEM, nil
 }
 
 // parseCertPEM parses the first certificate in a PEM string.
@@ -301,7 +303,7 @@ func (cg *CertGenerator) GenerateClientCert(req models.CreateClientRequest) (*mo
 		req.ValidityDays = 730 // 2 years
 	}
 
-	caCert, caKey, chain, err := cg.issuingCA()
+	caCert, caKey, chain, caPEM, err := cg.issuingCA()
 	if err != nil {
 		return nil, err
 	}
@@ -411,13 +413,20 @@ func (cg *CertGenerator) GenerateClientCert(req models.CreateClientRequest) (*mo
 
 	// Save to database. The private key is kept only inside the bundle,
 	// which is encrypted with the bundle's password and removed when it is
-	// downloaded or the certificate is revoked.
-	_, err = cg.db.Exec(`
+	// downloaded or the certificate is revoked. The row is saved only while
+	// the CA that signed it still signs clients: a rollover that landed
+	// while the key was made would otherwise hand out a certificate of the
+	// replaced CA as a current one.
+	result, err := cg.db.Exec(`
 		INSERT INTO mtls_clients (id, name, cert, key, p12, p12_password_hint, subject, serial, expiry, revoked, created_at)
-		VALUES (?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?)
-	`, client.ID, client.Name, client.Cert, client.P12, client.P12PasswordHint, client.Subject, client.Serial, client.Expiry, 0, client.CreatedAt)
+		SELECT ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?
+		WHERE EXISTS (SELECT 1 FROM mtls_config WHERE id = 1 AND ca_cert = ?)
+	`, client.ID, client.Name, client.Cert, client.P12, client.P12PasswordHint, client.Subject, client.Serial, client.Expiry, 0, client.CreatedAt, caPEM)
 	if err != nil {
 		return nil, fmt.Errorf("failed to save client to database: %w", err)
+	}
+	if n, _ := result.RowsAffected(); n != 1 {
+		return nil, ErrCAChanged
 	}
 
 	return client, nil

@@ -175,7 +175,7 @@ func NewServer(dbWrapper *database.DB, config ServerConfig, configManager *servi
 		configManager:           configManager,
 		configProxy:             configProxy,
 		traefikStaticConfigPath: traefikStaticConfigPath,
-		auth:                    newAdminAuth(config.AdminToken),
+		auth:                    newAdminAuth(config.AdminToken, trustedOrigins(config)),
 		srv: &http.Server{
 			Addr:              ":" + config.Port,
 			Handler:           router,

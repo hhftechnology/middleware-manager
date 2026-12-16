@@ -130,3 +130,12 @@ func cors(config corsConfig) middleware {
 		})
 	}
 }
+
+// trustedOrigins are the origins, besides this service's own, that may make
+// changes with a session cookie: those CORS_ORIGIN names when CORS is on.
+func trustedOrigins(config ServerConfig) []string {
+	if !config.AllowCORS {
+		return nil
+	}
+	return parseOrigins(config.CORSOrigin)
+}

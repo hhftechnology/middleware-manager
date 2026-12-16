@@ -30,7 +30,10 @@ export function AuthGate({ children }: { children: ReactNode }) {
   if (session.data?.required && !session.data.authenticated) {
     return (
       <SignIn
-        onSignedIn={() => {
+        onSignedIn={async () => {
+          // A session check still running would otherwise land after this
+          // and show the sign-in form again.
+          await client.cancelQueries({ queryKey: keys.session })
           client.setQueryData(keys.session, { required: true, authenticated: true })
           void client.invalidateQueries({ predicate: (query) => query.queryKey[0] !== keys.session[0] })
         }}

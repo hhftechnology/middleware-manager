@@ -58,6 +58,9 @@ const REVOKE_ENFORCED =
 const REVOKE_NOT_ENFORCED =
   "Middleware Manager marks it revoked and stops offering its download. Traefik keeps accepting it until it loads HHF Technology's mtlswhitelist v0.5.0 or later, the only build that checks the revocation list. This cannot be undone."
 
+const DELETE_NOT_ENFORCED =
+  "The certificate is marked revoked and then removed from Middleware Manager. Traefik keeps accepting a copy still in use until it loads HHF Technology's mtlswhitelist v0.5.0 or later, the only build that checks the revocation list."
+
 function ClientActions({ client, enforced }: { client: MTLSClient; enforced: boolean }) {
   const revoke = useChange(() => mtlsApi.revokeClient(client.id), {
     invalidate,
@@ -115,7 +118,9 @@ function ClientActions({ client, enforced }: { client: MTLSClient; enforced: boo
         description={
           client.revoked || isPast(client.expiry)
             ? 'The certificate and its download are removed from Middleware Manager.'
-            : 'The certificate is revoked and then removed from Middleware Manager, so it stops working even if a copy is still in use.'
+            : enforced
+              ? 'The certificate is revoked and then removed from Middleware Manager, so it stops working even if a copy is still in use.'
+              : DELETE_NOT_ENFORCED
         }
         actionLabel="Delete certificate"
         onConfirm={() => remove.mutateAsync(undefined)}
@@ -150,14 +155,14 @@ export function ClientCertificates() {
   const clients = useQuery({ queryKey: keys.mtls.clients, queryFn: mtlsApi.clients })
   const plugin = useQuery({ queryKey: keys.mtls.plugin, queryFn: mtlsApi.pluginCheck })
   const enforced = plugin.data?.supports_revocation === true
-  const anyRevoked = (clients.data ?? []).some((client) => client.revoked)
+  // Asked even when no listed certificate is revoked: a deleted one stays on
+  // the revoked list, and Traefik may not have loaded it yet.
   const revocation = useQuery({
     queryKey: keys.mtls.revocation,
     queryFn: mtlsApi.revocation,
-    enabled: anyRevoked,
     refetchInterval: (query) => (query.state.data?.state === 'pending' ? PENDING_REFRESH_MS : false),
   })
-  const status = anyRevoked ? revocation.data : undefined
+  const status = revocation.data
   const warn = status ? status.state in REVOCATION_TITLE : false
   return (
     <ContentBlock headingLevel={2}>
@@ -170,6 +175,24 @@ export function ClientCertificates() {
               title={REVOCATION_TITLE[status.state]}
             >
               {status.message}
+            </Banner>
+          ) : null}
+          {revocation.isError ? (
+            <Banner
+              type="warning"
+              title="Middleware Manager could not check the revocations"
+              action={
+                <Button
+                  appearance="secondary"
+                  size="small"
+                  disabled={revocation.isFetching}
+                  onClick={() => void revocation.refetch()}
+                >
+                  Check again
+                </Button>
+              }
+            >
+              It is not known whether Traefik refuses the revoked certificates.
             </Banner>
           ) : null}
           <QueryState query={clients} label="client certificates">

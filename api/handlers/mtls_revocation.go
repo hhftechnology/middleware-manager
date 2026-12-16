@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -30,6 +31,9 @@ type RevocationStatus struct {
 	Failing []string `json:"failing"`
 	// Pending lists the clients whose revocation Traefik has not loaded.
 	Pending []string `json:"pending"`
+	// Checked names the Traefik data sources read, the only instances the
+	// answer covers.
+	Checked []string `json:"checked"`
 }
 
 // RevocationNone: no certificate is revoked, so there is nothing to refuse.
@@ -39,7 +43,7 @@ const RevocationNone = "none"
 const (
 	revocationNoneMessage      = "No certificate is revoked."
 	revocationRecordedMessage  = "Traefik keeps accepting revoked certificates: its static configuration does not load " + services.RevocationPluginModule + " " + services.RevocationPluginVersion + " or later, the only mtlswhitelist build that refuses them."
-	revocationEnforcedMessage  = "Traefik refuses every revoked certificate: each mtlswhitelist middleware it runs lists them."
+	revocationEnforcedMessage  = "Traefik refuses every revoked certificate on the instances checked: each mtlswhitelist middleware they run lists them. A Traefik that is not a data source here is not checked: "
 	revocationPendingMessage   = "Traefik has not loaded every revocation yet. It usually does within a few seconds of the next configuration refresh."
 	revocationNoMiddleware     = "Traefik runs no mtlswhitelist middleware, so nothing refuses revoked certificates yet. Turn on mutual TLS for a resource."
 	revocationFailingMessage   = "Traefik reports these mtlswhitelist middlewares as not working, so they refuse nothing: "
@@ -53,7 +57,7 @@ func (h *MTLSHandler) GetRevocationStatus(w http.ResponseWriter, r *http.Request
 }
 
 func (h *MTLSHandler) revocationStatus(ctx context.Context) RevocationStatus {
-	status := RevocationStatus{Failing: []string{}, Pending: []string{}}
+	status := RevocationStatus{Failing: []string{}, Pending: []string{}, Checked: []string{}}
 	serials, err := services.ActiveRevokedSerials(h.DB)
 	if err != nil {
 		slog.Warn("the revoked certificates could not be read", "error", err)
@@ -68,7 +72,8 @@ func (h *MTLSHandler) revocationStatus(ctx context.Context) RevocationStatus {
 		status.State, status.Message = services.RevocationRecorded, revocationRecordedMessage
 		return status
 	}
-	load, err := h.readRevocationLoad(ctx)
+	load, checked, err := h.readRevocationLoad(ctx)
+	status.Checked = append(status.Checked, checked...)
 	if err != nil {
 		slog.Warn("traefik's middlewares could not be read to confirm a revocation", "error", err)
 		status.State, status.Message = services.RevocationUnchecked, revocationUncheckedMessage
@@ -89,7 +94,7 @@ func (h *MTLSHandler) revocationStatus(ctx context.Context) RevocationStatus {
 	}
 	switch {
 	case status.State == "":
-		status.State, status.Message = services.RevocationEnforced, revocationEnforcedMessage
+		status.State, status.Message = services.RevocationEnforced, revocationEnforcedMessage+strings.Join(status.Checked, ", ")+"."
 	case len(load.Failing) > 0:
 		status.Message = revocationFailingMessage + strings.Join(load.Failing, ", ") + ". Check Traefik's log."
 	case load.Middlewares == 0:
@@ -100,24 +105,38 @@ func (h *MTLSHandler) revocationStatus(ctx context.Context) RevocationStatus {
 	return status
 }
 
-// readRevocationLoad asks Traefik's API which serials its mtlswhitelist
-// middlewares list.
-func (h *MTLSHandler) readRevocationLoad(ctx context.Context) (services.RevocationLoad, error) {
+// readRevocationLoad asks every Traefik data source which serials its
+// mtlswhitelist middlewares list, and names the ones it read. One Traefik
+// that cannot be read leaves the answer unknown, since it may be the one
+// still accepting a certificate.
+func (h *MTLSHandler) readRevocationLoad(ctx context.Context) (services.RevocationLoad, []string, error) {
+	var load services.RevocationLoad
 	if h.Sources == nil {
-		return services.RevocationLoad{}, errNoTraefikSource
+		return load, nil, errNoTraefikSource
 	}
+	// An active source that cannot be read is not a Traefik to check; the
+	// named sources still are.
 	active, _ := h.Sources.GetActiveDataSourceConfig()
-	source, ok := services.TraefikAPISource(active, h.Sources.GetDataSources())
-	if !ok {
-		return services.RevocationLoad{}, errNoTraefikSource
-	}
-	client := h.Client
-	if client == nil {
-		client = services.GetHTTPClient()
+	instances := services.TraefikAPISources(active, h.Sources.GetDataSources())
+	if len(instances) == 0 {
+		return load, nil, errNoTraefikSource
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	return services.ReadRevocationLoad(ctx, client, source)
+	checked := make([]string, 0, len(instances))
+	for _, instance := range instances {
+		client := h.Client
+		if client == nil {
+			client = services.ClientFor(instance.Source)
+		}
+		one, err := services.ReadRevocationLoad(ctx, client, instance.Source)
+		if err != nil {
+			return load, checked, fmt.Errorf("the Traefik data source %q: %w", instance.Name, err)
+		}
+		load.Add(one)
+		checked = append(checked, instance.Name)
+	}
+	return load, checked, nil
 }
 
 // revokedClientsBySerial maps each revoked client still listed to its id.

@@ -520,7 +520,15 @@ func TestStandaloneTLSOption(t *testing.T) {
 		statements  []string
 		wantOption  string
 		wantWarning string
+		wantCode    string
 	}{
+		{
+			name:        "an original that serves plain HTTP gets the no-TLS warning",
+			routers:     strings.Replace(runningRoutersJSON, `"tls":{"certResolver":"le","options":"modern"},`, "", 1),
+			statements:  []string{globalMTLS, mtlsRes},
+			wantWarning: "does not use TLS",
+			wantCode:    warnRouterWithoutTLS,
+		},
 		{
 			name:        "an original with its own option keeps the copy off mTLS",
 			routers:     runningRoutersJSON,
@@ -570,16 +578,20 @@ func TestStandaloneTLSOption(t *testing.T) {
 			option, _ := tlsConfig["options"].(string)
 			middlewares, _ := json.Marshal(copied["middlewares"])
 
+			code := warnStandaloneTLS
+			if tt.wantCode != "" {
+				code = tt.wantCode
+			}
 			var warning *ProxyWarning
 			for _, w := range f.cp.Warnings() {
-				if w.Code == warnStandaloneTLS {
+				if w.Code == code {
 					w := w
 					warning = &w
 				}
 			}
 			if tt.wantWarning != "" {
 				if warning == nil {
-					t.Fatalf("no %s warning; warnings = %+v", warnStandaloneTLS, f.cp.Warnings())
+					t.Fatalf("no %s warning; warnings = %+v", code, f.cp.Warnings())
 				}
 				if warning.ResourceID != "res-1" || !strings.Contains(warning.Message, tt.wantWarning) {
 					t.Errorf("warning = %+v, want one for res-1 naming %s", *warning, tt.wantWarning)

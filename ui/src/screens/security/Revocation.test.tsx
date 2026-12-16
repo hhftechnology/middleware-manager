@@ -71,4 +71,39 @@ describe('Security: revocation read back from Traefik', () => {
     expect(screen.queryByText(/Traefik has not loaded/)).not.toBeInTheDocument()
     expect(server.writes()).toEqual([])
   })
+  it('reports a deleted certificate Traefik has not refused yet, though no listed one is revoked', async () => {
+    renderApp(PATH, {
+      'GET /api/mtls/config': { body: withCA },
+      'GET /api/mtls/clients': { body: [{ ...laptop, revoked: false }] },
+      'GET /api/mtls/revocation': revocation('pending', 'Traefik has not loaded every revocation yet.'),
+    })
+    expect(await screen.findByText('Traefik has not loaded every revocation yet')).toBeInTheDocument()
+  })
+
+  it('says a deleted certificate keeps working when Traefik does not check revocations', async () => {
+    const { user } = renderApp(PATH, {
+      'GET /api/mtls/config': { body: withCA },
+      'GET /api/mtls/clients': { body: [{ ...laptop, revoked: false }] },
+    })
+    await user.click(await screen.findByRole('button', { name: 'Delete Laptop' }))
+    expect(await screen.findByText(/Traefik keeps accepting a copy still in use/)).toBeInTheDocument()
+  })
+
+  it('offers to check again when the revocations cannot be read', async () => {
+    let calls = 0
+    const { user } = renderApp(PATH, {
+      'GET /api/mtls/config': { body: withCA },
+      'GET /api/mtls/clients': { body: [laptop] },
+      'GET /api/mtls/revocation': () => {
+        calls += 1
+        return calls === 1
+          ? { status: 500, body: { message: 'boom' } }
+          : revocation('recorded', 'Traefik keeps accepting revoked certificates.')
+      },
+    })
+    expect(await screen.findByText('Middleware Manager could not check the revocations')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Check again' }))
+    expect(await screen.findByText('Traefik still accepts revoked certificates')).toBeInTheDocument()
+    expect(screen.queryByText('Middleware Manager could not check the revocations')).not.toBeInTheDocument()
+  })
 })

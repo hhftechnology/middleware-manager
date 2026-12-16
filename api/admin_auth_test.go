@@ -188,3 +188,52 @@ func TestNoAdminToken(t *testing.T) {
 		t.Error("an empty token matched when none is set")
 	}
 }
+
+// TestSessionChangesNeedThisOrigin covers a page on another origin of the
+// same site, which a SameSite=Strict cookie does not stop: a change it makes
+// with the admin's session is refused before the handler runs, while the
+// admin's own page, a read, and the bearer token still work, and an origin
+// CORS_ORIGIN names is trusted.
+func TestSessionChangesNeedThisOrigin(t *testing.T) {
+	srv := newAuthServer(t, testAdminToken, "")
+	session, _ := srv.auth.session()
+	const body = `{"name":"owned","type":"headers","config":{}}`
+	from := func(origin, site string) func(*http.Request) {
+		return func(r *http.Request) {
+			withCookie(session)(r)
+			r.Header.Set("Content-Type", "text/plain")
+			if origin != "" {
+				r.Header.Set("Origin", origin)
+			}
+			if site != "" {
+				r.Header.Set("Sec-Fetch-Site", site)
+			}
+		}
+	}
+
+	if rec := serve(srv, http.MethodPost, "/api/middlewares", body, from("https://evil.example.com", "same-site")); rec.Code != http.StatusForbidden {
+		t.Errorf("a sibling subdomain's change with the session = %d, want 403", rec.Code)
+	}
+	if rec := serve(srv, http.MethodPost, "/api/middlewares", body, from("https://evil.example.com", "")); rec.Code != http.StatusForbidden {
+		t.Errorf("another origin's change without Sec-Fetch-Site = %d, want 403", rec.Code)
+	}
+	if rec := serve(srv, http.MethodGet, "/api/middlewares", "", from("https://evil.example.com", "same-site")); rec.Code != http.StatusOK {
+		t.Errorf("a read with the session from another origin = %d, want 200", rec.Code)
+	}
+	if rec := serve(srv, http.MethodPost, "/api/middlewares", body, from("", "same-origin")); rec.Code == http.StatusForbidden || rec.Code == http.StatusUnauthorized {
+		t.Errorf("the admin's own page = %d, want the change to reach the handler", rec.Code)
+	}
+	if rec := serve(srv, http.MethodPost, "/api/middlewares", body, func(r *http.Request) {
+		bearer(testAdminToken)(r)
+		r.Header.Set("Origin", "https://evil.example.com")
+	}); rec.Code == http.StatusForbidden || rec.Code == http.StatusUnauthorized {
+		t.Errorf("the bearer token = %d, want the change to reach the handler", rec.Code)
+	}
+
+	trusted := NewServer(testutil.NewTempDB(t), ServerConfig{Port: "0", AdminToken: testAdminToken, AllowCORS: true, CORSOrigin: "https://ui.example.com"},
+		testutil.NewTestConfigManager(t), filepath.Join(t.TempDir(), "traefik.yml"))
+	session, _ = trusted.auth.session()
+	if rec := serve(trusted, http.MethodPost, "/api/middlewares", body, from("https://ui.example.com", "same-site")); rec.Code == http.StatusForbidden || rec.Code == http.StatusUnauthorized {
+		t.Errorf("an origin CORS_ORIGIN names = %d, want the change to reach the handler", rec.Code)
+	}
+}

@@ -93,6 +93,15 @@ func TestPluginHandler_InstallPlugin(t *testing.T) {
 			wantVersion: "v0.3.9",
 			goneKey:     "geoblock",
 		},
+		{
+			name:        "the supported mTLS build replaces another build under the key the mTLS middlewares name",
+			existing:    "entryPoints:\n  web:\n    address: \":80\"\nexperimental:\n  plugins:\n    mtlswhitelist:\n      moduleName: github.com/smerschjohann/mtlswhitelist\n      version: v0.3.0\n    hhf:\n      moduleName: github.com/hhftechnology/mtlswhitelist\n      version: v0.4.0\n",
+			body:        `{"moduleName":"github.com/hhftechnology/mtlswhitelist","version":"v0.5.0"}`,
+			wantStatus:  http.StatusOK,
+			wantKey:     "mtlswhitelist",
+			wantVersion: "v0.5.0",
+			keepKey:     "hhf",
+		},
 		{name: "a module name with no last segment", body: `{"moduleName":"github.com/example/"}`, wantStatus: http.StatusBadRequest, wantCode: "invalid_request"},
 		{name: "an experimental section that is not a map", existing: "experimental: on\n", body: `{"moduleName":"example.com/x"}`, wantStatus: http.StatusInternalServerError, wantCode: "internal_error"},
 		{name: "a plugins section that is not a map", existing: "experimental:\n  plugins: [a]\n", body: `{"moduleName":"example.com/x"}`, wantStatus: http.StatusInternalServerError, wantCode: "internal_error"},
@@ -137,6 +146,9 @@ func TestPluginHandler_InstallPlugin(t *testing.T) {
 				if _, ok := pluginEntry(config, tt.goneKey); ok {
 					t.Errorf("a second entry %q was added for a module already configured: %v", tt.goneKey, config)
 				}
+			}
+			if tt.wantKey == "mtlswhitelist" && entry["moduleName"] != "github.com/hhftechnology/mtlswhitelist" {
+				t.Errorf("the mTLS middlewares' key still loads %v", entry["moduleName"])
 			}
 			if tt.wantKey == "geo" {
 				if settings, _ := entry["settings"].(map[string]interface{}); settings == nil {

@@ -62,7 +62,10 @@ func TestClientCertificatesCarryTheirCA(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the .p12 file does not open with its password: %v", err)
 			}
-			if key == nil || leaf.Subject.CommonName != "phone-"+tt.name+".Home CA" || len(chain) != 2 ||
+			if len(chain) != 2 {
+				t.Fatalf(".p12 chain has %d certificates, want the intermediate CA and the root", len(chain))
+			}
+			if key == nil || leaf.Subject.CommonName != "phone-"+tt.name+".Home CA" ||
 				chain[0].Subject.CommonName != "Home CA Intermediate" || chain[1].Subject.CommonName != "Home CA" {
 				t.Errorf(".p12 holds %v and chain %v, want the client, its intermediate CA and the root", leaf.Subject, chain)
 			}
@@ -111,29 +114,43 @@ func TestCertificatesAreNotReportedWhenTheyCannotBeSaved(t *testing.T) {
 	})
 }
 
-// TestCAIsKeptWhenTraefiksCopyCannotBeWritten covers a certificates folder
-// that cannot be written: the CA is still saved, with a warning, because the
-// file Traefik reads can be written again later from the database.
-func TestCAIsKeptWhenTraefiksCopyCannotBeWritten(t *testing.T) {
-	logs := captureLogs(t)
+// TestNoNewCAWhenTraefiksCopyCannotBeWritten covers a certificates folder
+// that cannot be written: a new CA is refused before anything is saved,
+// because saving it would clear the revoked list while Traefik still trusts
+// the old CA from its file.
+func TestNoNewCAWhenTraefiksCopyCannotBeWritten(t *testing.T) {
 	db := newTestSQLDB(t)
 	cg := NewCertGenerator(db)
 	root := t.TempDir()
 	cg.SetCertsRoot(root)
+	good, blocked := filepath.Join(root, "good"), filepath.Join(root, "blocked")
+	before, err := cg.GenerateCA(models.CreateCARequest{CommonName: "Home CA", ValidityDays: 1}, good)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := cg.GenerateClientCert(models.CreateClientRequest{Name: "phone", P12Password: "x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cg.RevokeClient(client.ID); err != nil {
+		t.Fatal(err)
+	}
 	// A file where the ca folder should be stops the folder being made.
-	if err := os.WriteFile(filepath.Join(root, "ca"), nil, 0o644); err != nil {
+	if err := os.MkdirAll(blocked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(blocked, "ca"), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
 
-	config, err := cg.GenerateCA(models.CreateCARequest{CommonName: "Home CA", ValidityDays: 1}, root)
-	if err != nil || !config.HasCA {
-		t.Fatalf("GenerateCA() = %+v, %v; want the CA saved", config, err)
+	if _, err := cg.GenerateCA(models.CreateCARequest{CommonName: "Other CA", ValidityDays: 1}, blocked); err == nil || !strings.Contains(err.Error(), "nothing was changed") {
+		t.Fatalf("GenerateCA() error = %v, want the write failure", err)
 	}
 	stored, err := cg.GetConfig()
-	if err != nil || stored.CACert != config.CACert {
-		t.Fatalf("stored CA = %v, %v; want the one just made", stored, err)
+	if err != nil || stored.CACert != before.CACert || stored.CACertPath != before.CACertPath {
+		t.Fatalf("stored CA = %v, %v; want the one made before", stored, err)
 	}
-	if !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), "could not be written for Traefik") {
-		t.Errorf("no warning that Traefik's copy is missing:\n%s", logs)
+	if stored.RevokedCount != 1 {
+		t.Errorf("revoked count = %d, want the revocation kept", stored.RevokedCount)
 	}
 }
