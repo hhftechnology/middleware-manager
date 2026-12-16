@@ -30,6 +30,14 @@ const (
 	sealedKeyKDF       = "PBKDF2-SHA256"
 	// sealedKeyIterations follows OWASP's 2023 figure for PBKDF2-SHA256.
 	sealedKeyIterations = 600000
+	// A stored key's iteration count and salt are read from the database
+	// before anything is checked, so they are held to these bounds: a value
+	// from a damaged or altered row cannot make an unlock take hours, or
+	// weaken the derivation far below what this release writes.
+	minSealedKeyIterations = 100000
+	maxSealedKeyIterations = 10000000
+	minSealedKeySalt       = 16
+	maxSealedKeySalt       = 64
 	// sealedKeyContext binds a sealed key to its purpose.
 	sealedKeyContext = "middleware-manager mTLS CA key"
 )
@@ -37,6 +45,11 @@ const (
 // ErrCAKeyLocked reports a CA key that is encrypted while no passphrase is
 // set, so nothing can be signed with it.
 var ErrCAKeyLocked = errors.New("the CA private key is encrypted and no passphrase is set; set MTLS_CA_KEY_PASSPHRASE or MTLS_CA_KEY_PASSPHRASE_FILE to the passphrase it was encrypted with and restart")
+
+// ErrCAKeyPassphraseUnreadable reports a passphrase file that is configured
+// but could not be read. No CA key is stored while it lasts: a key written
+// now would be plain PEM, which the operator asked not to have.
+var ErrCAKeyPassphraseUnreadable = errors.New("the file named in MTLS_CA_KEY_PASSPHRASE_FILE could not be read, so no CA key is stored until it can be; fix the file and restart")
 
 // ErrCAKeyPassphrase reports a passphrase that does not open the CA key.
 var ErrCAKeyPassphrase = errors.New("the CA private key could not be decrypted: the passphrase in MTLS_CA_KEY_PASSPHRASE or MTLS_CA_KEY_PASSPHRASE_FILE is not the one it was encrypted with")
@@ -56,15 +69,25 @@ func (cg *CertGenerator) SetKeyPassphrase(passphrase []byte) {
 	cg.passphrase = append([]byte(nil), passphrase...)
 }
 
+// RequireKeyPassphrase says a passphrase was configured but could not be
+// read. Until a passphrase is set, no new CA key is stored.
+func (cg *CertGenerator) RequireKeyPassphrase() {
+	cg.passphraseRequired = true
+}
+
 func isSealedKey(stored string) bool {
 	block, _ := pem.Decode([]byte(stored))
 	return block != nil && block.Type == sealedKeyBlockType
 }
 
 // sealKey seals a PEM private key with the passphrase, or returns it as it is
-// when no passphrase is set.
+// when no passphrase is set. With a passphrase configured that could not be
+// read, it refuses rather than store the key in plain.
 func (cg *CertGenerator) sealKey(keyPEM []byte) (string, error) {
 	if len(cg.passphrase) == 0 {
+		if cg.passphraseRequired {
+			return "", ErrCAKeyPassphraseUnreadable
+		}
 		return string(keyPEM), nil
 	}
 	salt := make([]byte, 16)
@@ -110,11 +133,11 @@ func (cg *CertGenerator) openKey(stored string) ([]byte, error) {
 		return nil, fmt.Errorf("the stored CA private key uses %s with %s, which this release cannot open", block.Headers["Cipher"], block.Headers["KDF"])
 	}
 	iterations, err := strconv.Atoi(block.Headers["Iterations"])
-	if err != nil || iterations < 1 {
+	if err != nil || iterations < minSealedKeyIterations || iterations > maxSealedKeyIterations {
 		return nil, errors.New("the stored CA private key has no valid iteration count")
 	}
 	salt, err := hex.DecodeString(block.Headers["Salt"])
-	if err != nil || len(salt) == 0 {
+	if err != nil || len(salt) < minSealedKeySalt || len(salt) > maxSealedKeySalt {
 		return nil, errors.New("the stored CA private key has no valid salt")
 	}
 	nonce, err := hex.DecodeString(block.Headers["Nonce"])

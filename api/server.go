@@ -67,6 +67,9 @@ type ServerConfig struct {
 	// MTLSKeyPassphrase encrypts the mTLS CA private keys. Empty keeps them
 	// as plain PEM.
 	MTLSKeyPassphrase []byte
+	// MTLSKeyPassphraseUnreadable says a passphrase file was configured but
+	// could not be read, so no new CA key may be stored in plain.
+	MTLSKeyPassphraseUnreadable bool
 	// PluginCatalogueURL is where the plugin catalogue is read. Empty means
 	// the public Traefik catalogue.
 	PluginCatalogueURL string
@@ -130,6 +133,9 @@ func NewServer(dbWrapper *database.DB, config ServerConfig, configManager *servi
 	mtlsHandler.SetTraefikConfigPath(traefikStaticConfigPath)
 	mtlsHandler.CertGenerator.SetCertsRoot(config.MTLSCertsRoot)
 	mtlsHandler.CertGenerator.SetKeyPassphrase(config.MTLSKeyPassphrase)
+	if config.MTLSKeyPassphraseUnreadable {
+		mtlsHandler.CertGenerator.RequireKeyPassphrase()
+	}
 	if sealed, err := mtlsHandler.CertGenerator.SealStoredKeys(); err != nil {
 		slog.Error("the mTLS CA keys could not all be encrypted; those left are still plain in the database", "error", err, "encrypted", sealed)
 	} else if sealed > 0 {

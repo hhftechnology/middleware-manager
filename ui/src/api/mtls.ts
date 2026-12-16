@@ -40,7 +40,9 @@ export const pluginCheckSchema = z.object({
   plugin_name: z.string(),
   version: z.string(),
   module: z.string().nullish(),
+  status: z.enum(['missing', 'other_build', 'outdated', 'ready']).nullish(),
   revocation_module: z.string().nullish(),
+  required_version: z.string().nullish(),
   supports_revocation: z.boolean().nullish(),
 })
 

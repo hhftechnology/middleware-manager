@@ -15,6 +15,7 @@ import (
 
 	"github.com/hhftechnology/middleware-manager/internal/testutil"
 	"github.com/hhftechnology/middleware-manager/models"
+	"github.com/hhftechnology/middleware-manager/services"
 )
 
 // TestNewPluginHandler tests plugin handler creation
@@ -469,7 +470,9 @@ func TestGetPluginCatalogue(t *testing.T) {
 		{"id":"4","name":"Bouncer","type":"middleware","import":"github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin"},
 		{"id":"5","name":"Geo","type":"middleware","import":"github.com/acme/geo"},
 		{"id":"6","name":"Bare","type":"middleware","import":"github.com/acme/bare"},
-		{"id":"7","name":"Lookalike","type":"middleware","import":"github.com/other/rewrite-plugin"}
+		{"id":"7","name":"Lookalike","type":"middleware","import":"github.com/other/rewrite-plugin"},
+		{"id":"8","name":"Original mTLS","type":"middleware","import":"github.com/smerschjohann/mtlswhitelist"},
+		{"id":"9","name":"HHF mTLS","type":"middleware","import":"github.com/hhftechnology/mtlswhitelist"}
 	]`
 	tests := []struct {
 		name          string
@@ -479,7 +482,7 @@ func TestGetPluginCatalogue(t *testing.T) {
 		wantInstalled map[string]bool
 	}{
 		{name: "middleware plugins, installed ones marked", status: http.StatusOK, body: catalogue,
-			wantStatus: http.StatusOK, wantInstalled: map[string]bool{"Rewrite": true, "Badger": false, "Bouncer": true, "Geo": true, "Bare": true, "Lookalike": false}},
+			wantStatus: http.StatusOK, wantInstalled: map[string]bool{"Rewrite": true, "Badger": false, "Bouncer": true, "Geo": true, "Bare": true, "Lookalike": false, "Original mTLS": false, "HHF mTLS": false}},
 		{name: "a catalogue that refuses", status: http.StatusServiceUnavailable, body: `{}`, wantStatus: http.StatusInternalServerError},
 		{name: "a catalogue that is not JSON", status: http.StatusOK, body: `<html>`, wantStatus: http.StatusInternalServerError},
 	}
@@ -524,6 +527,20 @@ func TestGetPluginCatalogue(t *testing.T) {
 			got := map[string]bool{}
 			for _, e := range entries {
 				got[e["name"].(string)] = e["isInstalled"].(bool)
+				switch e["name"] {
+				case "Original mTLS":
+					if e["replacedBy"] != services.RevocationPluginModule || e["replacedByVersion"] != services.RevocationPluginVersion {
+						t.Errorf("the original mtlswhitelist is offered as %v, want HHF Technology's build in its place", e)
+					}
+				case "HHF mTLS":
+					if e["recommended"] != true {
+						t.Errorf("HHF Technology's mtlswhitelist is not marked recommended: %v", e)
+					}
+				default:
+					if e["replacedBy"] != nil || e["recommended"] != nil {
+						t.Errorf("%v is marked as an mtlswhitelist build", e["name"])
+					}
+				}
 			}
 			if !maps.Equal(got, tt.wantInstalled) {
 				t.Errorf("catalogue = %v, want %v", got, tt.wantInstalled)

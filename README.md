@@ -511,7 +511,7 @@ The menu folds into a sheet on small screens, and on a desktop the rail collapse
 
 **Protect a resource with client certificates**
 
-1. Add the `mtlswhitelist` plugin to Traefik's static configuration with `moduleName: github.com/hhftechnology/mtlswhitelist` (see [Revoking client certificates](#revoking-client-certificates)), or install it from **Plugins**, and restart Traefik.
+1. Install HHF Technology's `mtlswhitelist` plugin, `github.com/hhftechnology/mtlswhitelist` v0.5.0 or later: the **Mutual TLS** tab installs it in one step, or add it by hand as shown in [Revoking client certificates](#revoking-client-certificates). Restart Traefik. Middleware Manager supports no other build of this plugin.
 2. Set `MTLS_CA_KEY_PASSPHRASE_FILE` (or `MTLS_CA_KEY_PASSPHRASE`) on the Middleware Manager container, so the authority's private keys are stored encrypted.
 3. In **Security**, **Mutual TLS**: set the certificate folder (inside `MTLS_CERTS_ROOT`, and mounted into Traefik at the same path), create the certificate authority, then turn mutual TLS on.
 4. Create a client certificate for each device and download its `.p12` file. Each file downloads once, and Middleware Manager then forgets its private key, so keep the file; a lost one is replaced by creating a new client certificate. Import it as shown in [Importing a client certificate](#importing-a-client-certificate).
@@ -523,9 +523,9 @@ Revoking a client certificate in **Security**, **Mutual TLS**, or deleting one t
 
 That build is also stricter about the rules themselves. An `ipRange` rule checks the address the connection came from, and reads `X-Forwarded-For` only from a proxy listed in the rule's `trustedProxies`, so Traefik behind Cloudflare or another proxy needs those proxies' ranges there. An `allOf`, `anyOf` or `noneOf` group with no rules, or a `header` rule with no headers, stops the middleware from loading.
 
-Only HHF Technology's build of the plugin, [`github.com/hhftechnology/mtlswhitelist`](https://github.com/hhftechnology/mtlswhitelist), checks the list. The original `github.com/smerschjohann/mtlswhitelist` ignores it and keeps accepting revoked certificates, and the Mutual TLS tab says so while Traefik loads that one.
+Middleware Manager supports one build of the plugin, HHF Technology's [`github.com/hhftechnology/mtlswhitelist`](https://github.com/hhftechnology/mtlswhitelist), v0.5.0 or later, for security reasons. It refuses revoked certificates, checks each certificate against the chain Traefik verified, turns requests away when the revocation list has expired or cannot be read, and trusts `X-Forwarded-For` only from the proxies you list. Other builds do none of these, so a revoked certificate keeps working with them. The **Mutual TLS** tab says when Traefik loads any other build or an older release, and replaces it in one step; the plugin catalogue offers this build in place of the original.
 
-**Upgrading an existing install.** The plugin's settings and its name, `mtlswhitelist`, stay the same. Change only its `moduleName` and `version` in Traefik's static configuration, then restart Traefik once:
+**Upgrading an existing install.** The plugin's name, `mtlswhitelist`, and the settings Middleware Manager writes for it stay the same. Change its `moduleName` and `version` in Traefik's static configuration, or press **Switch to HHF Technology's build** on the **Mutual TLS** tab, then restart Traefik once. If you also set the plugin's two-factor or external policy options by hand on your own middlewares, read the plugin's own upgrade notes first: v0.5.0 changes how those work.
 
 ```yaml
 experimental:
@@ -611,7 +611,7 @@ The plugins the shipped templates were checked with:
 
 - **CrowdSec bouncer** (`github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin`, v1.8.4): see [CrowdSec on individual resources](#crowdsec-on-individual-resources).
 - **Geoblock** (`github.com/PascalMinder/geoblock`, v0.3.9): set `countries` to the country codes to allow, or turn on `blackListMode` to block them instead. Set `allowLocalRequests: true` if requests from your own network should pass.
-- **mtlswhitelist** (`github.com/hhftechnology/mtlswhitelist`, v0.5.0): used by Middleware Manager's mutual TLS. You do not assign it yourself; turning mutual TLS on does. The original `github.com/smerschjohann/mtlswhitelist` still works but does not refuse revoked certificates.
+- **mtlswhitelist** (`github.com/hhftechnology/mtlswhitelist`, v0.5.0): used by Middleware Manager's mutual TLS, and the only build of this plugin it supports. You do not assign it yourself; turning mutual TLS on does.
 - **Badger** (`github.com/fosrl/badger`): Pangolin's own authentication. Keep the version Pangolin's installer set and do not remove it.
 
 ## CrowdSec on individual resources

@@ -14,6 +14,8 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/hhftechnology/middleware-manager/util"
@@ -268,6 +270,74 @@ func recordRevoked(tx *sql.Tx, name, certPEM, serial string, now time.Time) erro
 	return nil
 }
 
-// RevocationPluginModule is the module of the mtlswhitelist build that reads
-// revokedSerials and refuses those certificates: HHF Technology's.
+// RevocationPluginModule is the one mtlswhitelist build Middleware Manager
+// supports and recommends: HHF Technology's. It refuses revoked
+// certificates, checks them against the chain Traefik verified, fails closed
+// on an expired or damaged revocation list, and reads X-Forwarded-For only
+// from trusted proxies. The original build does none of these.
 const RevocationPluginModule = "github.com/hhftechnology/mtlswhitelist"
+
+// OriginalMTLSPluginModule is the mtlswhitelist build HHF Technology's was
+// forked from. It is not recommended anywhere: the catalogue offers HHF
+// Technology's build in its place.
+const OriginalMTLSPluginModule = "github.com/smerschjohann/mtlswhitelist"
+
+// RevocationPluginVersion is the release of RevocationPluginModule that
+// Middleware Manager installs, and the oldest one whose checks it relies on.
+const RevocationPluginVersion = "v0.5.0"
+
+// The states of Traefik's mtlswhitelist plugin, as the plugin check reports
+// them.
+const (
+	MTLSPluginMissing    = "missing"     // no mtlswhitelist plugin in the static configuration
+	MTLSPluginOtherBuild = "other_build" // a build other than HHF Technology's
+	MTLSPluginOutdated   = "outdated"    // HHF Technology's, older than RevocationPluginVersion
+	MTLSPluginReady      = "ready"       // HHF Technology's, RevocationPluginVersion or later
+)
+
+// MTLSPluginState says where Traefik's mtlswhitelist plugin stands against
+// the one build Middleware Manager supports. A version that cannot be read,
+// such as a branch name, counts as outdated: nothing shows it has the checks.
+func MTLSPluginState(installed bool, module, version string) string {
+	switch {
+	case !installed:
+		return MTLSPluginMissing
+	case !strings.EqualFold(strings.Split(module, "@")[0], RevocationPluginModule):
+		return MTLSPluginOtherBuild
+	case !versionAtLeast(version, RevocationPluginVersion):
+		return MTLSPluginOutdated
+	}
+	return MTLSPluginReady
+}
+
+// versionAtLeast compares two vMAJOR.MINOR.PATCH versions. A pre-release or
+// a version that does not parse is not at least anything.
+func versionAtLeast(version, minimum string) bool {
+	have, ok := parseVersion(version)
+	if !ok {
+		return false
+	}
+	want, _ := parseVersion(minimum)
+	for i := range have {
+		if have[i] != want[i] {
+			return have[i] > want[i]
+		}
+	}
+	return true
+}
+
+func parseVersion(version string) ([3]int, bool) {
+	var parts [3]int
+	fields := strings.Split(strings.TrimPrefix(strings.TrimSpace(version), "v"), ".")
+	if len(fields) != 3 {
+		return parts, false
+	}
+	for i, field := range fields {
+		n, err := strconv.Atoi(field)
+		if err != nil || n < 0 {
+			return parts, false
+		}
+		parts[i] = n
+	}
+	return parts, true
+}

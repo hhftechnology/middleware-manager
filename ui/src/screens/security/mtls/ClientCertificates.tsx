@@ -28,7 +28,7 @@ function clientState(client: MTLSClient): { label: string; tone: 'green' | 'red'
 const REVOKE_ENFORCED =
   'Traefik refuses this certificate once it loads the new configuration, usually within a few seconds. It stops offering its download too. This cannot be undone.'
 const REVOKE_NOT_ENFORCED =
-  "Middleware Manager marks it revoked and stops offering its download. Traefik keeps accepting it until its plugin is HHF Technology's mtlswhitelist build, which checks the revocation list. This cannot be undone."
+  "Middleware Manager marks it revoked and stops offering its download. Traefik keeps accepting it until it loads HHF Technology's mtlswhitelist v0.5.0 or later, the only build that checks the revocation list. This cannot be undone."
 
 function ClientActions({ client, enforced }: { client: MTLSClient; enforced: boolean }) {
   const revoke = useChange(() => mtlsApi.revokeClient(client.id), {

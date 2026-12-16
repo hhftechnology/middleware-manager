@@ -358,3 +358,41 @@ func TestWarnOpenProvider(t *testing.T) {
 		})
 	}
 }
+
+// TestMTLSKeyPassphrase covers where the CA key passphrase is read from, and
+// a passphrase file that is set but cannot be used, which must keep new CA
+// keys from being stored in plain.
+func TestMTLSKeyPassphrase(t *testing.T) {
+	dir := t.TempDir()
+	good := filepath.Join(dir, "passphrase")
+	if err := os.WriteFile(good, []byte("from the file\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	empty := filepath.Join(dir, "empty")
+	if err := os.WriteFile(empty, []byte("\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name       string
+		env        map[string]string
+		want       string
+		unreadable bool
+	}{
+		{name: "none set"},
+		{name: "from the environment", env: map[string]string{"MTLS_CA_KEY_PASSPHRASE": "from the env"}, want: "from the env"},
+		{name: "the file wins", env: map[string]string{"MTLS_CA_KEY_PASSPHRASE": "from the env", "MTLS_CA_KEY_PASSPHRASE_FILE": good}, want: "from the file"},
+		{name: "a missing file", env: map[string]string{"MTLS_CA_KEY_PASSPHRASE": "from the env", "MTLS_CA_KEY_PASSPHRASE_FILE": filepath.Join(dir, "missing")}, unreadable: true},
+		{name: "an empty file", env: map[string]string{"MTLS_CA_KEY_PASSPHRASE_FILE": empty}, unreadable: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := LoadConfig(func(key string) (string, bool) {
+				v, ok := tt.env[key]
+				return v, ok
+			}, false)
+			if string(cfg.MTLSKeyPassphrase) != tt.want || cfg.MTLSKeyPassphraseUnreadable != tt.unreadable {
+				t.Errorf("passphrase = %q, unreadable %v; want %q, %v", cfg.MTLSKeyPassphrase, cfg.MTLSKeyPassphraseUnreadable, tt.want, tt.unreadable)
+			}
+		})
+	}
+}

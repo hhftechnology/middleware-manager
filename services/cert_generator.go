@@ -33,6 +33,9 @@ type CertGenerator struct {
 	// passphrase seals the CA private keys; see cert_keys.go. Empty keeps
 	// them as plain PEM.
 	passphrase []byte
+	// passphraseRequired is set when a passphrase was configured but could
+	// not be read; new CA keys are then refused rather than stored plain.
+	passphraseRequired bool
 	// mu orders the changes to the CA and the CRL files, so a revocation and
 	// a rollover never write over each other's files.
 	mu sync.Mutex

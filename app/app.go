@@ -28,22 +28,25 @@ type Config struct {
 	MTLSCertsRoot  string
 	// MTLSKeyPassphrase encrypts the mTLS CA private keys at rest. Empty
 	// keeps them as plain PEM, as earlier releases did.
-	MTLSKeyPassphrase       []byte
-	DBPath                  string
-	Port                    string
-	UIPath                  string
-	ConfigDir               string
-	CheckInterval           time.Duration
-	GenerateInterval        time.Duration
-	ServiceInterval         time.Duration
-	Debug                   bool
-	EnableFileConfig        bool
-	AllowCORS               bool
-	CORSOrigin              string
-	AllowLocalDataSources   bool
-	ActiveDataSource        string
-	LogLevel                string
-	TraefikStaticConfigPath string
+	MTLSKeyPassphrase []byte
+	// MTLSKeyPassphraseUnreadable says MTLS_CA_KEY_PASSPHRASE_FILE is set
+	// but could not be read; no new CA key is then stored in plain.
+	MTLSKeyPassphraseUnreadable bool
+	DBPath                      string
+	Port                        string
+	UIPath                      string
+	ConfigDir                   string
+	CheckInterval               time.Duration
+	GenerateInterval            time.Duration
+	ServiceInterval             time.Duration
+	Debug                       bool
+	EnableFileConfig            bool
+	AllowCORS                   bool
+	CORSOrigin                  string
+	AllowLocalDataSources       bool
+	ActiveDataSource            string
+	LogLevel                    string
+	TraefikStaticConfigPath     string
 	// PluginCatalogueURL is where the plugin catalogue is read: the public
 	// Traefik catalogue unless the operator names a mirror.
 	PluginCatalogueURL string
@@ -179,12 +182,13 @@ func Run(ctx context.Context, cfg Config, listener net.Listener) error {
 		CORSOrigin:  cfg.CORSOrigin,
 		PangolinURL: cfg.PangolinAPIURL,
 
-		AllowLocalDataSources: cfg.AllowLocalDataSources,
-		MTLSCertsRoot:         cfg.MTLSCertsRoot,
-		MTLSKeyPassphrase:     cfg.MTLSKeyPassphrase,
-		PluginCatalogueURL:    cfg.PluginCatalogueURL,
-		FileConfigEnabled:     cfg.EnableFileConfig,
-		ProviderToken:         cfg.ProviderToken,
+		AllowLocalDataSources:       cfg.AllowLocalDataSources,
+		MTLSCertsRoot:               cfg.MTLSCertsRoot,
+		MTLSKeyPassphrase:           cfg.MTLSKeyPassphrase,
+		MTLSKeyPassphraseUnreadable: cfg.MTLSKeyPassphraseUnreadable,
+		PluginCatalogueURL:          cfg.PluginCatalogueURL,
+		FileConfigEnabled:           cfg.EnableFileConfig,
+		ProviderToken:               cfg.ProviderToken,
 	}, configManager, cfg.TraefikStaticConfigPath)
 	serverStopped := make(chan error, 1)
 	go func() { serverStopped <- server.Serve(listener) }()
@@ -295,6 +299,7 @@ func LoadConfig(lookup func(string) (string, bool), debug bool) Config {
 	if debugStr := getEnv("DEBUG", ""); debugStr != "" {
 		debug = strings.ToLower(debugStr) == "true"
 	}
+	passphrase, passphraseUnreadable := mtlsKeyPassphrase(getEnv)
 
 	return Config{
 		PangolinAPIURL: getEnv("PANGOLIN_API_URL", "http://pangolin:3001/api/v1"),
@@ -321,37 +326,38 @@ func LoadConfig(lookup func(string) (string, bool), debug bool) Config {
 		TraefikStaticConfigPath: getEnv("TRAEFIK_STATIC_CONFIG_PATH", "/etc/traefik/traefik.yml"),
 		// The certificates path is set through the API, so the directory it
 		// may name is fixed here, by the operator.
-		MTLSCertsRoot:      getEnv("MTLS_CERTS_ROOT", "/etc/traefik"),
-		MTLSKeyPassphrase:  mtlsKeyPassphrase(getEnv),
-		PluginCatalogueURL: getEnv("PLUGIN_CATALOGUE_URL", services.PluginCatalogueURL),
-		ProviderToken:      strings.TrimSpace(getEnv("PROVIDER_TOKEN", "")),
+		MTLSCertsRoot:               getEnv("MTLS_CERTS_ROOT", "/etc/traefik"),
+		MTLSKeyPassphrase:           passphrase,
+		MTLSKeyPassphraseUnreadable: passphraseUnreadable,
+		PluginCatalogueURL:          getEnv("PLUGIN_CATALOGUE_URL", services.PluginCatalogueURL),
+		ProviderToken:               strings.TrimSpace(getEnv("PROVIDER_TOKEN", "")),
 	}
 }
 
 // mtlsKeyPassphrase reads the passphrase that encrypts the mTLS CA keys,
 // from MTLS_CA_KEY_PASSPHRASE_FILE when it is set, which keeps it out of the
 // process environment, and otherwise from MTLS_CA_KEY_PASSPHRASE. A file that
-// cannot be read is logged and no passphrase is used: the service still
-// serves its configuration, and an encrypted key stays locked, so no
-// certificate is issued until the file is fixed.
-func mtlsKeyPassphrase(getEnv func(key, fallback string) string) []byte {
+// is set but cannot be read, or is empty, is logged and reported as
+// unreadable: the service still serves its configuration, an encrypted key
+// stays locked, and no new CA key is stored, since it would be stored plain.
+func mtlsKeyPassphrase(getEnv func(key, fallback string) string) ([]byte, bool) {
 	if file := strings.TrimSpace(getEnv("MTLS_CA_KEY_PASSPHRASE_FILE", "")); file != "" {
 		data, err := os.ReadFile(file)
 		if err != nil {
-			slog.Error("the mTLS CA key passphrase file could not be read, so the CA keys stay locked and no certificate can be issued; check MTLS_CA_KEY_PASSPHRASE_FILE", "error", err)
-			return nil
+			slog.Error("the mTLS CA key passphrase file could not be read, so the CA keys stay locked and no new CA can be made; check MTLS_CA_KEY_PASSPHRASE_FILE", "error", err)
+			return nil, true
 		}
 		passphrase := strings.TrimRight(string(data), "\r\n")
 		if passphrase == "" {
-			slog.Error("the mTLS CA key passphrase file is empty, so the CA keys stay locked; check MTLS_CA_KEY_PASSPHRASE_FILE")
-			return nil
+			slog.Error("the mTLS CA key passphrase file is empty, so the CA keys stay locked and no new CA can be made; check MTLS_CA_KEY_PASSPHRASE_FILE")
+			return nil, true
 		}
-		return []byte(passphrase)
+		return []byte(passphrase), false
 	}
 	if passphrase := getEnv("MTLS_CA_KEY_PASSPHRASE", ""); passphrase != "" {
-		return []byte(passphrase)
+		return []byte(passphrase), false
 	}
-	return nil
+	return nil, false
 }
 
 // warnOpenProvider says once, at start, when Pangolin's configuration is

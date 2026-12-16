@@ -142,11 +142,15 @@ func TestALockedKeyStopsSigningButNotTheConfig(t *testing.T) {
 	// A sealed key whose headers were damaged is refused, not misread.
 	block, _ := pem.Decode([]byte(stored))
 	damage := map[string]func(h map[string]string){
-		"cipher":     func(h map[string]string) { h["Cipher"] = "DES" },
-		"iterations": func(h map[string]string) { h["Iterations"] = "none" },
-		"salt":       func(h map[string]string) { h["Salt"] = "" },
-		"nonce":      func(h map[string]string) { h["Nonce"] = "zz" },
-		"nonce size": func(h map[string]string) { h["Nonce"] = "00" },
+		"cipher":          func(h map[string]string) { h["Cipher"] = "DES" },
+		"iterations":      func(h map[string]string) { h["Iterations"] = "none" },
+		"too few rounds":  func(h map[string]string) { h["Iterations"] = "1000" },
+		"too many rounds": func(h map[string]string) { h["Iterations"] = "2000000000" },
+		"short salt":      func(h map[string]string) { h["Salt"] = "00" },
+		"long salt":       func(h map[string]string) { h["Salt"] = strings.Repeat("00", 65) },
+		"salt":            func(h map[string]string) { h["Salt"] = "" },
+		"nonce":           func(h map[string]string) { h["Nonce"] = "zz" },
+		"nonce size":      func(h map[string]string) { h["Nonce"] = "00" },
 	}
 	for name, change := range damage {
 		headers := map[string]string{}
@@ -320,5 +324,31 @@ func TestSignCRLListsOnlyItsOwnReadableSerials(t *testing.T) {
 	cg.SetCertsRoot(t.TempDir())
 	if _, err := cg.GenerateCA(models.CreateCARequest{CommonName: "Outside"}, t.TempDir()); err == nil {
 		t.Error("GenerateCA() accepted a folder outside the certificates root")
+	}
+}
+
+// TestNoPlainCAKeyWhenThePassphraseCannotBeRead covers a passphrase file that
+// is configured but could not be read: no CA is made, since its key would be
+// stored in plain, and a CA made earlier with a plain key still signs.
+func TestNoPlainCAKeyWhenThePassphraseCannotBeRead(t *testing.T) {
+	db := newTestSQLDB(t)
+	cg := NewCertGenerator(db)
+	root := t.TempDir()
+	cg.SetCertsRoot(root)
+	cg.RequireKeyPassphrase()
+	if _, err := cg.GenerateCA(models.CreateCARequest{CommonName: "Home CA", ValidityDays: 30}, filepath.Join(root, "certs")); !errors.Is(err, ErrCAKeyPassphraseUnreadable) {
+		t.Fatalf("GenerateCA() error = %v, want %v", err, ErrCAKeyPassphraseUnreadable)
+	}
+	if got := mustQuery(t, db, `SELECT COALESCE(ca_key, '') FROM mtls_config WHERE id = 1`); got != "" {
+		t.Error("a CA key was stored though the passphrase could not be read")
+	}
+
+	plain, _, _ := newCA(t, "")
+	plain.RequireKeyPassphrase()
+	if _, err := plain.GenerateClientCert(models.CreateClientRequest{Name: "laptop", ValidityDays: 1, P12Password: "secret"}); err != nil {
+		t.Errorf("GenerateClientCert() with a plain CA key = %v", err)
+	}
+	if _, err := plain.RolloverCA(models.RolloverCARequest{CreateCARequest: models.CreateCARequest{CommonName: "Next"}}); !errors.Is(err, ErrCAKeyPassphraseUnreadable) {
+		t.Errorf("RolloverCA() error = %v, want %v", err, ErrCAKeyPassphraseUnreadable)
 	}
 }
