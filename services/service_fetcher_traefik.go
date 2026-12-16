@@ -87,9 +87,7 @@ func (f *TraefikServiceFetcher) getServicesJSON(ctx context.Context, baseURL, pa
 	if err != nil {
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
-	if f.config.BasicAuth.Username != "" {
-		req.SetBasicAuth(f.config.BasicAuth.Username, f.config.BasicAuth.Password)
-	}
+	applyDataSourceCredentials(req, f.config)
 
 	resp, err := f.httpClient.Do(req)
 	if err != nil {

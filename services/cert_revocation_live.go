@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"net/http"
 	"sort"
+	"strconv"
+	"strings"
+	"time"
 
 	"github.com/hhftechnology/middleware-manager/models"
 )
@@ -40,6 +43,17 @@ type RevocationLoad struct {
 	Failing []string
 	// serials holds, for each working middleware, the serials it lists.
 	serials []map[string]bool
+	// StartedAt is when the Traefik read started, the earliest of them
+	// when several were read. Traefik loads a plugin build only at start,
+	// so a static configuration changed after it says nothing yet about
+	// the build running.
+	StartedAt time.Time
+}
+
+// StartedBefore reports whether any Traefik read started before t, and so
+// may still run the plugin build its static configuration named before then.
+func (l RevocationLoad) StartedBefore(t time.Time) bool {
+	return !l.StartedAt.IsZero() && l.StartedAt.Before(t)
 }
 
 // Carries reports whether every mtlswhitelist middleware is working and
@@ -57,32 +71,83 @@ func (l RevocationLoad) Carries(serial string) bool {
 	return true
 }
 
-// ReadRevocationLoad reads the HTTP middlewares from Traefik's API and keeps
-// the mtlswhitelist ones.
+// revocationPageSize is how many middlewares one request to Traefik's API
+// asks for; Traefik pages its lists and names the next page in X-Next-Page.
+const revocationPageSize = 100
+
+// maxRevocationPages bounds the pages read from one Traefik, so an API that
+// keeps naming a next page cannot hold the check open.
+const maxRevocationPages = 1000
+
+// ReadRevocationLoad reads every page of the HTTP middlewares from Traefik's
+// API and keeps the mtlswhitelist ones, then reads when that Traefik started,
+// since a plugin build is loaded only at start.
 func ReadRevocationLoad(ctx context.Context, client *http.Client, source models.DataSourceConfig) (RevocationLoad, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, source.URL+"/api/http/middlewares", nil)
-	if err != nil {
-		return RevocationLoad{}, fmt.Errorf("failed to create the request to Traefik: %w", err)
+	var load RevocationLoad
+	for page := 1; ; page++ {
+		if page > maxRevocationPages {
+			return RevocationLoad{}, fmt.Errorf("traefik's API named more than %d pages of middlewares", maxRevocationPages)
+		}
+		body, next, err := getTraefikAPI(ctx, client, source, fmt.Sprintf("/api/http/middlewares?per_page=%d&page=%d", revocationPageSize, page))
+		if err != nil {
+			return RevocationLoad{}, err
+		}
+		one, err := parseRevocationLoad(body)
+		if err != nil {
+			return RevocationLoad{}, err
+		}
+		load.Add(one)
+		// Traefik names page 1 again on the last page; a next page that is
+		// missing or not further on ends the list.
+		if n, err := strconv.Atoi(strings.TrimSpace(next)); err != nil || n <= page {
+			break
+		}
 	}
-	if source.BasicAuth.Username != "" {
-		req.SetBasicAuth(source.BasicAuth.Username, source.BasicAuth.Password)
-	}
-	if source.BearerToken != "" {
-		req.Header.Set("Authorization", "Bearer "+source.BearerToken)
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return RevocationLoad{}, fmt.Errorf("traefik's API could not be reached: %w", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return RevocationLoad{}, fmt.Errorf("traefik's API answered %d", resp.StatusCode)
-	}
-	body, err := readUpstreamBody(resp.Body)
+	sort.Strings(load.Failing)
+	started, err := readTraefikStart(ctx, client, source)
 	if err != nil {
 		return RevocationLoad{}, err
 	}
-	return parseRevocationLoad(body)
+	load.StartedAt = started
+	return load, nil
+}
+
+// readTraefikStart reads when Traefik started, from /api/version.
+func readTraefikStart(ctx context.Context, client *http.Client, source models.DataSourceConfig) (time.Time, error) {
+	body, _, err := getTraefikAPI(ctx, client, source, "/api/version")
+	if err != nil {
+		return time.Time{}, err
+	}
+	var version struct {
+		StartDate time.Time `json:"startDate"`
+	}
+	if err := json.Unmarshal(body, &version); err != nil || version.StartDate.IsZero() {
+		return time.Time{}, fmt.Errorf("traefik's API did not say when Traefik started")
+	}
+	return version.StartDate, nil
+}
+
+// getTraefikAPI reads one path of Traefik's API and returns the body and the
+// X-Next-Page header.
+func getTraefikAPI(ctx context.Context, client *http.Client, source models.DataSourceConfig, path string) ([]byte, string, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, source.URL+path, nil)
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to create the request to Traefik: %w", err)
+	}
+	applyDataSourceCredentials(req, source)
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, "", fmt.Errorf("traefik's API could not be reached: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, "", fmt.Errorf("traefik's API answered %d", resp.StatusCode)
+	}
+	body, err := readUpstreamBody(resp.Body)
+	if err != nil {
+		return nil, "", err
+	}
+	return body, resp.Header.Get("X-Next-Page"), nil
 }
 
 // traefikPluginMiddleware is the part of a middleware in Traefik's API that
@@ -121,7 +186,6 @@ func parseRevocationLoad(body []byte) (RevocationLoad, error) {
 		}
 		load.serials = append(load.serials, listed)
 	}
-	sort.Strings(load.Failing)
 	return load, nil
 }
 
@@ -203,4 +267,7 @@ func (l *RevocationLoad) Add(other RevocationLoad) {
 	l.Middlewares += other.Middlewares
 	l.Failing = append(l.Failing, other.Failing...)
 	l.serials = append(l.serials, other.serials...)
+	if l.StartedAt.IsZero() || (!other.StartedAt.IsZero() && other.StartedAt.Before(l.StartedAt)) {
+		l.StartedAt = other.StartedAt
+	}
 }

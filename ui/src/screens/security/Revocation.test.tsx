@@ -102,6 +102,8 @@ describe('Security: revocation read back from Traefik', () => {
       },
     })
     expect(await screen.findByText('Middleware Manager could not check the revocations')).toBeInTheDocument()
+    // Without an answer, the row does not claim that Traefik refuses it.
+    expect(screen.getByText('Revoked, not confirmed')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Check again' }))
     expect(await screen.findByText('Traefik still accepts revoked certificates')).toBeInTheDocument()
     expect(screen.queryByText('Middleware Manager could not check the revocations')).not.toBeInTheDocument()

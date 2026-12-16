@@ -53,24 +53,46 @@ type revokedRow struct {
 // mtlswhitelist middleware, which refuses them. An expired certificate is
 // left out: Traefik refuses it anyway.
 func ActiveRevokedSerials(db rowQuerier) ([]string, error) {
-	rows, err := db.Query(`SELECT serial FROM mtls_revoked WHERE expiry IS NULL OR expiry > ?`, time.Now())
+	rows, err := activeRevoked(db, time.Now())
+	if err != nil {
+		return nil, err
+	}
+	serials := make([]string, 0, len(rows))
+	for _, row := range rows {
+		serials = append(serials, row.serial)
+	}
+	sortSerials(serials)
+	return serials, nil
+}
+
+// activeRevoked reads the revoked certificates that have not expired by now.
+// The expiry is compared here as an instant, not in SQL: the database keeps
+// it as text with whatever offset it was written with, and text does not
+// order instants written with different offsets. A certificate with no
+// expiry stays listed.
+func activeRevoked(db rowQuerier, now time.Time) ([]revokedRow, error) {
+	rows, err := db.Query(`SELECT serial, issuer, revoked_at, expiry FROM mtls_revoked`)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read the revoked certificates: %w", err)
 	}
 	defer rows.Close()
-	var serials []string
+	var out []revokedRow
 	for rows.Next() {
-		var serial string
-		if err := rows.Scan(&serial); err != nil {
+		var r revokedRow
+		var revokedAt sql.NullTime
+		if err := rows.Scan(&r.serial, &r.issuer, &revokedAt, &r.expiry); err != nil {
 			return nil, fmt.Errorf("failed to read the revoked certificates: %w", err)
 		}
-		serials = append(serials, serial)
+		if r.expiry.Valid && !r.expiry.Time.After(now) {
+			continue
+		}
+		r.revokedAt = revokedAt.Time
+		out = append(out, r)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("failed to read the revoked certificates: %w", err)
 	}
-	sortSerials(serials)
-	return serials, nil
+	return out, nil
 }
 
 // sortSerials orders decimal serial numbers by value.
@@ -84,22 +106,7 @@ func sortSerials(serials []string) {
 }
 
 func (cg *CertGenerator) revokedRows() ([]revokedRow, error) {
-	rows, err := cg.db.Query(`SELECT serial, issuer, revoked_at, expiry FROM mtls_revoked WHERE expiry IS NULL OR expiry > ?`, time.Now())
-	if err != nil {
-		return nil, fmt.Errorf("failed to read the revoked certificates: %w", err)
-	}
-	defer rows.Close()
-	var out []revokedRow
-	for rows.Next() {
-		var r revokedRow
-		var revokedAt sql.NullTime
-		if err := rows.Scan(&r.serial, &r.issuer, &revokedAt, &r.expiry); err != nil {
-			return nil, fmt.Errorf("failed to read the revoked certificates: %w", err)
-		}
-		r.revokedAt = revokedAt.Time
-		out = append(out, r)
-	}
-	return out, rows.Err()
+	return activeRevoked(cg.db, time.Now())
 }
 
 // crlIssuer is a CA that signs a CRL for the certificates it issued.

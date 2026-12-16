@@ -4,7 +4,8 @@
 
 | Version | Supported |
 |---------|-----------|
-| 5.0.x   | Yes       |
+| 5.1.x   | Yes       |
+| 5.0.x   | No        |
 | 4.x     | No        |
 
 ## Reporting a vulnerability
@@ -16,14 +17,21 @@ Please do not open a public issue for a vulnerability. Include the affected
 version, a description of the issue, and the steps needed to reproduce it. You
 will get an acknowledgement within seven days.
 
-## Security posture of 5.0.0
+## Security posture of 5.1.0
 
 **Set `ADMIN_TOKEN`.** With it, the web UI asks for the token and the API
 answers only a request that carries it as `Authorization: Bearer <token>` or
 brings the session cookie a sign-in sets. The cookie is HttpOnly and
 SameSite=Strict, is signed with a key that lives only in the running process,
 and lasts 12 hours. The token must be at least 16 characters and differ from
-`PROVIDER_TOKEN`, which only opens the configuration endpoint Traefik reads.
+`PROVIDER_TOKEN`.
+
+Two endpoints never ask for `ADMIN_TOKEN`: `/api/traefik-config` and
+`/api/v1/traefik-config`, which Traefik's HTTP provider reads. `PROVIDER_TOKEN`
+guards them instead. It is optional: without it, those two endpoints answer any
+request that reaches the port, so set it, or keep the port private, whenever
+the configuration they serve should stay private. The health checks, the
+version and signing in are open too.
 
 **Without `ADMIN_TOKEN` the admin API and the web UI are unauthenticated**, and
 anyone who can reach the port can read and change every middleware, service and
@@ -46,7 +54,7 @@ Deploy accordingly:
 - Treat anyone with network access to the port as an administrator of your
   Traefik configuration.
 
-What 5.0.0 does harden, so that exposure is survivable rather than catastrophic:
+What 5.1.0 does harden, so that exposure is survivable rather than catastrophic:
 
 - CORS stays disabled unless `ALLOW_CORS=true`, and credentialed CORS is never
   combined with a wildcard origin.

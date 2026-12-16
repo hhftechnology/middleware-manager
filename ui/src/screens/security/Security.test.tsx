@@ -178,12 +178,36 @@ describe('Security: mutual TLS', () => {
     const row = (name: RegExp) => within(table).getByRole('row', { name })
     expect(within(row(/Laptop/)).getByText('Valid')).toBeInTheDocument()
     expect(within(row(/Laptop/)).getByRole('button', { name: 'Download Laptop' })).toBeInTheDocument()
-    expect(within(row(/Old phone/)).getByText('Revoked')).toBeInTheDocument()
+    expect(await within(row(/Old phone/)).findByText('Revoked')).toBeInTheDocument()
     expect(within(row(/Old phone/)).queryByRole('button', { name: 'Download Old phone' })).not.toBeInTheDocument()
     expect(within(row(/Tablet/)).getByText('Expired')).toBeInTheDocument()
     expect(within(row(/Desktop/)).getByText('Downloaded')).toBeInTheDocument()
     expect(within(row(/Desktop/)).queryByRole('button', { name: 'Download Desktop' })).not.toBeInTheDocument()
     expect(screen.getByText(/2 client certificates issued/)).toBeInTheDocument()
+  })
+
+  it('ends the overlap only for the replaced authority it showed', async () => {
+    const { user, server } = renderApp(PATH, {
+      'GET /api/mtls/config': {
+        body: {
+          ...withCA,
+          previous_ca_subject: 'CN=Old CA',
+          previous_ca_until: '2027-01-15T00:00:00Z',
+          previous_ca_fingerprint: 'ab12',
+        },
+      },
+      'GET /api/mtls/clients': { body: [] },
+      'POST /api/mtls/ca/end-overlap': { body: {} },
+    })
+    await user.click(await screen.findByRole('button', { name: 'Stop trusting it now' }))
+    const dialog = await screen.findByRole('alertdialog', { name: 'Stop trusting the previous certificate authority?' })
+    await user.click(within(dialog).getByRole('button', { name: 'Stop trusting it' }))
+    expect(await screen.findByText('The previous certificate authority is no longer trusted')).toBeInTheDocument()
+    expect(server.writes()).toContainEqual({
+      method: 'POST',
+      path: '/api/mtls/ca/end-overlap',
+      body: { previous_ca_fingerprint: 'ab12' },
+    })
   })
 
   it('downloads a bundle once, after saying it is the only download', async () => {
@@ -233,7 +257,7 @@ describe('Security: mutual TLS', () => {
     const { user, server } = renderApp(PATH, {
       'GET /api/mtls/config': { body: withCA },
       'GET /api/mtls/clients': { body: [laptop] },
-      'PUT /api/mtls/clients/c1/revoke': { body: { enforced: true } },
+      'PUT /api/mtls/clients/c1/revoke': { body: { supported: true, enforced: true, state: 'enforced' } },
       'DELETE /api/mtls/clients/c1': { body: {} },
     })
     await user.click(await screen.findByRole('button', { name: 'Revoke Laptop' }))
@@ -271,7 +295,7 @@ describe('Security: mutual TLS', () => {
           supports_revocation: false,
         },
       },
-      'PUT /api/mtls/clients/c1/revoke': { body: { enforced: false } },
+      'PUT /api/mtls/clients/c1/revoke': { body: { supported: false, enforced: false, state: 'recorded' } },
     })
     expect(await screen.findByText("Switch to HHF Technology's mtlswhitelist plugin")).toBeInTheDocument()
     expect(screen.getByRole('button', { name: "Switch to HHF Technology's build" })).toBeInTheDocument()

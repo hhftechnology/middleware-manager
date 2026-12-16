@@ -71,7 +71,8 @@ func TestMTLSHandler_AuditHardening(t *testing.T) {
 		t.Errorf("CRL = %d, Cache-Control %q; want no-store", crl.Code, crl.Header().Get("Cache-Control"))
 	}
 
-	wantStatus(t, call(t, handler.RolloverCA, http.MethodPost, "/api/mtls/ca/rollover", `{"common_name":"Next","validity_days":2,"overlap_days":3}`, nil), http.StatusOK)
+	rolled := wantStatus(t, call(t, handler.RolloverCA, http.MethodPost, "/api/mtls/ca/rollover", `{"common_name":"Next","validity_days":2,"overlap_days":3}`, nil), http.StatusOK)
+	end := `{"previous_ca_fingerprint":"` + rolled["previous_ca_fingerprint"].(string) + `"}`
 	// The ca folder becomes a file, so the bundle cannot be written.
 	if err := os.RemoveAll(filepath.Join(root, "ca")); err != nil {
 		t.Fatal(err)
@@ -79,7 +80,7 @@ func TestMTLSHandler_AuditHardening(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "ca"), []byte("not a folder"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	wantError(t, call(t, handler.EndCAOverlap, http.MethodPost, "/api/mtls/ca/end-overlap", "", nil), http.StatusInternalServerError, "internal_error")
+	wantError(t, call(t, handler.EndCAOverlap, http.MethodPost, "/api/mtls/ca/end-overlap", end, nil), http.StatusInternalServerError, "internal_error")
 	config, err := handler.CertGenerator.GetConfig()
 	if err != nil {
 		t.Fatal(err)

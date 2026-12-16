@@ -715,7 +715,7 @@ func TestCertGeneratorDatabaseUnavailable(t *testing.T) {
 			_, err := cg.GenerateClientCert(models.CreateClientRequest{Name: "client", P12Password: "password123"})
 			return err
 		}, "failed to get CA from database"},
-		{"list clients", func(cg *CertGenerator) error { _, err := cg.GetClients(); return err }, "failed to read the CA"},
+		{"list clients", func(cg *CertGenerator) error { _, err := cg.GetClients(); return err }, "failed to query clients"},
 		{"revoke", func(cg *CertGenerator) error { return cg.RevokeClient("client") }, "failed to begin transaction"},
 		{"delete client", func(cg *CertGenerator) error { return cg.DeleteClient("client") }, "failed to begin transaction"},
 		{"count clients", func(cg *CertGenerator) error { _, err := cg.GetClientCount(); return err }, "failed to count clients"},

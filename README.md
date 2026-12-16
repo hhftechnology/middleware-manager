@@ -523,7 +523,7 @@ The menu folds into a sheet on small screens, and on a desktop the rail collapse
 **Protect a resource with client certificates**
 
 1. Install HHF Technology's `mtlswhitelist` plugin, `github.com/hhftechnology/mtlswhitelist` v0.5.0 or later: the **Mutual TLS** tab installs it in one step, or add it by hand as shown in [Revoking client certificates](#revoking-client-certificates). Restart Traefik. Middleware Manager supports no other build of this plugin.
-2. Set `MTLS_CA_KEY_PASSPHRASE_FILE` (or `MTLS_CA_KEY_PASSPHRASE`) on the Middleware Manager container, so the authority's private keys are stored encrypted.
+2. Set `MTLS_CA_KEY_PASSPHRASE_FILE` (or `MTLS_CA_KEY_PASSPHRASE`) on the Middleware Manager container, so the authority's private keys are stored encrypted. Middleware Manager reads it only when it starts, so recreate the container before you create the authority (with Compose, `docker compose up -d middleware-manager`). A key created before that is stored unencrypted.
 3. In **Security**, **Mutual TLS**: set the certificate folder (inside `MTLS_CERTS_ROOT`, and mounted into Traefik at the same path), create the certificate authority, then turn mutual TLS on.
 4. Create a client certificate for each device and download its `.p12` file. Each file downloads once, and Middleware Manager then forgets its private key, so keep the file; a lost one is replaced by creating a new client certificate. Import it as shown in [Importing a client certificate](#importing-a-client-certificate).
 5. On the resource's **Security** tab, turn **Mutual TLS** on. A request without a certificate from your authority gets your refusal message instead of the site.

@@ -75,7 +75,7 @@ func TestMTLSWarningsAndTheEndOfAnOverlap(t *testing.T) {
 		t.Errorf("warnings after the CA expired = %q, want it called expired", text)
 	}
 
-	if err := cg.EndCAOverlap(); err != nil {
+	if err := cg.EndCAOverlap(""); err != nil {
 		t.Fatalf("EndCAOverlap() error = %v", err)
 	}
 	client, err := cg.GetClient(laptop.ID)

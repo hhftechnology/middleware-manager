@@ -69,13 +69,41 @@ func (cg *CertGenerator) certsDir(basePath string) (string, error) {
 	return dir, nil
 }
 
+// readSnapshot runs fn inside one read-only transaction, so that everything
+// fn reads comes from the same moment and a rollover saved meanwhile cannot
+// mix an old row with a new authority.
+// what names the read in the error when it cannot start.
+func (cg *CertGenerator) readSnapshot(what string, fn func(tx *sql.Tx) error) error {
+	tx, err := cg.db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return fmt.Errorf("%s: %w", what, err)
+	}
+	defer tx.Rollback()
+	return fn(tx)
+}
+
 // GetConfig retrieves the current mTLS configuration
 func (cg *CertGenerator) GetConfig() (*models.MTLSConfig, error) {
+	var config *models.MTLSConfig
+	err := cg.readSnapshot("failed to get mTLS config", func(tx *sql.Tx) error {
+		var err error
+		config, err = cg.readConfig(tx)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return config, nil
+}
+
+// readConfig reads the configuration, the authority and the revoked count
+// from one snapshot.
+func (cg *CertGenerator) readConfig(tx *sql.Tx) (*models.MTLSConfig, error) {
 	var config models.MTLSConfig
 	var caExpiry sql.NullTime
 	var enabled int
 
-	err := cg.db.QueryRow(`
+	err := tx.QueryRow(`
 		SELECT id, enabled, ca_cert, ca_cert_path, ca_subject, ca_expiry, certs_base_path, created_at, updated_at
 		FROM mtls_config WHERE id = 1
 	`).Scan(&config.ID, &enabled, &config.CACert, &config.CACertPath, &config.CASubject, &caExpiry, &config.CertsBasePath, &config.CreatedAt, &config.UpdatedAt)
@@ -92,7 +120,7 @@ func (cg *CertGenerator) GetConfig() (*models.MTLSConfig, error) {
 		return &config, nil
 	}
 
-	state, err := loadCAState(cg.db)
+	state, err := loadCAState(tx)
 	if err != nil {
 		return nil, err
 	}
@@ -111,18 +139,25 @@ func (cg *CertGenerator) GetConfig() (*models.MTLSConfig, error) {
 			config.KeyProtection = root
 		}
 	}
-	if state.overlapActive(time.Now()) {
+	// The replaced CA is shown until the change that stops trusting it is
+	// saved, even past its deadline, because Traefik still trusts it.
+	if state.retirementPending() {
 		if prev, err := state.previousIssuer(); err == nil {
 			config.PreviousCASubject = prev.Subject.String()
+			config.PreviousCAFingerprint = certFingerprint(prev)
 		}
-		until := state.prevUntil.Time
-		config.PreviousCAUntil = &until
+		if state.prevUntil.Valid {
+			until := state.prevUntil.Time
+			config.PreviousCAUntil = &until
+		}
 	}
 	// The count is shown, not acted on, so a failure to read it does not
 	// make a change that was saved, such as a rollover, look as if it failed.
-	if err := cg.db.QueryRow(`SELECT COUNT(*) FROM mtls_revoked WHERE expiry IS NULL OR expiry > ?`, time.Now()).Scan(&config.RevokedCount); err != nil {
+	if revoked, err := activeRevoked(tx, time.Now()); err != nil {
 		slog.Warn("the revoked certificates could not be counted", "error", err)
 		config.RevokedCount = 0
+	} else {
+		config.RevokedCount = len(revoked)
 	}
 
 	return &config, nil
@@ -225,12 +260,27 @@ func (cg *CertGenerator) DeleteCA() error {
 
 // GetClients retrieves all client certificates
 func (cg *CertGenerator) GetClients() ([]models.MTLSClient, error) {
-	state, err := loadCAState(cg.db)
+	var clients []models.MTLSClient
+	err := cg.readSnapshot("failed to query clients", func(tx *sql.Tx) error {
+		var err error
+		clients, err = readClients(tx)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	return clients, nil
+}
+
+// readClients reads every client and sorts each one against the authority
+// of the same snapshot.
+func readClients(tx *sql.Tx) ([]models.MTLSClient, error) {
+	state, err := loadCAState(tx)
 	if err != nil {
 		return nil, err
 	}
 	now := time.Now()
-	rows, err := cg.db.Query(`
+	rows, err := tx.Query(`
 		SELECT id, name, cert, p12_password_hint, subject, serial, expiry, revoked, revoked_at, created_at, p12 IS NULL
 		FROM mtls_clients
 		ORDER BY created_at DESC
@@ -275,15 +325,21 @@ func (cg *CertGenerator) GetClient(id string) (*models.MTLSClient, error) {
 	var expiry, revokedAt sql.NullTime
 	var revoked int
 
-	err := cg.db.QueryRow(`
-		SELECT id, name, cert, p12_password_hint, subject, serial, expiry, revoked, revoked_at, created_at, p12 IS NULL
-		FROM mtls_clients WHERE id = ?
-	`, id).Scan(&client.ID, &client.Name, &client.Cert, &client.P12PasswordHint, &client.Subject, &client.Serial, &expiry, &revoked, &revokedAt, &client.CreatedAt, &client.Downloaded)
+	err := cg.readSnapshot("failed to get client", func(tx *sql.Tx) error {
+		err := tx.QueryRow(`
+			SELECT id, name, cert, p12_password_hint, subject, serial, expiry, revoked, revoked_at, created_at, p12 IS NULL
+			FROM mtls_clients WHERE id = ?
+		`, id).Scan(&client.ID, &client.Name, &client.Cert, &client.P12PasswordHint, &client.Subject, &client.Serial, &expiry, &revoked, &revokedAt, &client.CreatedAt, &client.Downloaded)
+		if err != nil {
+			return fmt.Errorf("failed to get client: %w", err)
+		}
+		if state, err := loadCAState(tx); err == nil {
+			client.CAStatus = state.clientCAStatus(client.Cert, time.Now())
+		}
+		return nil
+	})
 	if err != nil {
-		return nil, fmt.Errorf("failed to get client: %w", err)
-	}
-	if state, err := loadCAState(cg.db); err == nil {
-		client.CAStatus = state.clientCAStatus(client.Cert, time.Now())
+		return nil, err
 	}
 
 	client.Revoked = revoked == 1

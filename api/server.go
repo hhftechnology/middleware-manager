@@ -398,13 +398,15 @@ func (s *Server) Serve(listener net.Listener) error {
 // flight, until ctx's deadline. A request still running then is cut off: the
 // alternative is a process that will not exit.
 func (s *Server) Stop(ctx context.Context) error {
+	// Upkeep stops on every way out, after the requests have drained, so the
+	// caller can close the database once Stop returns.
+	defer s.mtlsHandler.CertGenerator.StopMaintenance()
 	if err := s.srv.Shutdown(ctx); err != nil {
 		if closeErr := s.srv.Close(); closeErr != nil {
 			return fmt.Errorf("the server would not shut down: %w, and would not close: %w", err, closeErr)
 		}
 		return fmt.Errorf("the server would not shut down and was closed: %w", err)
 	}
-	s.mtlsHandler.CertGenerator.StopMaintenance()
 	slog.Info("api server stopped")
 	return nil
 }

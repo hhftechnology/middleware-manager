@@ -166,7 +166,10 @@ function RolloverForm({ config }: { config: MTLSConfig }) {
 
 /** The authority being replaced, trusted until its overlap ends. */
 function PreviousAuthority({ config }: { config: MTLSConfig }) {
-  const end = useChange(() => mtlsApi.endCAOverlap(), {
+  // The confirmation names the authority shown here, so it cannot end the
+  // overlap of a later rollover made meanwhile.
+  const fingerprint = config.previous_ca_fingerprint ?? ''
+  const end = useChange(() => mtlsApi.endCAOverlap(fingerprint), {
     invalidate,
     success: 'The previous certificate authority is no longer trusted',
   })
@@ -180,7 +183,7 @@ function PreviousAuthority({ config }: { config: MTLSConfig }) {
         <div>
           <ConfirmAction
             trigger={
-              <Button appearance="secondary" size="small">
+              <Button appearance="secondary" size="small" disabled={!fingerprint}>
                 Stop trusting it now
               </Button>
             }

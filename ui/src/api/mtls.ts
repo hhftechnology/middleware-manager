@@ -16,6 +16,7 @@ export const mtlsConfigSchema = z.object({
   key_protection: z.string().nullish(),
   previous_ca_subject: z.string().nullish(),
   previous_ca_until: z.string().nullish(),
+  previous_ca_fingerprint: z.string().nullish(),
   revoked_count: z.number().nullish(),
 })
 export type MTLSConfig = z.infer<typeof mtlsConfigSchema>
@@ -47,7 +48,12 @@ export const pluginCheckSchema = z.object({
 })
 
 export const revokeResultSchema = z
-  .object({ enforced: z.boolean().nullish(), message: z.string().nullish(), state: z.string().nullish() })
+  .object({
+    enforced: z.boolean().nullish(),
+    supported: z.boolean().nullish(),
+    message: z.string().nullish(),
+    state: z.string().nullish(),
+  })
   .passthrough()
   .nullish()
 
@@ -93,7 +99,11 @@ export const mtlsApi = {
   createCA: (ca: NewCA) => request('POST', '/api/mtls/ca', anyBody, { body: ca }),
   deleteCA: () => request('DELETE', '/api/mtls/ca', anyBody),
   rolloverCA: (ca: CARollover) => request('POST', '/api/mtls/ca/rollover', anyBody, { body: ca }),
-  endCAOverlap: () => request('POST', '/api/mtls/ca/end-overlap', anyBody),
+  /** Names the replaced authority the page showed, so a stale confirmation changes nothing. */
+  endCAOverlap: (previousFingerprint: string) =>
+    request('POST', '/api/mtls/ca/end-overlap', anyBody, {
+      body: { previous_ca_fingerprint: previousFingerprint },
+    }),
   /** Takes the signed revocation list, for clients that check one themselves. */
   downloadCRL: () => requestFile('/api/mtls/crl', 'crl.pem'),
   setCertsPath: (path: string) => request('PUT', '/api/mtls/config/path', anyBody, { body: { certs_base_path: path } }),

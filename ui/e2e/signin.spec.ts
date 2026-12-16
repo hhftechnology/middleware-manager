@@ -1,5 +1,5 @@
 import { checkScreen, expect, expectRefusal, test } from './fixtures'
-import { adminToken } from './token'
+import { adminToken } from '../e2e-token'
 
 // This file signs in through the page, so it sends no token of its own.
 test.use({ extraHTTPHeaders: {} })

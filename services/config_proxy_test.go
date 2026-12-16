@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/hhftechnology/middleware-manager/models"
+	"github.com/hhftechnology/middleware-manager/util"
 )
 
 func TestConfigProxyCachesAndInvalidates(t *testing.T) {
@@ -1001,7 +1003,7 @@ func TestApplyDataSourceCredentials(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			req, err := http.NewRequest(http.MethodGet, "http://upstream.example.com", nil)
+			req, err := http.NewRequest(http.MethodGet, "https://upstream.example.com", nil)
 			if err != nil {
 				t.Fatalf("new request: %v", err)
 			}
@@ -1024,6 +1026,42 @@ func TestApplyDataSourceCredentials(t *testing.T) {
 				t.Errorf("basic auth user = %q (set=%v), want %q", user, hasBasic, tc.wantUser)
 			}
 		})
+	}
+}
+
+// TestCredentialsStayOffPlainHTTPToPublicHosts covers the one transport rule
+// for every data source: credentials go over https, or over plain http only
+// to a container name or a private or loopback address.
+func TestCredentialsStayOffPlainHTTPToPublicHosts(t *testing.T) {
+	bearer := models.DataSourceConfig{BearerToken: "tok"}
+	for _, c := range []struct {
+		url  string
+		sent bool
+	}{
+		{"https://traefik.example.com/api", true},
+		{"http://traefik:8080/api", true},
+		{"http://localhost:8080/api", true},
+		{"http://10.0.0.5:8080/api", true},
+		{"http://127.0.0.1:8080/api", true},
+		{"http://traefik.example.com/api", false},
+		{"http://203.0.113.7/api", false},
+	} {
+		req, err := http.NewRequest(http.MethodGet, c.url, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		applyDataSourceCredentials(req, bearer)
+		if got := req.Header.Get("Authorization") != ""; got != c.sent {
+			t.Errorf("%s: credentials sent = %v, want %v", c.url, got, c.sent)
+		}
+	}
+
+	cm := newTestConfigManager(t)
+	if err := cm.UpdateDataSource("public", models.DataSourceConfig{Type: models.TraefikAPI, URL: "http://traefik.example.com", BearerToken: "tok"}); !errors.Is(err, util.ErrCredentialsOverHTTP) {
+		t.Errorf("saving credentials for plain http to a public host = %v, want it refused", err)
+	}
+	if err := cm.UpdateDataSource("public", models.DataSourceConfig{Type: models.TraefikAPI, URL: "https://traefik.example.com", BearerToken: "tok"}); err != nil {
+		t.Errorf("saving credentials for https = %v, want it saved", err)
 	}
 }
 
