@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Validates CHANGELOG.md against the rules in the release specification:
-# top version is 5.0.0, dates are ISO, headings come from the allowed set, no
+# top version is 5.1.0, dates are ISO, headings come from the allowed set, no
 # section is empty, compare links resolve to a definition, and no AI or
 # co-author strings appear.
 set -euo pipefail
 
 CHANGELOG="${1:-CHANGELOG.md}"
-EXPECTED_TOP_VERSION="${EXPECTED_TOP_VERSION:-5.0.0}"
+EXPECTED_TOP_VERSION="${EXPECTED_TOP_VERSION:-5.1.0}"
 fail=0
 
 err() { printf 'check-changelog: %s\n' "$1" >&2; fail=1; }
@@ -34,7 +34,7 @@ while IFS= read -r heading; do
 done < <(grep -E '^## \[' "$CHANGELOG" || true)
 
 # --- allowed section headings, in order, never empty ------------------------
-# Order is checked within each release block, so 5.0.0 and 4.x are independent.
+# Order is checked within each release block, so each release is independent.
 allowed='Added Changed Deprecated Removed Fixed Security Migration'
 rank_of() {
 	local want="$1" i=0 a

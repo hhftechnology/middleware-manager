@@ -1,7 +1,7 @@
 {
   "name": "middleware-manager-ui",
   "private": true,
-  "version": "5.0.0",
+  "version": "5.1.0",
   "type": "module",
   "packageManager": "pnpm@10.28.0",
   "engines": {

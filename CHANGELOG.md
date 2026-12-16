@@ -5,7 +5,7 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [5.0.0] - 2026-12-11
+## [5.1.0] - 2026-12-16
 
 ### Added
 
@@ -18,6 +18,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `GET /api/mtls/config` reports `layout`, `issuer_expiry`, `key_protection`, `previous_ca_subject`, `previous_ca_until` and `revoked_count`; clients report `serial` and `ca_status`; `GET /api/mtls/plugin/check` reports `module`, `status` (`missing`, `other_build`, `outdated` or `ready`), `revocation_module`, `required_version` and `supports_revocation`.
 - Mutual TLS supports one build of the `mtlswhitelist` plugin, HHF Technology's `github.com/hhftechnology/mtlswhitelist` v0.5.0 or later, and the UI recommends no other. The Mutual TLS tab says why, and installs it, switches another build to it or updates an older release in one step. Switching replaces the module under the `mtlswhitelist` key, which the generated middlewares name, and keeps that entry's other settings, even when HHF Technology's build is also configured under a key of its own. The plugin catalogue offers it in place of the original `mtlswhitelist` and marks it as recommended for mutual TLS.
 - `ADMIN_TOKEN` (or `ADMIN_TOKEN_FILE`) protects the web UI and the management API. The UI asks for it and trades it for an HttpOnly, SameSite=Strict session cookie that lasts 12 hours; a script sends it as `Authorization: Bearer <token>`. A change made with the session cookie is refused with 403 when the browser says it came from another origin, a sibling subdomain included, unless `CORS_ORIGIN` lists that origin. `GET /api/auth/session`, `POST /api/auth/login` and `POST /api/auth/logout` sign in and out. The probes, `/api/version` and the configuration endpoints Traefik reads stay outside it, and those endpoints keep `PROVIDER_TOKEN` as their own credential. The service does not start when the token is shorter than 16 characters, equals `PROVIDER_TOKEN`, or names a file it cannot read.
+- `/api/traefik-config/status` warns with `standalone_tls_option`. With the Traefik API as the data source, mutual TLS and hardening are applied to a copied router only when the router Traefik already runs for that host names the same TLS option (`mm-mtls-verify@http` or `mm-tls-hardened@http`); otherwise the copy is left as it is with `standalone_tls_option`, because Traefik chooses a host's TLS options before router priority and two routers with different options would leave the host on Traefik's defaults with no client certificate requested.
+
+### Changed
+
+- Client certificates record their serial number; those issued before this release get it from their stored certificate when the database is upgraded, and ones already revoked are added to the revocation list then.
+- Deleting a client certificate that has not expired revokes it first.
+
+### Security
+
+- A client certificate's private key is no longer stored outside its password-protected `.p12` bundle, and revoking a certificate erases that bundle. Keys stored before this release are cleared at start.
+- `GET /api/mtls/crl` never serves a CRL that may miss a revocation. After a signing fails it answers 404 until one succeeds, and an expired CRL is signed again before it is served.
+- Certificate issuance, download, revocation and rollover are no longer open to anyone who reaches the port. With `ADMIN_TOKEN` set they need it, as every management route does; without it they are refused. The shipped `docker-compose.yml` publishes the port on `127.0.0.1` only.
+- The `.p12` download and `GET /api/mtls/crl` are sent with `Cache-Control: no-store`, so no browser or proxy keeps a copy of a bundle or of an old revocation list.
+- A passphrase file named in `MTLS_CA_KEY_PASSPHRASE_FILE` that cannot be read, or is empty, no longer leads to a certificate authority with plain keys. Creating or rolling over an authority is refused with 409 until the file is fixed; an authority whose keys are already plain keeps signing.
+- The iteration count and salt stored with an encrypted key are checked before the key is opened, so a damaged or altered value cannot stall the service or weaken the derivation.
+- A rollover writes the bundle that trusts both authorities before it saves the new one, and ending an overlap writes the bundle without the old authority before forgetting it. Either step fails with an error, and changes nothing, when the bundle cannot be written, instead of reporting success while Traefik trusts a different set of authorities. The upkeep runs again five minutes after a failure, and at the moment an overlap ends rather than up to six hours later.
+
+### Migration
+
+- **Set `ADMIN_TOKEN` to manage certificates.** Without it, creating, renewing or revoking certificates, changing mutual TLS settings and downloading a client certificate answer 403. With it, the UI asks for the token once per browser session, and a script must send it as `Authorization: Bearer <token>`. The shipped `docker-compose.yml` now requires `MM_ADMIN_TOKEN` and publishes the port on `127.0.0.1` only; Traefik reaches the service over the Docker network, so its provider endpoint does not change.
+
+- **To have revoked client certificates refused, switch the plugin's module.** Change the `mtlswhitelist` plugin's `moduleName` in Traefik's static configuration to `github.com/hhftechnology/mtlswhitelist` with version `v0.5.0`, and restart Traefik once. The plugin's name and settings stay the same. Until then a revoked certificate is still accepted, and the Mutual TLS tab says so and offers to switch it. No other build of the plugin is supported. That build reads `X-Forwarded-For` in an `ipRange` rule only from a proxy in the rule's `trustedProxies`, and refuses to load a rule group with no rules or a `header` rule with no headers, so check custom rules when switching. If you set the plugin's two-factor or external policy options by hand on your own middlewares, read the plugin's upgrade notes first, since v0.5.0 changes how they work.
+
+- **Set a passphrase to encrypt the mutual TLS authority's keys.** Set `MTLS_CA_KEY_PASSPHRASE_FILE` or `MTLS_CA_KEY_PASSPHRASE` and restart Middleware Manager; keys stored in plain text are encrypted at that start. Keep the passphrase with the database backup.
+
+## [5.0.0] - 2026-12-11
+
+### Added
+
 - `PROVIDER_TOKEN` protects the configuration Traefik polls. When it is set, `/api/traefik-config` and `/api/v1/traefik-config` answer only a request carrying `Authorization: Bearer <token>`, which Traefik's HTTP provider sends from its `headers` setting. Without it the endpoints stay open as before, and the service warns at start, and the Settings page shows a warning, when Pangolin's data source has a credential.
 - A rebuilt web UI on a vendored design system. Nine screens each have their own address: the dashboard, resources with a tab each for middlewares, service, router and security, middlewares, services, plugins, security (TLS, secure headers and mutual TLS), the Traefik live view and settings. Each works in light and dark and from the keyboard, shows loading, empty and error states, meets WCAG 2.2 AA contrast, and sorts every list by any column. A resource under Pangolin's own mutual TLS shows that on its security tab and offers no switch that would change it. With Pangolin as the data source, an installed plugin reads as in the static configuration and the plugins screen reminds you to restart Traefik after a change. The service templates that ship with this service are labelled as templates and can be edited.
 - The first screen is a dashboard. Under the manager's own counts and its data source it lays out Traefik as Traefik's dashboard does: its entry points, a block each for HTTP, TCP and UDP with a ring of how many routers, services and middlewares are fine, have warnings or have errors, the numbers in words beside each ring, then Traefik's features and providers. Every figure comes from the API the manager already has.
@@ -27,7 +56,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `/ready` reports whether the database answers and the active data source is reachable, naming each check, and returns 503 when one fails. `/health` now answers only whether the process is alive, so a locked database or an unreachable upstream no longer gets a working container restarted.
 - Releases are tagged when a pull request from `dev` or `dev-refactor` is merged into `main`. The minor number goes up by one (5.0.0 to 5.1.0) unless the pull request has a `release:major` or `release:patch` label, and the version written in the source is never undercut, so this release is 5.0.0. The image built on the tag is published under that version, reports it in `/api/version`, and gets a GitHub release whose notes list the merged pull requests.
 - `/api/version` reports the running release, commit, build time and Go version.
-- `/api/traefik-config/status` carries `warnings`: each override the configuration endpoint did not apply, with the resource, the router, a code (`pangolin_mtls`, `upstream_tls_options`, `router_without_tls`, `standalone_tls_option` or `name_in_use`) and the reason. With the Traefik API as the data source, mutual TLS and hardening are applied to a copied router only when the router Traefik already runs for that host names the same TLS option (`mm-mtls-verify@http` or `mm-tls-hardened@http`); otherwise the copy is left as it is with `standalone_tls_option`, because Traefik chooses a host's TLS options before router priority and two routers with different options would leave the host on Traefik's defaults with no client certificate requested.
+- `/api/traefik-config/status` carries `warnings`: each override the configuration endpoint did not apply, with the resource, the router, a code (`pangolin_mtls`, `upstream_tls_options`, `router_without_tls` or `name_in_use`) and the reason.
 - `/api/traefik-config/status` warns with `file_provider_reference`, naming the chain in `middleware`, about a chain member that names one of this service's middlewares with `@file` while `ENABLE_FILE_CONFIG` is off. Traefik finds no such middleware and drops every router that uses the chain. The reference is still served as written, since a file provider of your own may declare it (#93).
 - `PUT /api/security/post-quantum-only/enable` and `/disable` switch the TLS options this service creates to post-quantum key exchange only: TLS 1.3 with `X25519MLKEM768`, so a client that cannot do it is refused at the handshake. It is off by default, is reported as `post_quantum_only` by `/api/security/config`, and covers the file provider's mTLS option too. Pangolin's own TLS options are never changed. Checked against Traefik 3.6.25 and 3.8.2; a Traefik built with Go older than 1.24 does not know the name.
 - A data source can carry a bearer token. Pangolin requires one on `/api/v1/traefik-config` whenever its own `traefik.config_token` is set and answers 401 without it, so a self-hosted deployment behind that setting can now be read. The token, and basic-auth credentials, are applied by one code path shared by the configuration endpoint, the resource and service watchers and the connection test.
@@ -41,8 +70,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Client certificates record their serial number; those issued before this release get it from their stored certificate when the database is upgraded, and ones already revoked are added to the revocation list then.
-- Deleting a client certificate that has not expired revokes it first.
 - Revoking a client certificate says what it does. Traefik has no revocation list and the mTLS whitelist plugin lets any certificate signed by the authority through, so a revoked certificate still works until the authority is replaced. The answer, the confirmation in the UI and the README now say that, the answer carries `"enforced": false`, and a revoked certificate can no longer be downloaded (409).
 - A client certificate's detail is metadata only, like the list. The certificate itself leaves only in the download.
 - Middlewares of equal priority on a resource always run in the same order: the ones made here first, then those from other providers, each by name. They kept the order the database returned them in, which can change between builds.
@@ -206,19 +233,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Static file serving resolves every request path against the UI directory and refuses anything outside it, symlink targets included.
 
 - The CrowdSec template no longer trusts `X-Forwarded-For` from any address. It listed `0.0.0.0/0` in `forwardedHeadersTrustedIPs`, so any client could name the IP CrowdSec checked and walk past a ban. The setting is left out, with a comment to list only the proxies in front of Traefik.
-- A client certificate's private key is no longer stored outside its password-protected `.p12` bundle, and revoking a certificate erases that bundle. Keys stored by earlier builds of this release are cleared at start.
-- `GET /api/mtls/crl` never serves a CRL that may miss a revocation. After a signing fails it answers 404 until one succeeds, and an expired CRL is signed again before it is served.
-- Certificate issuance, download, revocation and rollover are no longer open to anyone who reaches the port. With `ADMIN_TOKEN` set they need it, as every management route does; without it they are refused. The shipped `docker-compose.yml` publishes the port on `127.0.0.1` only.
-- The `.p12` download and `GET /api/mtls/crl` are sent with `Cache-Control: no-store`, so no browser or proxy keeps a copy of a bundle or of an old revocation list.
-- A passphrase file named in `MTLS_CA_KEY_PASSPHRASE_FILE` that cannot be read, or is empty, no longer leads to a certificate authority with plain keys. Creating or rolling over an authority is refused with 409 until the file is fixed; an authority whose keys are already plain keeps signing.
-- The iteration count and salt stored with an encrypted key are checked before the key is opened, so a damaged or altered value cannot stall the service or weaken the derivation.
-- A rollover writes the bundle that trusts both authorities before it saves the new one, and ending an overlap writes the bundle without the old authority before forgetting it. Either step fails with an error, and changes nothing, when the bundle cannot be written, instead of reporting success while Traefik trusts a different set of authorities. The upkeep runs again five minutes after a failure, and at the moment an overlap ends rather than up to six hours later.
 
 ### Migration
 
 Upgrading from 4.x:
-
-- **Set `ADMIN_TOKEN` to manage certificates.** Without it, creating, renewing or revoking certificates, changing mutual TLS settings and downloading a client certificate answer 403. With it, the UI asks for the token once per browser session, and a script must send it as `Authorization: Bearer <token>`. The shipped `docker-compose.yml` now requires `MM_ADMIN_TOKEN` and publishes the port on `127.0.0.1` only; Traefik reaches the service over the Docker network, so its provider endpoint does not change.
 
 - **The Traefik static configuration path must be a `.yml` or `.yaml` file.** A `.toml` path was accepted but read and written as YAML, so a plugin change broke a TOML file. Point `TRAEFIK_STATIC_CONFIG_PATH` at a YAML file.
 - **`PROVIDER_TOKEN` is optional.** Set it, and add the same value to Traefik's HTTP provider as `headers: Authorization: "Bearer <token>"`, to keep the configuration endpoint for Traefik alone.
@@ -237,7 +255,6 @@ Upgrading from 4.x:
 - **Each client certificate bundle can be downloaded only once.** A certificate made in 4.x keeps its bundle until its first download under 5.0.0, then the bundle and its private key are removed. Download any bundle you still need once and keep the file; to replace a lost one, create a new client certificate.
 - **The shipped templates need Traefik v3.2 or later.** They were loaded on Traefik v3.2, v3.3, v3.4, v3.6 and v3.8.2 with the CrowdSec bouncer v1.8.4, geoblock v0.3.9, mtlswhitelist v0.4.2 and badger v1.8.0 plugins; the README's example configuration names those versions.
 - **A templates file in `CONFIG_DIR` is now read.** If the folder holds a `templates.yaml` or `templates_services.yaml` an earlier release wrote, its entries are used for templates not yet stored, and the Compress and In-Flight Request entries in it are repaired after loading. Remove the file to have the shipped copy written in its place.
-- **To have revoked client certificates refused, switch the plugin's module.** Change the `mtlswhitelist` plugin's `moduleName` in Traefik's static configuration to `github.com/hhftechnology/mtlswhitelist` with version `v0.5.0`, and restart Traefik once. The plugin's name and settings stay the same. Until then a revoked certificate is still accepted, and the Mutual TLS tab says so and offers to switch it. No other build of the plugin is supported. That build reads `X-Forwarded-For` in an `ipRange` rule only from a proxy in the rule's `trustedProxies`, and refuses to load a rule group with no rules or a `header` rule with no headers, so check custom rules when switching. If you set the plugin's two-factor or external policy options by hand on your own middlewares, read the plugin's upgrade notes first, since v0.5.0 changes how they work.
-- **Set a passphrase to encrypt the mutual TLS authority's keys.** Set `MTLS_CA_KEY_PASSPHRASE_FILE` or `MTLS_CA_KEY_PASSPHRASE` and restart Middleware Manager; keys stored in plain text are encrypted at that start. Keep the passphrase with the database backup.
 
+[5.1.0]: https://github.com/hhftechnology/middleware-manager/compare/v5.0.0...v5.1.0
 [5.0.0]: https://github.com/hhftechnology/middleware-manager/compare/v4.5.0...v5.0.0
