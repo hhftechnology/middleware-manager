@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/hhftechnology/middleware-manager/database"
 	"github.com/hhftechnology/middleware-manager/internal/logging"
@@ -80,7 +81,15 @@ func (cp *ConfigProxy) loadGlobalMTLSConfig() (*mtlsConfigData, error) {
 //
 // postQuantumOnly makes the option it sets accept only post-quantum key
 // exchange. It changes this service's options only, never the upstream's.
-func (cp *ConfigProxy) applyRouterTLS(config *ProxiedTraefikConfig, state *mergeState, resource *resourceData, routerKey string, router map[string]interface{}, mtlsCfg *mtlsConfigData, postQuantumOnly bool) []string {
+//
+// standalone says the router is this service's copy of a router another
+// provider runs. The original keeps serving the same host, and Traefik picks
+// a host's TLS options during the handshake, before router priority counts:
+// when the two routers name different options, Traefik uses its default
+// options for the host and asks for no client certificate at all. So the
+// copy is given this service's option only when the original already names
+// it, and is left alone with a warning otherwise.
+func (cp *ConfigProxy) applyRouterTLS(config *ProxiedTraefikConfig, state *mergeState, resource *resourceData, routerKey string, router map[string]interface{}, mtlsCfg *mtlsConfigData, postQuantumOnly, standalone bool) []string {
 	state.notePangolinMTLS(config, resource.ID, router)
 	wantMTLS := resource.MTLSEnabled && mtlsCfg != nil
 	// Hardened TLS applies when mTLS does not, because the mTLS option is
@@ -88,6 +97,19 @@ func (cp *ConfigProxy) applyRouterTLS(config *ProxiedTraefikConfig, state *merge
 	wantHardening := resource.TLSHardeningEnabled && !resource.MTLSEnabled
 	if !wantMTLS && !wantHardening {
 		return nil
+	}
+	if standalone {
+		want := tlsHardenedOption
+		if wantMTLS {
+			want = mtlsVerifyOption
+		}
+		if message := standaloneTLSConflict(router, want); message != "" {
+			state.warn(ProxyWarning{ResourceID: resource.ID, Router: routerKey, Code: warnStandaloneTLS, Message: message})
+			return nil
+		}
+		// The original names this option, served by this provider: the copy
+		// names it the same way, so both routers agree.
+		router["tls"].(map[string]interface{})["options"] = want
 	}
 	if code, message := state.routerTLSBlock(config, router); code != "" {
 		state.warn(ProxyWarning{ResourceID: resource.ID, Router: routerKey, Code: code, Message: message})
@@ -120,6 +142,27 @@ func (cp *ConfigProxy) applyRouterTLS(config *ProxiedTraefikConfig, state *merge
 	state.add(config.HTTP.Middlewares, objectKindMiddleware, name, resource.ID, entry)
 	tlsConfig["options"] = mtlsVerifyOption
 	return []string{name}
+}
+
+// standaloneTLSConflict says why the copy of a router may not take the TLS
+// option want, or returns "" when the original router, whose options the
+// copy carries, already names that option of this service's.
+func standaloneTLSConflict(router map[string]interface{}, want string) string {
+	tlsConfig, ok := router["tls"].(map[string]interface{})
+	if !ok {
+		// routerTLSBlock explains a router without TLS.
+		return ""
+	}
+	current, _ := tlsConfig["options"].(string)
+	base, provider, _ := strings.Cut(current, "@")
+	if base == want && (provider == "" || provider == httpProviderName) {
+		return ""
+	}
+	shown := "Traefik's default TLS options"
+	if base != "" && base != defaultTLSOption {
+		shown = fmt.Sprintf("the TLS option %q", current)
+	}
+	return fmt.Sprintf("The router Traefik already runs for this host uses %s. Traefik chooses a host's TLS options before router priority counts, so a copy with different options makes Traefik fall back to its defaults and ask for no client certificate. Set tls.options to %q on that router, and this setting applies at the next refresh.", shown, want+"@"+httpProviderName)
 }
 
 // mtlsVerifyOptions asks a client for a certificate signed by the configured

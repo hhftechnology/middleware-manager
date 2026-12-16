@@ -499,3 +499,108 @@ func TestResourceChangesItsRouter(t *testing.T) {
 		})
 	}
 }
+
+// TestStandaloneTLSOption covers the TLS option of a standalone copy. Traefik
+// picks a host's TLS options during the handshake, before router priority
+// counts, so a copy that names other options than the router it copies makes
+// Traefik use its defaults for the host and ask for no client certificate.
+// The copy takes this service's option only when the original names it.
+func TestStandaloneTLSOption(t *testing.T) {
+	const (
+		globalMTLS = `UPDATE mtls_config SET enabled = 1, ca_cert_path = '/certs/ca.crt' WHERE id = 1`
+		mtlsRes    = `UPDATE resources SET mtls_enabled = 1 WHERE id = 'res-1'`
+		hardenRes  = `UPDATE resources SET tls_hardening_enabled = 1 WHERE id = 'res-1'`
+	)
+	withOptions := func(options string) string {
+		return strings.Replace(runningRoutersJSON, `"options":"modern"`, options, 1)
+	}
+	tests := []struct {
+		name        string
+		routers     string
+		statements  []string
+		wantOption  string
+		wantWarning string
+	}{
+		{
+			name:        "an original with its own option keeps the copy off mTLS",
+			routers:     runningRoutersJSON,
+			statements:  []string{globalMTLS, mtlsRes},
+			wantWarning: `the TLS option "modern@docker"`,
+		},
+		{
+			name:        "an original on Traefik's default options keeps the copy off mTLS",
+			routers:     withOptions(`"options":"default"`),
+			statements:  []string{globalMTLS, mtlsRes},
+			wantWarning: "Traefik's default TLS options",
+		},
+		{
+			name:        "an original with no options keeps the copy off hardening",
+			routers:     strings.Replace(runningRoutersJSON, `,"options":"modern"`, "", 1),
+			statements:  []string{hardenRes},
+			wantWarning: "Traefik's default TLS options",
+		},
+		{
+			name:       "an original that names this service's mTLS option gets it on the copy",
+			routers:    withOptions(`"options":"mm-mtls-verify@http"`),
+			statements: []string{globalMTLS, mtlsRes},
+			wantOption: mtlsVerifyOption,
+		},
+		{
+			name:       "an original that names the hardened option gets it on the copy",
+			routers:    withOptions(`"options":"mm-tls-hardened@http"`),
+			statements: []string{hardenRes},
+			wantOption: tlsHardenedOption,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newStandaloneFixture(t, tt.routers)
+			f.addResource(t, "res-1", "whoami", "app.example.com", 10)
+			f.assign(t, "res-1", "mw-crowdsec")
+			for _, statement := range tt.statements {
+				mustExec(t, f.db, statement)
+			}
+
+			config, err := f.cp.GetMergedConfig(context.Background())
+			if err != nil {
+				t.Fatalf("GetMergedConfig() = %v", err)
+			}
+			copied := routerJSON(t, config.HTTP.Routers["whoami-auth"])
+			tlsConfig, _ := copied["tls"].(map[string]interface{})
+			option, _ := tlsConfig["options"].(string)
+			middlewares, _ := json.Marshal(copied["middlewares"])
+
+			var warning *ProxyWarning
+			for _, w := range f.cp.Warnings() {
+				if w.Code == warnStandaloneTLS {
+					w := w
+					warning = &w
+				}
+			}
+			if tt.wantWarning != "" {
+				if warning == nil {
+					t.Fatalf("no %s warning; warnings = %+v", warnStandaloneTLS, f.cp.Warnings())
+				}
+				if warning.ResourceID != "res-1" || !strings.Contains(warning.Message, tt.wantWarning) {
+					t.Errorf("warning = %+v, want one for res-1 naming %s", *warning, tt.wantWarning)
+				}
+				if option == mtlsVerifyOption || option == tlsHardenedOption {
+					t.Errorf("the copy names %s, which would clash with the original", option)
+				}
+				if strings.Contains(string(middlewares), "mtlsauth") {
+					t.Errorf("the copy has an mTLS middleware it cannot enforce: %s", middlewares)
+				}
+				return
+			}
+			if warning != nil {
+				t.Errorf("unexpected warning %+v", *warning)
+			}
+			if option != tt.wantOption {
+				t.Errorf("the copy's TLS option = %q, want %q", option, tt.wantOption)
+			}
+			if tt.wantOption == mtlsVerifyOption && !strings.Contains(string(middlewares), "mtlsauth") {
+				t.Errorf("the copy has no mTLS middleware: %s", middlewares)
+			}
+		})
+	}
+}

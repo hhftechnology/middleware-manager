@@ -754,6 +754,7 @@ Keeping certificates safe:
   - `pangolin_mtls`: Pangolin's own mutual TLS covers the resource, so Middleware Manager leaves its TLS as Pangolin set it.
   - `upstream_tls_options`: Pangolin already chose TLS options for the router.
   - `router_without_tls`: the router does not use TLS, so there is nothing to harden.
+  - `standalone_tls_option`: with the Traefik API as the data source, the router Traefik already runs for the host names other TLS options than mutual TLS or hardening needs. Traefik picks a host's TLS options before router priority counts, so different options on the copy would make it fall back to its defaults and ask for no client certificate. Set `tls.options` on that router to `mm-mtls-verify@http` (or `mm-tls-hardened@http`) and the setting applies at the next refresh.
   - `name_in_use`: Pangolin already declares an object with that name.
   - `file_provider_reference`: a chain names a member with `@file` while file output is off.
 - **Traefik logs a provider error.** Check that Traefik can reach the endpoint in its HTTP provider, and that `/ready` on Middleware Manager answers 200.
