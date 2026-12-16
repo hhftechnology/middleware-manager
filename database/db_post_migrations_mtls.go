@@ -32,39 +32,9 @@ func backfillMTLSSerials(tx *sql.Tx, added map[string]bool) error {
 	if !added["serial"] {
 		return nil
 	}
-	rows, err := tx.Query(`SELECT id, name, cert, expiry, revoked, revoked_at FROM mtls_clients`)
+	clients, err := readMTLSClientsForBackfill(tx)
 	if err != nil {
-		return fmt.Errorf("failed to read client certificates: %w", err)
-	}
-	type client struct {
-		id, name, serial, issuer string
-		expiry, revokedAt        sql.NullTime
-		revoked                  bool
-	}
-	var clients []client
-	for rows.Next() {
-		var c client
-		var cert string
-		var revoked int
-		if err := rows.Scan(&c.id, &c.name, &cert, &c.expiry, &revoked, &c.revokedAt); err != nil {
-			rows.Close()
-			return fmt.Errorf("failed to read a client certificate: %w", err)
-		}
-		c.revoked = revoked == 1
-		parsed, err := parseCertificatePEM(cert)
-		if err != nil {
-			// Kept without a serial: it cannot be listed, and the log says
-			// which client it is.
-			slog.Warn("a client certificate could not be read, so its serial number is not recorded", "client", c.name, "error", err)
-		} else {
-			c.serial = parsed.SerialNumber.String()
-			c.issuer = hex.EncodeToString(parsed.RawIssuer)
-		}
-		clients = append(clients, c)
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("failed to read client certificates: %w", err)
+		return err
 	}
 	if len(clients) > 0 {
 		slog.Info("database upgraded: client certificates now record their serial numbers, and revoked ones are listed for Traefik to refuse", "clients", len(clients))
@@ -115,4 +85,46 @@ func parseCertificatePEM(data string) (*x509.Certificate, error) {
 		return nil, fmt.Errorf("no PEM certificate")
 	}
 	return x509.ParseCertificate(block.Bytes)
+}
+
+// mtlsBackfillClient is one stored client certificate, read for the serial
+// number backfill.
+type mtlsBackfillClient struct {
+	id, name, serial, issuer string
+	expiry, revokedAt        sql.NullTime
+	revoked                  bool
+}
+
+// readMTLSClientsForBackfill reads every stored client certificate and works
+// out its serial number and issuer.
+func readMTLSClientsForBackfill(tx *sql.Tx) ([]mtlsBackfillClient, error) {
+	rows, err := tx.Query(`SELECT id, name, cert, expiry, revoked, revoked_at FROM mtls_clients`)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read client certificates: %w", err)
+	}
+	defer rows.Close()
+	var clients []mtlsBackfillClient
+	for rows.Next() {
+		var c mtlsBackfillClient
+		var cert string
+		var revoked int
+		if err := rows.Scan(&c.id, &c.name, &cert, &c.expiry, &revoked, &c.revokedAt); err != nil {
+			return nil, fmt.Errorf("failed to read a client certificate: %w", err)
+		}
+		c.revoked = revoked == 1
+		parsed, err := parseCertificatePEM(cert)
+		if err != nil {
+			// Kept without a serial: it cannot be listed, and the log says
+			// which client it is.
+			slog.Warn("a client certificate could not be read, so its serial number is not recorded", "client", c.name, "error", err)
+		} else {
+			c.serial = parsed.SerialNumber.String()
+			c.issuer = hex.EncodeToString(parsed.RawIssuer)
+		}
+		clients = append(clients, c)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to read client certificates: %w", err)
+	}
+	return clients, nil
 }

@@ -101,7 +101,7 @@ func TestCAReadsReportADatabaseThatFails(t *testing.T) {
 	}
 
 	// Then the database is closed.
-	if err := db.DB.Close(); err != nil {
+	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := cg.GetConfig(); err == nil {
