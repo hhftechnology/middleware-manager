@@ -853,5 +853,5 @@ func trustBundleOf(t *testing.T, db rowScanner) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return state.trustBundle(time.Now())
+	return state.trustBundle()
 }

@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/hhftechnology/middleware-manager/models"
+	"github.com/hhftechnology/middleware-manager/util"
 )
 
 // maxUpstreamResponse caps a response this service reads from Pangolin,
@@ -81,9 +82,26 @@ func NewHTTPClient(config HTTPClientConfig) *http.Client {
 	}
 
 	return &http.Client{
-		Transport: transport,
-		Timeout:   config.Timeout,
+		Transport:     transport,
+		Timeout:       config.Timeout,
+		CheckRedirect: credentialRedirectPolicy,
 	}
+}
+
+// maxRedirects is Go's own default limit, kept when the policy is set.
+const maxRedirects = 10
+
+// credentialRedirectPolicy refuses a redirect that would carry credentials
+// somewhere they are not sent in the first place: Go forwards Authorization
+// to the same host even when the redirect drops from https to http.
+func credentialRedirectPolicy(req *http.Request, via []*http.Request) error {
+	if len(via) >= maxRedirects {
+		return fmt.Errorf("stopped after %d redirects", maxRedirects)
+	}
+	if req.Header.Get("Authorization") != "" && !util.CredentialsSafeOver(req.URL) {
+		return fmt.Errorf("the redirect to %s was not followed: credentials are not sent over plain http to it", req.URL.Hostname())
+	}
+	return nil
 }
 
 // HTTPClientWithTimeout returns a client with custom timeout
@@ -91,8 +109,9 @@ func NewHTTPClient(config HTTPClientConfig) *http.Client {
 func HTTPClientWithTimeout(timeout time.Duration) *http.Client {
 	client := GetHTTPClient()
 	return &http.Client{
-		Transport: client.Transport,
-		Timeout:   timeout,
+		Transport:     client.Transport,
+		Timeout:       timeout,
+		CheckRedirect: client.CheckRedirect,
 	}
 }
 

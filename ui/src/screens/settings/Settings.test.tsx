@@ -74,6 +74,30 @@ describe('Settings', () => {
     ])
   })
 
+  it('removes a saved token only when asked', async () => {
+    const { user, server } = renderApp('/settings', {
+      'GET /api/datasource': twoSources,
+      'PUT /api/datasource/traefik': { body: {} },
+    })
+    const form = await screen.findByRole('form', { name: 'Traefik connection' })
+    await user.click(within(form).getByRole('checkbox', { name: /Remove the saved token/ }))
+    await user.click(within(form).getByRole('button', { name: 'Save Traefik settings' }))
+    expect(await screen.findByText('Traefik settings saved')).toBeInTheDocument()
+    expect(server.writes()).toEqual([
+      {
+        method: 'PUT',
+        path: '/api/datasource/traefik',
+        body: {
+          type: 'traefik',
+          url: 'http://traefik:8080',
+          basic_auth: { username: '', password: '' },
+          bearer_token: '',
+          clear_bearer_token: true,
+        },
+      },
+    ])
+  })
+
   it('switches to the other source', async () => {
     const { user, server } = renderApp('/settings', {
       'GET /api/datasource': twoSources,

@@ -585,7 +585,7 @@ func (cg *CertGenerator) UpdateCertsBasePath(ctx context.Context, basePath strin
 	if err != nil {
 		return "", err
 	}
-	certPath, err := cg.writeCA(dir, []byte(state.trustBundle(time.Now())))
+	certPath, err := cg.writeCA(dir, []byte(state.trustBundle()))
 	if err != nil {
 		return "", fmt.Errorf("the CA certificate could not be written under the new folder, so the folder was not changed: %w", err)
 	}

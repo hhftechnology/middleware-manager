@@ -86,12 +86,15 @@ func (s *caState) overlapActive(now time.Time) bool {
 }
 
 // trustBundle is the PEM Traefik is pointed at: the root, the issuing CA and,
-// during a rollover's overlap, the CA it replaced. Go treats every
-// certificate in the file as trusted, so a client certificate signed by any
-// of them is accepted, whether or not the device sends its intermediate.
-func (s *caState) trustBundle(now time.Time) string {
+// until the end of a rollover's overlap is saved, the CA it replaced. Go
+// treats every certificate in the file as trusted, so a client certificate
+// signed by any of them is accepted, whether or not the device sends its
+// intermediate. The replaced CA leaves only through endOverlapLocked, which
+// writes the bundle without it in the same change that forgets it, so the
+// file and the saved state never disagree.
+func (s *caState) trustBundle() string {
 	bundle := caBundle(s.rootPEM, s.issuerPEM)
-	if s.overlapActive(now) {
+	if s.retirementPending() {
 		bundle += s.prevPEM
 	}
 	return bundle
@@ -157,7 +160,7 @@ func (cg *CertGenerator) publishTrustLocked() error {
 	if err != nil {
 		return fmt.Errorf("%w: %w", errTrustNotSaved, err)
 	}
-	return cg.writeTrustLocked(state, state.trustBundle(time.Now()))
+	return cg.writeTrustLocked(state, state.trustBundle())
 }
 
 // errTrustNotSaved marks a failure to read or save the CA in the database,
@@ -243,6 +246,12 @@ func (cg *CertGenerator) RolloverCA(req models.RolloverCARequest) (*models.MTLSC
 		return nil, err
 	}
 
+	// The settings the rollover leaves alone, read before it, so a reply
+	// that cannot read them back afterwards still reports them as they are.
+	before, beforeErr := cg.GetConfig()
+	if beforeErr != nil {
+		before = nil
+	}
 	now := time.Now()
 	until := now.AddDate(0, 0, req.OverlapDays)
 	notAfter := pair.notAfter
@@ -289,25 +298,32 @@ func (cg *CertGenerator) RolloverCA(req models.RolloverCARequest) (*models.MTLSC
 		// The rollover is saved, so it is not reported as failed: retrying
 		// would only be refused as a rollover already running.
 		slog.Warn("the mTLS CA was rolled over, but its settings could not be read back", "error", err)
-		return rolledOverConfig(pair, notAfter, certPath, until, current, now), nil
+		return rolledOverConfig(before, pair, notAfter, certPath, until, current, now), nil
 	}
 	return config, nil
 }
 
 // rolledOverConfig describes a rollover from the values it saved, for when
-// they cannot be read back.
-func rolledOverConfig(pair *caPair, notAfter time.Time, certPath string, until time.Time, previous *caState, now time.Time) *models.MTLSConfig {
-	config := &models.MTLSConfig{
-		ID:              1,
-		HasCA:           true,
-		CACertPath:      certPath,
-		CASubject:       pair.subject,
-		CAExpiry:        &notAfter,
-		CertsBasePath:   previous.basePath,
-		Layout:          "intermediate",
-		PreviousCAUntil: &until,
-		UpdatedAt:       now,
+// they cannot be read back. before holds the settings read just before the
+// rollover, which it does not change, such as whether mTLS is on; it is nil
+// when they could not be read either.
+func rolledOverConfig(before *models.MTLSConfig, pair *caPair, notAfter time.Time, certPath string, until time.Time, previous *caState, now time.Time) *models.MTLSConfig {
+	config := &models.MTLSConfig{ID: 1, CertsBasePath: previous.basePath}
+	if before != nil {
+		copied := *before
+		config = &copied
 	}
+	config.HasCA = true
+	config.CACert = ""
+	config.CACertPath = certPath
+	config.CASubject = pair.subject
+	config.CAExpiry = &notAfter
+	config.Layout = "intermediate"
+	config.PreviousCAUntil = &until
+	config.UpdatedAt = now
+	config.IssuerExpiry = nil
+	config.PreviousCASubject = ""
+	config.PreviousCAFingerprint = ""
 	if issuer, err := parseCertPEM(string(pair.issuerPEM)); err == nil {
 		issuerExpiry := issuer.NotAfter
 		config.IssuerExpiry = &issuerExpiry

@@ -120,7 +120,7 @@ docker compose restart traefik
 
 Open `http://<host>:3456`. Your Pangolin resources appear under **Resources** within 30 seconds. Choose one, add **Rate Limit** on its **Middlewares** tab, and Traefik applies it within five seconds.
 
-> **Keep port 3456 private.** Set `ADMIN_TOKEN`, so the UI and the API ask for it. Without it anyone who can reach the port can change what Traefik serves. Either way, put the service on the same Docker network as Traefik, publish the port only on `127.0.0.1` as the examples do, and reach it through an SSH tunnel or a VPN. Traefik reads its configuration over the Docker network, so publishing the port on `127.0.0.1` does not affect it. If you route the UI through Traefik, put an authentication middleware in front of it too.
+> **Keep port 3456 private.** Set `ADMIN_TOKEN`, so the UI and the API ask for it. Without it anyone who can reach the port can change what Traefik serves. Either way, put the service on the same Docker network as Traefik, publish the port only on `127.0.0.1` as the examples do, and reach it through an SSH tunnel. For a VPN, publish it on the host's VPN address instead, such as `10.8.0.1:3456:3456`, since a VPN client cannot reach `127.0.0.1`; SECURITY.md has the details. Traefik reads its configuration over the Docker network, so publishing the port on `127.0.0.1` does not affect it. If you route the UI through Traefik, put an authentication middleware in front of it too.
 
 <details>
 <summary><b>Before you start: what you need</b></summary>

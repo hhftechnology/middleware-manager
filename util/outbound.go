@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"strings"
 )
@@ -145,8 +146,14 @@ func CredentialsSafeOver(u *url.URL) bool {
 	if host == "" {
 		return false
 	}
-	if ip := net.ParseIP(host); ip != nil {
-		return ip.IsLoopback() || ip.IsPrivate()
+	// netip reads an IPv6 address with a zone too, which net.ParseIP does
+	// not, so a zoned public address is not mistaken for a name with no dot.
+	if addr, err := netip.ParseAddr(host); err == nil {
+		addr = addr.Unmap()
+		return addr.IsLoopback() || addr.IsPrivate()
+	}
+	if strings.Contains(host, ":") {
+		return false // an address that could not be read
 	}
 	return host == "localhost" || strings.HasSuffix(host, ".localhost") || !strings.Contains(host, ".")
 }

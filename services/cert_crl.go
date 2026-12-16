@@ -152,7 +152,9 @@ func (cg *CertGenerator) refreshCRLLocked() (err error) {
 		return fmt.Errorf("the CRL was not signed: %w", err)
 	}
 	issuers := []crlIssuer{{issuerCert, signer}}
-	if state.overlapActive(now) && state.prevKey != "" {
+	// The replaced CA's CRL is kept for as long as the bundle trusts it,
+	// which is until the end of its overlap is saved, not just its deadline.
+	if state.retirementPending() && state.prevKey != "" {
 		prevCert, err := state.previousIssuer()
 		if err != nil {
 			// Its clients are still refused through the middleware's list;

@@ -427,7 +427,7 @@ func rollover(t *testing.T, cg *CertGenerator) *models.MTLSConfig {
 }
 
 func TestReplacedCAStaysPreviousUntilItsRetirementIsSaved(t *testing.T) {
-	cg, db, _ := newCA(t, "")
+	cg, db, base := newCA(t, "")
 	old := issue(t, cg, "old")
 	rollover(t, cg)
 	// The deadline passes, but upkeep has not saved the change yet.
@@ -447,6 +447,20 @@ func TestReplacedCAStaysPreviousUntilItsRetirementIsSaved(t *testing.T) {
 	}
 	if config.PreviousCAUntil == nil || config.PreviousCAFingerprint == "" {
 		t.Errorf("the replaced CA is not shown while it is still trusted: %+v", config)
+	}
+	// Its trust and its CRL stay until the retirement is saved.
+	state, err := loadCAState(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(state.trustBundle(), state.prevPEM) {
+		t.Error("a bundle written now would drop the replaced CA before its retirement is saved")
+	}
+	if err := cg.RevokeClient(old.ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(base, "ca", previousCRLFileName)); err != nil {
+		t.Errorf("the replaced CA's CRL was not written while it is still trusted: %v", err)
 	}
 	if err := cg.EndCAOverlap(""); err != nil {
 		t.Fatal(err)
@@ -546,9 +560,17 @@ func TestRolledOverConfigDescribesTheSavedRollover(t *testing.T) {
 	}
 	now := time.Now()
 	until := now.Add(24 * time.Hour)
-	config := rolledOverConfig(pair, pair.notAfter, "ca/x.crt", until, state, now)
-	if !config.HasCA || config.CASubject != pair.subject || config.IssuerExpiry == nil ||
-		config.PreviousCAUntil == nil || config.PreviousCASubject == "" || config.PreviousCAFingerprint == "" {
-		t.Errorf("rolledOverConfig() = %+v, want the saved rollover described", config)
+	for _, before := range []*models.MTLSConfig{nil, {ID: 1, Enabled: true, CertsBasePath: "certs", RevokedCount: 2, KeyProtection: KeyProtectionEncrypted}} {
+		config := rolledOverConfig(before, pair, pair.notAfter, "ca/x.crt", until, state, now)
+		if !config.HasCA || config.CASubject != pair.subject || config.IssuerExpiry == nil ||
+			config.PreviousCAUntil == nil || config.PreviousCASubject == "" || config.PreviousCAFingerprint == "" {
+			t.Errorf("rolledOverConfig() = %+v, want the saved rollover described", config)
+		}
+		if before != nil && (!config.Enabled || config.RevokedCount != 2 || config.KeyProtection != KeyProtectionEncrypted) {
+			t.Errorf("rolledOverConfig() = %+v, want the settings the rollover left alone kept", config)
+		}
+		if before != nil && before.CASubject != "" {
+			t.Error("rolledOverConfig() changed the settings it was given")
+		}
 	}
 }

@@ -45,8 +45,13 @@ tracked in issue #115.
 Deploy accordingly:
 
 - Publish port `3456` on `127.0.0.1` only, as the shipped `docker-compose.yml`
-  does, and reach it through an SSH tunnel or a VPN. Traefik reads its
-  configuration over the Docker network and does not need the published port.
+  does, and reach it through an SSH tunnel, for example
+  `ssh -L 3456:127.0.0.1:3456 you@host`, then open `http://localhost:3456`.
+  A VPN client cannot reach a port published on `127.0.0.1`. To use a VPN,
+  publish the port on the host's VPN address instead, such as
+  `"10.8.0.1:3456:3456"` for WireGuard or the host's `100.x` address for
+  Tailscale, so only VPN peers reach it. Traefik reads its configuration over
+  the Docker network and does not need the published port.
   Do not publish the port to the public internet, and do not expose it through
   a Traefik router without putting an authentication middleware in front of it.
 - Keep it on a trusted network segment, or behind a VPN, an identity-aware proxy
