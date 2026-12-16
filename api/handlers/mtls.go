@@ -186,6 +186,10 @@ func (h *MTLSHandler) CreateClient(w http.ResponseWriter, r *http.Request) {
 		ResponseWithErrorFor(w, r, http.StatusConflict, caKeyUnavailable, err)
 		return
 	}
+	if errors.Is(err, services.ErrIssuerExpired) {
+		ResponseWithErrorFor(w, r, http.StatusConflict, "The certificate authority that signs client certificates has expired. Replace it before creating client certificates.", err)
+		return
+	}
 	if errors.Is(err, services.ErrCAChanged) {
 		ResponseWithErrorFor(w, r, http.StatusConflict, "The certificate authority was replaced while the certificate was being made. Create it again to have it signed by the new one.", err)
 		return
@@ -259,10 +263,11 @@ func (h *MTLSHandler) DownloadClientP12(w http.ResponseWriter, r *http.Request) 
 // RevokeClient revokes a client certificate. Its serial number goes into the
 // mtlswhitelist middleware's revoked list and into the CRL. Only HHF
 // Technology's build of the plugin reads that list: the upstream plugin
-// ignores it and lets the certificate through. So the answer says whether
+// ignores it and lets the certificate through. So supported says whether
 // Traefik's static configuration loads the HHF build, and enforced is true
-// only then, so that nobody takes the mark for a lock-out when it is not one.
-// state is what Traefik's API says at that moment, which is usually pending:
+// only when Traefik's API confirms that every revocation is loaded, so that
+// nobody takes the mark for a lock-out when it is not one. state is what
+// Traefik's API says at that moment, which is usually pending:
 // GET /api/mtls/revocation says when Traefik has loaded it.
 func (h *MTLSHandler) RevokeClient(w http.ResponseWriter, r *http.Request) {
 	id, ok := validParam(w, r, "id", "The client id")
@@ -280,17 +285,18 @@ func (h *MTLSHandler) RevokeClient(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	enforced := h.pluginEnforcesRevocation()
+	supported := h.pluginEnforcesRevocation()
 	status := h.revocationStatus(r.Context())
 	message := RevokedEnforced
-	if !enforced {
+	if !supported {
 		message = RevokedNotEnforced
 	}
 	httpjson.Write(w, http.StatusOK, map[string]interface{}{
-		"message":  message,
-		"id":       id,
-		"enforced": enforced,
-		"state":    status.State,
+		"message":   message,
+		"id":        id,
+		"supported": supported,
+		"enforced":  status.State == services.RevocationEnforced,
+		"state":     status.State,
 	})
 }
 
@@ -360,11 +366,24 @@ func (h *MTLSHandler) RolloverCA(w http.ResponseWriter, r *http.Request) {
 	httpjson.Write(w, http.StatusOK, config)
 }
 
-// EndCAOverlap stops trusting the CA a rollover replaced.
+// EndCAOverlap stops trusting the CA a rollover replaced. The request names
+// the replaced CA by the fingerprint the page showed, so a confirmation made
+// before another rollover cannot end that later one's overlap.
 func (h *MTLSHandler) EndCAOverlap(w http.ResponseWriter, r *http.Request) {
-	err := h.CertGenerator.EndCAOverlap()
+	var req struct {
+		PreviousCAFingerprint string `json:"previous_ca_fingerprint"`
+	}
+	if err := httpjson.Decode(r, &req); err != nil {
+		ResponseWithErrorFor(w, r, http.StatusBadRequest, "The request body is not valid.", err)
+		return
+	}
+	if strings.TrimSpace(req.PreviousCAFingerprint) == "" {
+		ResponseWithErrorFor(w, r, http.StatusBadRequest, "Say which certificate authority to stop trusting by its previous_ca_fingerprint.", nil)
+		return
+	}
+	err := h.CertGenerator.EndCAOverlap(strings.TrimSpace(req.PreviousCAFingerprint))
 	if errors.Is(err, services.ErrOverlapChanged) {
-		ResponseWithErrorFor(w, r, http.StatusConflict, "The certificate authorities changed while the overlap was being ended, so nothing was changed. Reload the page and check them again.", err)
+		ResponseWithErrorFor(w, r, http.StatusConflict, "The certificate authorities changed since this page was loaded, so nothing was changed. Reload the page and check them again.", err)
 		return
 	}
 	if err != nil {

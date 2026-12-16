@@ -29,6 +29,9 @@ type MTLSConfig struct {
 	// replaced, which Traefik keeps trusting until PreviousCAUntil.
 	PreviousCASubject string     `json:"previous_ca_subject,omitempty"`
 	PreviousCAUntil   *time.Time `json:"previous_ca_until,omitempty"`
+	// PreviousCAFingerprint is the hex SHA-256 of the replaced issuing CA. A
+	// request to end the overlap names it, so a stale one changes nothing.
+	PreviousCAFingerprint string `json:"previous_ca_fingerprint,omitempty"`
 	// RevokedCount is how many unexpired certificates Traefik is told to refuse.
 	RevokedCount int       `json:"revoked_count"`
 	CreatedAt    time.Time `json:"created_at"`

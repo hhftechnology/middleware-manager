@@ -1,8 +1,10 @@
 package services
 
 import (
+	"crypto/sha256"
 	"crypto/x509"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -34,7 +36,7 @@ var ErrCAChanged = errors.New("the certificate authority changed while the certi
 
 // ErrOverlapChanged is returned when the CAs changed while an overlap was
 // being ended, so it was left as it is.
-var ErrOverlapChanged = errors.New("the certificate authorities changed while the overlap was being ended; nothing was changed")
+var ErrOverlapChanged = errors.New("the certificate authorities changed since the overlap was shown or while it was being ended; nothing was changed")
 
 // ErrNoCA is returned when an action needs a CA and none is configured.
 var ErrNoCA = errors.New("CA not configured - please create a CA first")
@@ -114,12 +116,38 @@ func (s *caState) clientCAStatus(certPEM string, now time.Time) string {
 	if issuer, err := parseCertPEM(s.issuerPEM); err == nil && cert.CheckSignatureFrom(issuer) == nil {
 		return CAStatusCurrent
 	}
-	if s.overlapActive(now) {
+	// The replaced CA's clients stay "previous" until the change that stops
+	// trusting it is saved, even after its deadline: until then the bundle
+	// Traefik reads still trusts it.
+	if s.retirementPending() {
 		if issuer, err := s.previousIssuer(); err == nil && cert.CheckSignatureFrom(issuer) == nil {
 			return CAStatusPrevious
 		}
 	}
 	return CAStatusRetired
+}
+
+// retirementPending reports whether a replaced CA is still saved, so the
+// trust Traefik was last given still includes it. It stays true past the
+// deadline until upkeep saves the change that ends the overlap.
+func (s *caState) retirementPending() bool {
+	return s.prevPEM != ""
+}
+
+// previousFingerprint is the SHA-256 of the replaced issuing CA, which an
+// operator's request to end the overlap names so a stale one is refused.
+func (s *caState) previousFingerprint() string {
+	issuer, err := s.previousIssuer()
+	if err != nil {
+		return ""
+	}
+	return certFingerprint(issuer)
+}
+
+// certFingerprint is the hex SHA-256 of a certificate.
+func certFingerprint(cert *x509.Certificate) string {
+	sum := sha256.Sum256(cert.Raw)
+	return hex.EncodeToString(sum[:])
 }
 
 // publishTrustLocked writes the trust bundle for Traefik and saves its path.
@@ -256,7 +284,39 @@ func (cg *CertGenerator) RolloverCA(req models.RolloverCARequest) (*models.MTLSC
 		slog.Warn("the mTLS certificate revocation list could not be written", "error", err)
 	}
 	slog.Info("mTLS CA rolled over", "previous_trusted_until", until.Format(time.RFC3339))
-	return cg.GetConfig()
+	config, err := cg.GetConfig()
+	if err != nil {
+		// The rollover is saved, so it is not reported as failed: retrying
+		// would only be refused as a rollover already running.
+		slog.Warn("the mTLS CA was rolled over, but its settings could not be read back", "error", err)
+		return rolledOverConfig(pair, notAfter, certPath, until, current, now), nil
+	}
+	return config, nil
+}
+
+// rolledOverConfig describes a rollover from the values it saved, for when
+// they cannot be read back.
+func rolledOverConfig(pair *caPair, notAfter time.Time, certPath string, until time.Time, previous *caState, now time.Time) *models.MTLSConfig {
+	config := &models.MTLSConfig{
+		ID:              1,
+		HasCA:           true,
+		CACertPath:      certPath,
+		CASubject:       pair.subject,
+		CAExpiry:        &notAfter,
+		CertsBasePath:   previous.basePath,
+		Layout:          "intermediate",
+		PreviousCAUntil: &until,
+		UpdatedAt:       now,
+	}
+	if issuer, err := parseCertPEM(string(pair.issuerPEM)); err == nil {
+		issuerExpiry := issuer.NotAfter
+		config.IssuerExpiry = &issuerExpiry
+	}
+	if prev, err := parseCertPEM(previous.issuerPEM); err == nil {
+		config.PreviousCASubject = prev.Subject.String()
+		config.PreviousCAFingerprint = certFingerprint(prev)
+	}
+	return config
 }
 
 // checkRollover refuses a rollover with no CA, with one already running, or
@@ -276,20 +336,36 @@ func checkRollover(cg *CertGenerator, s *caState) error {
 }
 
 // EndCAOverlap stops trusting the CA a rollover replaced, before its overlap
-// would end by itself. Its clients are refused from then on.
-func (cg *CertGenerator) EndCAOverlap() error {
+// would end by itself. Its clients are refused from then on. previous is the
+// fingerprint of the replaced CA the operator was shown; when it no longer
+// names the replaced CA, nothing is changed. An empty one matches any.
+func (cg *CertGenerator) EndCAOverlap(previous string) error {
 	cg.mu.Lock()
 	defer cg.mu.Unlock()
-	return cg.endOverlapLocked()
+	err := cg.endOverlapLocked(previous)
+	if errors.Is(err, errCRLNotSigned) {
+		// The trust change is saved; the CRL is signed again by upkeep or by
+		// the next request for it.
+		slog.Warn("the mTLS certificate revocation list could not be written", "error", err)
+		return nil
+	}
+	return err
 }
 
-func (cg *CertGenerator) endOverlapLocked() error {
+// errCRLNotSigned marks an overlap that was ended and saved, after which the
+// CRL could not be signed again.
+var errCRLNotSigned = errors.New("the CRL could not be signed again")
+
+func (cg *CertGenerator) endOverlapLocked(previous string) error {
 	state, err := loadCAState(cg.db)
 	if err != nil {
 		return err
 	}
 	if state.prevPEM == "" {
 		return nil
+	}
+	if previous != "" && previous != state.previousFingerprint() {
+		return ErrOverlapChanged
 	}
 	// The bundle without the replaced CA is written first, and its path is
 	// saved in the same change that forgets the replaced CA, so the two
@@ -313,10 +389,10 @@ func (cg *CertGenerator) endOverlapLocked() error {
 		return ErrOverlapChanged
 	}
 	cg.writeAliasAfterSave(state.basePath, []byte(bundle))
-	if err := cg.refreshCRLLocked(); err != nil {
-		slog.Warn("the mTLS certificate revocation list could not be written", "error", err)
-	}
 	slog.Info("mTLS: the CA replaced by the last rollover is no longer trusted")
+	if err := cg.refreshCRLLocked(); err != nil {
+		return fmt.Errorf("%w: %w", errCRLNotSigned, err)
+	}
 	return nil
 }
 
@@ -370,7 +446,10 @@ func (cg *CertGenerator) maintain() time.Duration {
 	}
 	now := time.Now()
 	if state.prevPEM != "" && !state.overlapActive(now) {
-		if err := cg.endOverlapLocked(); err != nil {
+		if err := cg.endOverlapLocked(""); errors.Is(err, errCRLNotSigned) {
+			slog.Warn("mTLS maintenance ended the CA overlap but could not sign the revocation list again; it will try again", "error", err)
+			return maintenanceRetry
+		} else if err != nil {
 			slog.Warn("mTLS maintenance could not end the CA overlap; it will try again", "error", err)
 			return maintenanceRetry
 		}

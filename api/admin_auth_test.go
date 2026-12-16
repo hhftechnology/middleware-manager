@@ -237,3 +237,28 @@ func TestSessionChangesNeedThisOrigin(t *testing.T) {
 		t.Errorf("an origin CORS_ORIGIN names = %d, want the change to reach the handler", rec.Code)
 	}
 }
+
+// TestClientDownloadNeedsThisOrigin covers the one-time client certificate
+// download: it uses the bundle up, so another page on the same site must not
+// be able to start it with the admin's cookie, while the admin's own page and
+// the bearer token still can.
+func TestClientDownloadNeedsThisOrigin(t *testing.T) {
+	srv := newAuthServer(t, testAdminToken, "")
+	session, _ := srv.auth.session()
+	const path = "/api/mtls/clients/x/download"
+	from := func(site string) func(*http.Request) {
+		return func(r *http.Request) {
+			withCookie(session)(r)
+			r.Header.Set("Sec-Fetch-Site", site)
+		}
+	}
+	if rec := serve(srv, http.MethodGet, path, "", from("same-site")); rec.Code != http.StatusForbidden {
+		t.Errorf("a sibling page's download with the session = %d, want 403", rec.Code)
+	}
+	if rec := serve(srv, http.MethodGet, path, "", from("same-origin")); rec.Code == http.StatusForbidden || rec.Code == http.StatusUnauthorized {
+		t.Errorf("the admin's own page = %d, want the download to reach the handler", rec.Code)
+	}
+	if rec := serve(srv, http.MethodGet, path, "", bearer(testAdminToken)); rec.Code == http.StatusForbidden || rec.Code == http.StatusUnauthorized {
+		t.Errorf("the bearer token = %d, want the download to reach the handler", rec.Code)
+	}
+}

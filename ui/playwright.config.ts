@@ -1,6 +1,6 @@
 import { defineConfig, devices } from '@playwright/test'
 
-import { adminToken } from './e2e/token'
+import { adminToken } from './e2e-token'
 
 const port = process.env.E2E_PORT ?? '3466'
 const baseURL = `http://127.0.0.1:${port}`
@@ -32,6 +32,6 @@ export default defineConfig({
     url: `${baseURL}/ready`,
     reuseExistingServer: !process.env.CI,
     timeout: 180_000,
-    env: { E2E_PORT: port, E2E_ADMIN_TOKEN: adminToken },
+    env: { E2E_PORT: port, E2E_ADMIN_TOKEN: adminToken, ADMIN_TOKEN_FILE: '' },
   },
 })

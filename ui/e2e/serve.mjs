@@ -77,6 +77,9 @@ const manager = spawn(join(bin, 'manager'), [], {
     CHECK_INTERVAL_SECONDS: '1',
     LOG_LEVEL: 'warn',
     ADMIN_TOKEN: process.env.E2E_ADMIN_TOKEN ?? 'e2e-admin-token-0123456789',
+    // A token file from the caller's environment would win over the token
+    // the tests send, so the test manager never reads one.
+    ADMIN_TOKEN_FILE: '',
   },
 })
 children.push(manager)

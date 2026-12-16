@@ -64,7 +64,7 @@ func TestCAUpkeepCarriesOnWhenTheFolderCannotBeWritten(t *testing.T) {
 		t.Fatalf("RolloverCA() error = %v", err)
 	}
 	setBase(blocked)
-	if err := cg.EndCAOverlap(); err == nil {
+	if err := cg.EndCAOverlap(""); err == nil {
 		t.Fatal("EndCAOverlap() reported the overlap ended while Traefik still trusts the replaced CA")
 	}
 	if got := mustQuery(t, db, `SELECT COALESCE(previous_ca_cert, '') FROM mtls_config WHERE id = 1`); got == "" {
@@ -85,7 +85,7 @@ func TestCAUpkeepCarriesOnWhenTheFolderCannotBeWritten(t *testing.T) {
 	if got := mustQuery(t, db, `SELECT COALESCE(previous_ca_cert, '') FROM mtls_config WHERE id = 1`); got != "" {
 		t.Error("the replaced CA is still stored after the overlap ended")
 	}
-	if err := cg.EndCAOverlap(); err != nil {
+	if err := cg.EndCAOverlap(""); err != nil {
 		t.Errorf("EndCAOverlap() with no overlap = %v, want nothing to do", err)
 	}
 }
@@ -162,7 +162,7 @@ func TestCAReadsReportADatabaseThatFails(t *testing.T) {
 	if _, err := cg.RolloverCA(models.RolloverCARequest{CreateCARequest: models.CreateCARequest{CommonName: "Next"}}); err == nil {
 		t.Error("RolloverCA() ran on a closed database")
 	}
-	if err := cg.EndCAOverlap(); err == nil {
+	if err := cg.EndCAOverlap(""); err == nil {
 		t.Error("EndCAOverlap() ran on a closed database")
 	}
 	if _, err := cg.SealStoredKeys(); err == nil {
@@ -312,7 +312,7 @@ func TestCAChangesThatCannotBeSavedAreReported(t *testing.T) {
 	if _, err := db.Exec(`CREATE TRIGGER skip_end BEFORE UPDATE ON mtls_config WHEN NEW.previous_ca_cert = '' BEGIN SELECT RAISE(IGNORE); END`); err != nil {
 		t.Fatal(err)
 	}
-	if err := cg.EndCAOverlap(); !errors.Is(err, ErrOverlapChanged) {
+	if err := cg.EndCAOverlap(""); !errors.Is(err, ErrOverlapChanged) {
 		t.Errorf("EndCAOverlap() error = %v, want ErrOverlapChanged", err)
 	}
 	if got := mustQuery(t, db, `SELECT COALESCE(previous_ca_cert, '') FROM mtls_config WHERE id = 1`); got == "" {

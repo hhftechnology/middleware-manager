@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -47,6 +49,7 @@ const (
 	revocationPendingMessage   = "Traefik has not loaded every revocation yet. It usually does within a few seconds of the next configuration refresh."
 	revocationNoMiddleware     = "Traefik runs no mtlswhitelist middleware, so nothing refuses revoked certificates yet. Turn on mutual TLS for a resource."
 	revocationFailingMessage   = "Traefik reports these mtlswhitelist middlewares as not working, so they refuse nothing: "
+	revocationRestartMessage   = "Traefik started before its static configuration last changed, so it may still run an older mtlswhitelist build that ignores revocations. Restart Traefik so it loads " + services.RevocationPluginModule + " " + services.RevocationPluginVersion + "."
 	revocationUncheckedMessage = "Traefik's API could not be read, so it is not known whether Traefik has loaded the revocations. Check the Traefik data source."
 )
 
@@ -83,6 +86,18 @@ func (h *MTLSHandler) revocationStatus(ctx context.Context) RevocationStatus {
 	status.Failing = append(status.Failing, load.Failing...)
 
 	owners := h.revokedClientsBySerial()
+	// Traefik loads a plugin build only when it starts. A Traefik that
+	// started before its static configuration last changed may still run
+	// the build named before, which echoes the serials and refuses none.
+	if changed, ok := h.staticConfigChangedAt(); !ok || load.StartedBefore(changed) {
+		for _, serial := range serials {
+			if id, ok := owners[serial]; ok {
+				status.Pending = append(status.Pending, id)
+			}
+		}
+		status.State, status.Message = services.RevocationPending, revocationRestartMessage
+		return status
+	}
 	for _, serial := range serials {
 		if load.Carries(serial) {
 			continue
@@ -137,6 +152,20 @@ func (h *MTLSHandler) readRevocationLoad(ctx context.Context) (services.Revocati
 		checked = append(checked, instance.Name)
 	}
 	return load, checked, nil
+}
+
+// staticConfigChangedAt is when Traefik's static configuration file last
+// changed. It is false when the file cannot be read, and then nothing shows
+// which build Traefik runs.
+func (h *MTLSHandler) staticConfigChangedAt() (time.Time, bool) {
+	if h.TraefikStaticConfigPath == "" {
+		return time.Time{}, false
+	}
+	info, err := os.Stat(filepath.Clean(h.TraefikStaticConfigPath))
+	if err != nil {
+		return time.Time{}, false
+	}
+	return info.ModTime(), true
 }
 
 // revokedClientsBySerial maps each revoked client still listed to its id.

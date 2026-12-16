@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/hhftechnology/middleware-manager/internal/testutil"
 	"github.com/hhftechnology/middleware-manager/models"
@@ -28,9 +30,10 @@ func (f fakeSources) GetDataSources() map[string]models.DataSourceConfig { retur
 
 // fakeTraefik serves /api/http/middlewares with whatever body is set.
 type fakeTraefik struct {
-	mu     sync.Mutex
-	status int
-	body   string
+	mu      sync.Mutex
+	status  int
+	body    string
+	started time.Time
 }
 
 func (f *fakeTraefik) set(status int, body string) {
@@ -39,9 +42,25 @@ func (f *fakeTraefik) set(status int, body string) {
 	f.status, f.body = status, body
 }
 
+func (f *fakeTraefik) startAt(started time.Time) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.started = started
+}
+
 func (f *fakeTraefik) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if r.URL.Path == "/api/version" {
+		// Traefik started now unless the test says when, so it has loaded
+		// whatever its static configuration names.
+		started := f.started
+		if started.IsZero() {
+			started = time.Now()
+		}
+		_, _ = fmt.Fprintf(w, `{"Version":"3.6.12","startDate":%q}`, started.UTC().Format(time.RFC3339Nano))
+		return
+	}
 	if r.URL.Path != "/api/http/middlewares" {
 		http.NotFound(w, r)
 		return
@@ -136,6 +155,18 @@ func TestMTLSHandler_RevocationReadBackFromTraefik(t *testing.T) {
 	if pending, _ := got["pending"].([]interface{}); len(pending) != 0 || got["middlewares"] != float64(2) {
 		t.Errorf("status = %v, want two middlewares and nothing pending", got)
 	}
+
+	// A Traefik that started before its static configuration changed may
+	// still run the build named before, which echoes the serials and
+	// refuses none, so the revocation waits for a restart.
+	traefik.startAt(time.Now().Add(-time.Hour))
+	got = status()
+	wantState(got, services.RevocationPending, revocationRestartMessage)
+	if pending, _ := got["pending"].([]interface{}); len(pending) != 1 || pending[0] != id {
+		t.Errorf("pending = %v, want the revoked client", got["pending"])
+	}
+	traefik.startAt(time.Time{})
+	wantState(status(), services.RevocationEnforced, revocationEnforcedMessage)
 
 	// A second Traefik counts too: until it lists the serial, the revocation
 	// is pending, and once both do the answer names both.

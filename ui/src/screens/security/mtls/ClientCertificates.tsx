@@ -22,13 +22,14 @@ type Tone = 'green' | 'red' | 'neutral' | 'amber'
 
 /** How a revoked certificate stands at Traefik's door, from what Traefik's API says. */
 function revokedState(client: MTLSClient, revocation: RevocationStatus | undefined): { label: string; tone: Tone } {
-  switch (revocation?.state) {
+  // With no answer from Middleware Manager, nothing says Traefik refuses it.
+  switch (revocation?.state ?? 'unchecked') {
     case 'recorded':
       return { label: 'Revoked here only', tone: 'amber' }
     case 'unchecked':
       return { label: 'Revoked, not confirmed', tone: 'neutral' }
     case 'pending':
-      if (revocation.pending?.includes(client.id)) return { label: 'Revoked, waiting for Traefik', tone: 'amber' }
+      if (revocation?.pending?.includes(client.id)) return { label: 'Revoked, waiting for Traefik', tone: 'amber' }
       return { label: 'Revoked', tone: 'red' }
     default:
       return { label: 'Revoked', tone: 'red' }
@@ -65,7 +66,7 @@ function ClientActions({ client, enforced }: { client: MTLSClient; enforced: boo
   const revoke = useChange(() => mtlsApi.revokeClient(client.id), {
     invalidate,
     success: (_args, result) => {
-      if (result?.enforced === false || result?.state === 'recorded') {
+      if (result?.supported === false || result?.state === 'recorded') {
         return `${client.name} marked revoked, but Traefik still accepts it`
       }
       return result?.state === 'pending' ? `${client.name} revoked. Waiting for Traefik to load it.` : `${client.name} revoked`

@@ -265,8 +265,8 @@ func walk() []call {
 		{route: "GET /api/mtls/revocation", path: "/api/mtls/revocation", want: ok},
 		{route: "DELETE /api/mtls/clients/{id}", path: "/api/mtls/clients/{client}", want: ok},
 		{route: "GET /api/mtls/crl", path: "/api/mtls/crl", want: ok},
-		{route: "POST /api/mtls/ca/rollover", path: "/api/mtls/ca/rollover", body: `{"common_name":"Walk CA 2","validity_days":1,"overlap_days":1}`, want: ok},
-		{route: "POST /api/mtls/ca/end-overlap", path: "/api/mtls/ca/end-overlap", want: ok},
+		{route: "POST /api/mtls/ca/rollover", path: "/api/mtls/ca/rollover", body: `{"common_name":"Walk CA 2","validity_days":1,"overlap_days":1}`, want: ok, keep: keepField("previous_ca_fingerprint", "prevca")},
+		{route: "POST /api/mtls/ca/end-overlap", path: "/api/mtls/ca/end-overlap", body: `{"previous_ca_fingerprint":"{prevca}"}`, want: ok},
 		{route: "PUT /api/mtls/enable", path: "/api/mtls/enable", want: ok},
 		{route: "GET /api/mtls/middleware/config", path: "/api/mtls/middleware/config", want: ok},
 		{route: "PUT /api/mtls/middleware/config", path: "/api/mtls/middleware/config", body: `{"rules":"[]","reject_message":"Denied","refresh_interval":60}`, want: ok},
@@ -421,6 +421,22 @@ func keepID(name string) func(*testing.T, map[string]string, []byte) {
 			t.Fatalf("the answer has no id: %s", body)
 		}
 		vars[name] = strings.Trim(string(created.ID), `"`)
+	}
+}
+
+// keepField saves a string field of the answer as vars[name].
+func keepField(field, name string) func(*testing.T, map[string]string, []byte) {
+	return func(t *testing.T, vars map[string]string, body []byte) {
+		t.Helper()
+		var answer map[string]any
+		if err := json.Unmarshal(body, &answer); err != nil {
+			t.Fatalf("the answer is not JSON: %s", body)
+		}
+		value, _ := answer[field].(string)
+		if value == "" {
+			t.Fatalf("the answer has no %s: %s", field, body)
+		}
+		vars[name] = value
 	}
 }
 

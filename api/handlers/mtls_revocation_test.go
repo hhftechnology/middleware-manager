@@ -40,8 +40,12 @@ func TestMTLSHandler_RevocationAndRollover(t *testing.T) {
 	}
 
 	revoked := wantStatus(t, call(t, handler.RevokeClient, http.MethodPut, "/api/mtls/clients/"+id+"/revoke", "", params("id", id)), http.StatusOK)
-	if revoked["enforced"] != true || revoked["message"] != RevokedEnforced {
-		t.Errorf("revoke = %v, want it reported as enforced", revoked)
+	if revoked["supported"] != true || revoked["message"] != RevokedEnforced {
+		t.Errorf("revoke = %v, want the plugin reported as able to refuse it", revoked)
+	}
+	// No Traefik answered, so nothing confirms the revocation is loaded.
+	if revoked["enforced"] != false || revoked["state"] == services.RevocationEnforced {
+		t.Errorf("revoke = %v, want it not reported as enforced before Traefik confirms it", revoked)
 	}
 
 	rec := call(t, handler.GetCRL, http.MethodGet, "/api/mtls/crl", "", nil)
@@ -72,12 +76,24 @@ func TestMTLSHandler_RevocationAndRollover(t *testing.T) {
 	}
 	wantError(t, call(t, handler.RolloverCA, http.MethodPost, "/api/mtls/ca/rollover", `{"common_name":"Again"}`, nil), http.StatusConflict, "conflict")
 
+	fingerprint, _ := config["previous_ca_fingerprint"].(string)
+	if fingerprint == "" {
+		t.Fatalf("rollover = %v, want the replaced CA's fingerprint", config)
+	}
+	end := `{"previous_ca_fingerprint":"` + fingerprint + `"}`
+
+	// The request must say which CA it means.
+	wantError(t, call(t, handler.EndCAOverlap, http.MethodPost, "/api/mtls/ca/end-overlap", "", nil), http.StatusBadRequest, "invalid_request")
+	wantError(t, call(t, handler.EndCAOverlap, http.MethodPost, "/api/mtls/ca/end-overlap", `{}`, nil), http.StatusBadRequest, "invalid_request")
+	// A confirmation shown for another CA changes nothing.
+	wantError(t, call(t, handler.EndCAOverlap, http.MethodPost, "/api/mtls/ca/end-overlap", `{"previous_ca_fingerprint":"00"}`, nil), http.StatusConflict, "conflict")
+
 	// Another change to the CAs got there first: nothing is changed.
 	testutil.MustExec(t, db, `CREATE TRIGGER skip_end BEFORE UPDATE ON mtls_config WHEN NEW.previous_ca_cert = '' BEGIN SELECT RAISE(IGNORE); END`)
-	wantError(t, call(t, handler.EndCAOverlap, http.MethodPost, "/api/mtls/ca/end-overlap", "", nil), http.StatusConflict, "conflict")
+	wantError(t, call(t, handler.EndCAOverlap, http.MethodPost, "/api/mtls/ca/end-overlap", end, nil), http.StatusConflict, "conflict")
 	testutil.MustExec(t, db, `DROP TRIGGER skip_end`)
 
-	wantStatus(t, call(t, handler.EndCAOverlap, http.MethodPost, "/api/mtls/ca/end-overlap", "", nil), http.StatusOK)
+	wantStatus(t, call(t, handler.EndCAOverlap, http.MethodPost, "/api/mtls/ca/end-overlap", end, nil), http.StatusOK)
 	after, err := handler.CertGenerator.GetConfig()
 	if err != nil {
 		t.Fatal(err)

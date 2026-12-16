@@ -52,10 +52,7 @@ func (f *PangolinServiceFetcher) FetchServices(ctx context.Context) (*models.Ser
 		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
 
-	// Add basic auth if configured
-	if f.config.BasicAuth.Username != "" {
-		req.SetBasicAuth(f.config.BasicAuth.Username, f.config.BasicAuth.Password)
-	}
+	applyDataSourceCredentials(req, f.config)
 
 	// Execute request
 	resp, err := f.httpClient.Do(req)

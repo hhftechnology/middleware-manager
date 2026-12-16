@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hhftechnology/middleware-manager/models"
 )
@@ -14,7 +15,30 @@ func TestReadRevocationLoad(t *testing.T) {
 	var gotAuth string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		gotAuth = r.Header.Get("Authorization")
+		if prefix, ok := strings.CutSuffix(r.URL.Path, "/api/version"); ok {
+			if prefix == "/noversion" {
+				_, _ = w.Write([]byte(`{"Version":"3.6.12"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"Version":"3.6.12","startDate":"2026-12-01T00:00:00Z"}`))
+			return
+		}
 		switch strings.TrimSuffix(r.URL.Path, "/api/http/middlewares") {
+		case "/paged", "/brokenpage":
+			if r.URL.Query().Get("per_page") != "100" {
+				t.Errorf("per_page = %q, want 100", r.URL.Query().Get("per_page"))
+			}
+			if r.URL.Query().Get("page") == "1" {
+				w.Header().Set("X-Next-Page", "2")
+				_, _ = w.Write([]byte(`[{"name":"a@http","status":"enabled","plugin":{"mtlswhitelist":{"revokedSerials":["7"]}}}]`))
+				return
+			}
+			if strings.HasPrefix(r.URL.Path, "/brokenpage") {
+				w.WriteHeader(http.StatusBadGateway)
+				return
+			}
+			w.Header().Set("X-Next-Page", "1")
+			_, _ = w.Write([]byte(`[{"name":"b@http","status":"enabled","plugin":{"mtlswhitelist":{"revokedSerials":[]}}}]`))
 		case "/denied":
 			w.WriteHeader(http.StatusUnauthorized)
 		case "/junk":
@@ -43,6 +67,16 @@ func TestReadRevocationLoad(t *testing.T) {
 		t.Errorf("Authorization = %q (%v), want the bearer token", gotAuth, err)
 	}
 
+	if !load.StartedAt.Equal(time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)) || !load.StartedBefore(time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)) {
+		t.Errorf("StartedAt = %v, want Traefik's start date", load.StartedAt)
+	}
+
+	// Every page counts: the middleware on the second page lists nothing.
+	paged, err := ReadRevocationLoad(ctx, server.Client(), models.DataSourceConfig{URL: server.URL + "/paged"})
+	if err != nil || paged.Middlewares != 2 || paged.Carries("7") {
+		t.Errorf("paged load = %+v, %v; want both pages read and 7 not carried by all", paged, err)
+	}
+
 	if keyed, err := ReadRevocationLoad(ctx, server.Client(), models.DataSourceConfig{URL: server.URL + "/keyed"}); err != nil || !keyed.Carries("7") {
 		t.Errorf("a list written as an object = %+v, %v; want serial 7 listed", keyed, err)
 	}
@@ -51,6 +85,8 @@ func TestReadRevocationLoad(t *testing.T) {
 		{"refused", server.URL + "/denied", "answered 401"},
 		{"not JSON", server.URL + "/junk", "could not be read"},
 		{"serials not a list", server.URL + "/serials", "revoked serials of m@http"},
+		{"a later page fails", server.URL + "/brokenpage", "answered 502"},
+		{"no start date", server.URL + "/noversion", "did not say when Traefik started"},
 		{"bad address", "http://[::1", "create the request"},
 		{"unreachable", "http://127.0.0.1:1", "could not be reached"},
 	} {

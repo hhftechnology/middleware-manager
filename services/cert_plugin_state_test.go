@@ -60,7 +60,7 @@ func TestPublishTrustDuringAnOverlap(t *testing.T) {
 		t.Error("the bundle written during the overlap does not trust the replaced CA")
 	}
 
-	if err := cg.EndCAOverlap(); err != nil {
+	if err := cg.EndCAOverlap(""); err != nil {
 		t.Fatal(err)
 	}
 	bundle, err = os.ReadFile(mustQuery(t, db, `SELECT ca_cert_path FROM mtls_config WHERE id = 1`))
@@ -105,7 +105,7 @@ func TestCRLFilesHoldOneCRLEach(t *testing.T) {
 	if n := len(readCRLs(t, read(previousCRLFileName))); n != 1 {
 		t.Errorf("%s holds %d CRLs, want 1", previousCRLFileName, n)
 	}
-	if err := cg.EndCAOverlap(); err != nil {
+	if err := cg.EndCAOverlap(""); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(dir, previousCRLFileName)); !errors.Is(err, fs.ErrNotExist) {

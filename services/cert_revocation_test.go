@@ -1,6 +1,7 @@
 package services
 
 import (
+	"crypto/rand"
 	"crypto/x509"
 	"database/sql"
 	"encoding/pem"
@@ -341,4 +342,213 @@ func mustQuery(t *testing.T, db *sql.DB, query string) string {
 		t.Fatalf("%s: %v", query, err)
 	}
 	return out
+}
+
+// TestRevokedExpiryIsComparedAsAnInstant covers expiries written with
+// different offsets: a certificate still valid stays listed, in the
+// middleware, the CRL and the count alike, however its expiry was written,
+// and one that has expired drops out. Compared as text, an expiry written in
+// UTC sorts before the same moment's local time an hour ahead of it.
+func TestRevokedExpiryIsComparedAsAnInstant(t *testing.T) {
+	cg, db, _ := newCA(t, "")
+	now := time.Now()
+	east := time.FixedZone("UTC+1", 3600)
+	west := time.FixedZone("UTC-5", -5*3600)
+	for _, row := range []struct {
+		serial string
+		expiry any
+	}{
+		{"101", now.Add(30 * time.Minute).UTC()},
+		{"102", now.Add(30 * time.Minute).In(west)},
+		{"103", now.Add(-30 * time.Minute).In(east)},
+		{"104", nil},
+	} {
+		if _, err := db.Exec(`INSERT INTO mtls_revoked (serial, name, issuer, expiry, revoked_at) VALUES (?, 'x', 'x', ?, ?)`, row.serial, row.expiry, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The comparison is made at a time written an hour east of UTC.
+	rows, err := activeRevoked(db, now.In(east))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, row := range rows {
+		got = append(got, row.serial)
+	}
+	sortSerials(got)
+	if !slices.Equal(got, []string{"101", "102", "104"}) {
+		t.Errorf("active revoked serials = %v, want the two still valid and the one with no expiry", got)
+	}
+	config, err := cg.GetConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.RevokedCount != 3 {
+		t.Errorf("RevokedCount = %d, want 3", config.RevokedCount)
+	}
+}
+
+func TestReadSnapshotDoesNotSeeAWriteMadeDuringIt(t *testing.T) {
+	cg, db, _ := newCA(t, "")
+	err := cg.readSnapshot("test read", func(tx *sql.Tx) error {
+		before, err := loadCAState(tx)
+		if err != nil {
+			return err
+		}
+		// Another connection replaces the authority while the read is open.
+		if _, err := db.Exec(`UPDATE mtls_config SET ca_cert = 'replaced' WHERE id = 1`); err != nil {
+			return err
+		}
+		after, err := loadCAState(tx)
+		if err != nil {
+			return err
+		}
+		if after.issuerPEM != before.issuerPEM {
+			t.Errorf("the authority changed inside one read")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cg.GetClients(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func rollover(t *testing.T, cg *CertGenerator) *models.MTLSConfig {
+	t.Helper()
+	config, err := cg.RolloverCA(models.RolloverCARequest{CreateCARequest: models.CreateCARequest{CommonName: "Next", ValidityDays: 30}, OverlapDays: 1})
+	if err != nil {
+		t.Fatalf("RolloverCA() error = %v", err)
+	}
+	return config
+}
+
+func TestReplacedCAStaysPreviousUntilItsRetirementIsSaved(t *testing.T) {
+	cg, db, _ := newCA(t, "")
+	old := issue(t, cg, "old")
+	rollover(t, cg)
+	// The deadline passes, but upkeep has not saved the change yet.
+	if _, err := db.Exec(`UPDATE mtls_config SET previous_ca_until = ? WHERE id = 1`, time.Now().Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	client, err := cg.GetClient(old.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if client.CAStatus != CAStatusPrevious {
+		t.Errorf("CAStatus = %q while the retirement is not saved, want previous", client.CAStatus)
+	}
+	config, err := cg.GetConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if config.PreviousCAUntil == nil || config.PreviousCAFingerprint == "" {
+		t.Errorf("the replaced CA is not shown while it is still trusted: %+v", config)
+	}
+	if err := cg.EndCAOverlap(""); err != nil {
+		t.Fatal(err)
+	}
+	if client, err = cg.GetClient(old.ID); err != nil {
+		t.Fatal(err)
+	}
+	if client.CAStatus != CAStatusRetired {
+		t.Errorf("CAStatus = %q after the retirement was saved, want retired", client.CAStatus)
+	}
+}
+
+func TestEndingTheOverlapNeedsTheCAThatWasShown(t *testing.T) {
+	cg, db, _ := newCA(t, "")
+	shown := rollover(t, cg).PreviousCAFingerprint
+	if shown == "" {
+		t.Fatal("the rollover did not report the replaced CA's fingerprint")
+	}
+	if err := cg.EndCAOverlap("not-the-one-shown"); !errors.Is(err, ErrOverlapChanged) {
+		t.Errorf("EndCAOverlap(stale) error = %v, want ErrOverlapChanged", err)
+	}
+	if got := mustQuery(t, db, `SELECT COALESCE(previous_ca_cert, '') FROM mtls_config WHERE id = 1`); got == "" {
+		t.Error("a stale confirmation ended the overlap")
+	}
+	if err := cg.EndCAOverlap(shown); err != nil {
+		t.Errorf("EndCAOverlap(shown) error = %v", err)
+	}
+	// Ended already: a second confirmation has nothing to do.
+	if err := cg.EndCAOverlap(shown); err != nil {
+		t.Errorf("EndCAOverlap() again = %v, want nothing to do", err)
+	}
+}
+
+func TestOverlapEndedWithoutACRLIsRetriedSoon(t *testing.T) {
+	cg, db, _ := newCA(t, "")
+	rollover(t, cg)
+	if _, err := db.Exec(`UPDATE mtls_config SET previous_ca_until = ? WHERE id = 1`, time.Now().Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TRIGGER refuse_crl BEFORE UPDATE OF crl_number ON mtls_config BEGIN SELECT RAISE(ABORT, 'refused'); END`); err != nil {
+		t.Fatal(err)
+	}
+	if wait := cg.maintain(); wait != maintenanceRetry {
+		t.Errorf("maintain() = %v after the CRL failed, want the short retry", wait)
+	}
+	if got := mustQuery(t, db, `SELECT COALESCE(previous_ca_cert, '') FROM mtls_config WHERE id = 1`); got != "" {
+		t.Error("the overlap was not ended")
+	}
+
+	// Asked for by the operator, the overlap is ended and reported so.
+	rollover(t, cg)
+	if err := cg.EndCAOverlap(""); err != nil {
+		t.Errorf("EndCAOverlap() error = %v, want the saved change reported as done", err)
+	}
+}
+
+func TestClientsAreNotIssuedByAnExpiredCA(t *testing.T) {
+	cg, db, _ := newCA(t, "")
+	var issuerPEM, issuerKey string
+	if err := db.QueryRow(`SELECT ca_cert, ca_key FROM mtls_config WHERE id = 1`).Scan(&issuerPEM, &issuerKey); err != nil {
+		t.Fatal(err)
+	}
+	issuer, err := parseCertPEM(issuerPEM)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := cg.loadSigner(issuerKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The same CA, made again with an end an hour ago.
+	expired := *issuer
+	expired.NotBefore = time.Now().Add(-48 * time.Hour)
+	expired.NotAfter = time.Now().Add(-time.Hour)
+	der, err := x509.CreateCertificate(rand.Reader, &expired, &expired, signer.Public(), signer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pemData := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
+	if _, err := db.Exec(`UPDATE mtls_config SET ca_cert = ?, ca_root_cert = '' WHERE id = 1`, pemData); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cg.GenerateClientCert(models.CreateClientRequest{Name: "late", ValidityDays: 30, P12Password: "secret"}); !errors.Is(err, ErrIssuerExpired) {
+		t.Errorf("GenerateClientCert() error = %v, want ErrIssuerExpired", err)
+	}
+}
+
+func TestRolledOverConfigDescribesTheSavedRollover(t *testing.T) {
+	_, db, _ := newCA(t, "")
+	state, err := loadCAState(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pair, err := newCAPair(models.CreateCARequest{CommonName: "Next", ValidityDays: 30})
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	until := now.Add(24 * time.Hour)
+	config := rolledOverConfig(pair, pair.notAfter, "ca/x.crt", until, state, now)
+	if !config.HasCA || config.CASubject != pair.subject || config.IssuerExpiry == nil ||
+		config.PreviousCAUntil == nil || config.PreviousCASubject == "" || config.PreviousCAFingerprint == "" {
+		t.Errorf("rolledOverConfig() = %+v, want the saved rollover described", config)
+	}
 }

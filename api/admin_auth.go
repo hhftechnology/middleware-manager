@@ -157,6 +157,10 @@ func (a *adminAuth) guard(method, path string, next http.HandlerFunc) http.Handl
 				"Certificate authority changes and certificate downloads need an admin token. Set ADMIN_TOKEN on Middleware Manager and sign in.", nil)
 		}
 	}
+	// A client certificate download hands the bundle over once and then
+	// deletes it, so it is checked like a change: another page on the same
+	// site must not be able to use it up with the admin's cookie.
+	consumes := method == http.MethodGet && strings.HasPrefix(path, "/api/mtls/clients/") && strings.HasSuffix(path, "/download")
 	return func(w http.ResponseWriter, r *http.Request) {
 		if a.bearer(r) {
 			next(w, r)
@@ -168,7 +172,12 @@ func (a *adminAuth) guard(method, path string, next http.HandlerFunc) http.Handl
 		}
 		// The browser sends the cookie for any page on the same site, so a
 		// change must come from an origin this service trusts. Reads pass.
-		if err := a.origins.Check(r); err != nil {
+		checked := r
+		if consumes {
+			checked = r.Clone(r.Context())
+			checked.Method = http.MethodPost
+		}
+		if err := a.origins.Check(checked); err != nil {
 			apierrors.RespondMessage(w, r, apierrors.CodeForbidden,
 				"This change came from a page on another origin, so it was refused. Make it from Middleware Manager's own page.", err)
 			return

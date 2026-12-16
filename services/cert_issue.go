@@ -296,6 +296,10 @@ func parseCertsPEM(data string) ([]*x509.Certificate, error) {
 	return certs, nil
 }
 
+// ErrIssuerExpired is returned when the CA that signs client certificates
+// has expired, so no certificate it signs could be used.
+var ErrIssuerExpired = errors.New("the certificate authority that signs client certificates has expired")
+
 // GenerateClientCert creates a new client certificate signed by the CA
 func (cg *CertGenerator) GenerateClientCert(req models.CreateClientRequest) (*models.MTLSClient, error) {
 	// Set defaults
@@ -333,6 +337,10 @@ func (cg *CertGenerator) GenerateClientCert(req models.CreateClientRequest) (*mo
 	}
 
 	notBefore := time.Now()
+	// An expired CA would give a certificate that ends before it starts.
+	if !caCert.NotAfter.After(notBefore) {
+		return nil, ErrIssuerExpired
+	}
 	notAfter := notBefore.AddDate(0, 0, req.ValidityDays)
 	// A certificate cannot outlive the CA that signed it.
 	if notAfter.After(caCert.NotAfter) {
