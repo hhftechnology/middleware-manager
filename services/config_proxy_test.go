@@ -1063,6 +1063,18 @@ func TestCredentialsStayOffPlainHTTPToPublicHosts(t *testing.T) {
 	if err := cm.UpdateDataSource("public", models.DataSourceConfig{Type: models.TraefikAPI, URL: "https://traefik.example.com", BearerToken: "tok"}); err != nil {
 		t.Errorf("saving credentials for https = %v, want it saved", err)
 	}
+	// A blank token keeps the saved one, so the move to plain http is refused...
+	if err := cm.UpdateDataSource("public", models.DataSourceConfig{Type: models.TraefikAPI, URL: "http://traefik.example.com"}); !errors.Is(err, util.ErrCredentialsOverHTTP) {
+		t.Errorf("a blank token over plain http = %v, want the saved token kept and refused", err)
+	}
+	// ...until the token is removed.
+	if err := cm.UpdateDataSource("public", models.DataSourceConfig{Type: models.TraefikAPI, URL: "http://traefik.example.com", ClearBearerToken: true}); err != nil {
+		t.Fatalf("removing the token = %v, want it saved", err)
+	}
+	saved := cm.GetDataSources()["public"]
+	if saved.BearerToken != "" || saved.ClearBearerToken {
+		t.Errorf("saved source = %+v, want no token and no clear flag", saved)
+	}
 }
 
 // mergedSecurityConfig serves one upstream router for app.example.com, runs
@@ -1698,4 +1710,48 @@ func TestABuildOvertakenByAChangeIsNotCached(t *testing.T) {
 	if hits.Load() != 3 || cached.HTTP.Routers["r3"] == nil {
 		t.Errorf("after both builds: %d upstream reads and routers %v; want 3 reads and the later build cached", hits.Load(), cached.HTTP.Routers)
 	}
+}
+
+func TestCredentialsAreNotFollowedToPlainHTTP(t *testing.T) {
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			t.Error("the credentials reached a plain http address through a redirect")
+		}
+	}))
+	defer plain.Close()
+	// The address the redirect names: a public host over plain http.
+	target := "http://203.0.113.7/next"
+
+	req, err := http.NewRequest(http.MethodGet, target, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer tok")
+	if err := credentialRedirectPolicy(req, []*http.Request{{}}); err == nil {
+		t.Error("a redirect carrying credentials to plain http on a public host was followed")
+	}
+	req.Header.Del("Authorization")
+	if err := credentialRedirectPolicy(req, []*http.Request{{}}); err != nil {
+		t.Errorf("a redirect with no credentials was refused: %v", err)
+	}
+	if err := credentialRedirectPolicy(req, make([]*http.Request, maxRedirects)); err == nil {
+		t.Error("more redirects than Go allows were followed")
+	}
+
+	// Both pooled clients use the policy.
+	if GetHTTPClient().CheckRedirect == nil || HTTPClientWithTimeout(time.Second).CheckRedirect == nil {
+		t.Error("a pooled client has no redirect policy")
+	}
+
+	// A redirect to a private address over http keeps working.
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, plain.URL, http.StatusFound)
+	}))
+	defer redirect.Close()
+	req, _ = http.NewRequest(http.MethodGet, redirect.URL, nil)
+	resp, err := GetHTTPClient().Do(req)
+	if err != nil {
+		t.Fatalf("a redirect with no credentials failed: %v", err)
+	}
+	resp.Body.Close()
 }

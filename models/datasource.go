@@ -29,6 +29,9 @@ type DataSourceConfig struct {
 	// Pangolin requires it on /api/v1/traefik-config whenever its own
 	// traefik.config_token is set, and answers 401 without it.
 	BearerToken string `json:"bearer_token,omitempty"`
+	// ClearBearerToken, sent with an update, removes the saved bearer token;
+	// a blank BearerToken otherwise keeps it. It is never saved.
+	ClearBearerToken bool `json:"clear_bearer_token,omitempty"`
 }
 
 // RedactedPassword is the value the API used to return in place of a stored

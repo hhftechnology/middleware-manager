@@ -9,6 +9,7 @@ import { FieldRow } from '@/components/FieldRow'
 import { Badge } from '@/design-system/components/Badge'
 import { Banner } from '@/design-system/components/Banner'
 import { Button } from '@/design-system/components/Button'
+import { Checkbox } from '@/design-system/components/Checkbox'
 import { ContentBlock } from '@/design-system/components/ContentBlock'
 import { Field } from '@/design-system/components/Field'
 import { Form } from '@/design-system/components/Form'
@@ -150,9 +151,20 @@ export function DataSourceBlock({
                 type="password"
                 autoComplete="new-password"
                 value={draft.bearer_token}
+                disabled={draft.clear_bearer_token === true}
                 onValueChange={(bearer_token) => setDraft((d) => ({ ...d, bearer_token }))}
               />
             </Field>
+            {source.bearer_token_set ? (
+              <Checkbox
+                label="Remove the saved token"
+                description="For an API that no longer asks for one."
+                checked={draft.clear_bearer_token === true}
+                onCheckedChange={(checked) =>
+                  setDraft((d) => ({ ...d, bearer_token: '', clear_bearer_token: checked === true }))
+                }
+              />
+            ) : null}
             <Form.Actions>
               <Button type="submit" disabled={save.isPending || draft.url.trim() === ''}>
                 Save {label} settings

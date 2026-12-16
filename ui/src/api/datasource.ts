@@ -24,6 +24,8 @@ export interface DataSourceInput {
   url: string
   basic_auth: { username: string; password: string }
   bearer_token: string
+  /** Removes the saved bearer token; a blank one otherwise keeps it. */
+  clear_bearer_token?: boolean
 }
 
 const testSchema = z.discriminatedUnion('success', [

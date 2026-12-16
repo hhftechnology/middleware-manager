@@ -223,7 +223,11 @@ function ExistingAuthority({ config }: { config: MTLSConfig }) {
   return (
     <div className="flex flex-col gap-4">
       <KeyProtectionBanner protection={config.key_protection} />
-      {config.previous_ca_until ? <PreviousAuthority config={config} /> : null}
+      {/* Keyed on the replaced authority, so an open confirmation is closed,
+          not quietly pointed at another one, when a refetch brings a new one. */}
+      {config.previous_ca_until ? (
+        <PreviousAuthority key={config.previous_ca_fingerprint ?? ''} config={config} />
+      ) : null}
       <FactList columns={2} facts={facts} />
       <div>
         <Button appearance="ghost" size="small" disabled={crl.isPending} onClick={() => crl.mutate(undefined)}>
