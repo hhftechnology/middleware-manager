@@ -229,8 +229,8 @@ func TestCertGenerator_WritesStayInsideTheRoot(t *testing.T) {
 	if _, err := cg.GenerateCA(models.CreateCARequest{CommonName: "Test CA", ValidityDays: 1}, outside); !errors.Is(err, ErrCertsPathRefused) {
 		t.Fatalf("GenerateCA() outside the root error = %v, want ErrCertsPathRefused", err)
 	}
-	if err := cg.WriteCACertToFilesystem(outside, []byte("pem")); !errors.Is(err, ErrCertsPathRefused) {
-		t.Fatalf("WriteCACertToFilesystem() outside the root error = %v, want ErrCertsPathRefused", err)
+	if _, err := cg.writeCA(outside, []byte("pem")); !errors.Is(err, ErrCertsPathRefused) {
+		t.Fatalf("writeCA() outside the root error = %v, want ErrCertsPathRefused", err)
 	}
 	entries, err := os.ReadDir(outside)
 	if err != nil {
@@ -620,8 +620,8 @@ func TestCertGenerator_DeleteCA(t *testing.T) {
 	}
 }
 
-// TestCertGenerator_WriteCACertToFilesystem tests writing CA to filesystem
-func TestCertGenerator_WriteCACertToFilesystem(t *testing.T) {
+// TestCertGenerator_WriteCA tests writing CA to filesystem
+func TestCertGenerator_WriteCA(t *testing.T) {
 	db := newTestSQLDB(t)
 	cg := NewCertGenerator(db)
 
@@ -629,9 +629,9 @@ func TestCertGenerator_WriteCACertToFilesystem(t *testing.T) {
 	cg.SetCertsRoot(basePath)
 	testCert := []byte("-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----")
 
-	err := cg.WriteCACertToFilesystem(basePath, testCert)
+	_, err := cg.writeCA(basePath, testCert)
 	if err != nil {
-		t.Fatalf("WriteCACertToFilesystem() error = %v", err)
+		t.Fatalf("writeCA() error = %v", err)
 	}
 
 	// Verify directories were created
@@ -834,8 +834,8 @@ func TestCAWriteDoesNotFollowALinkOutOfTheRoot(t *testing.T) {
 	if err := os.Symlink(outside, filepath.Join(root, "certs", "ca")); err != nil {
 		t.Fatal(err)
 	}
-	if err := cg.WriteCACertToFilesystem(filepath.Join(root, "certs"), []byte("pem")); err == nil {
-		t.Fatal("WriteCACertToFilesystem() through a link out of the root = nil error, want it refused")
+	if _, err := cg.writeCA(filepath.Join(root, "certs"), []byte("pem")); err == nil {
+		t.Fatal("writeCA() through a link out of the root = nil error, want it refused")
 	}
 	if entries, _ := os.ReadDir(outside); len(entries) != 0 {
 		t.Errorf("files were written outside the root: %v", entries)

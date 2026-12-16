@@ -391,12 +391,6 @@ func (cg *CertGenerator) retireClient(id string, remove bool) error {
 	return nil
 }
 
-// WriteCACertToFilesystem writes the CA certificate to the filesystem for Traefik
-func (cg *CertGenerator) WriteCACertToFilesystem(basePath string, caCertPEM []byte) error {
-	_, err := cg.writeCA(basePath, caCertPEM)
-	return err
-}
-
 // caFileName names the CA file after its content. Traefik skips a provider
 // configuration equal to the one it has, so a new CA written over the same
 // path would not be loaded by a running Traefik: it would keep trusting the
