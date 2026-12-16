@@ -56,7 +56,7 @@ func TestReadRevocationLoad(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			source := models.DataSourceConfig{URL: c.url}
-			_, err := ReadRevocationLoad(ctx, http.DefaultClient, source)
+			_, err := ReadRevocationLoad(ctx, server.Client(), source)
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("err = %v, want %q", err, c.want)
 			}

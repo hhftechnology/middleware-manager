@@ -37,8 +37,8 @@ func TestCAUpkeepCarriesOnWhenTheFolderCannotBeWritten(t *testing.T) {
 	}
 	for _, base := range []string{blocked, filepath.Join(t.TempDir(), "outside")} {
 		setBase(base)
-		if err := cg.writeCRL(base, []byte("crl")); err == nil {
-			t.Errorf("writeCRL(%s) wrote where it cannot", base)
+		if err := cg.writeCRLFiles(base, map[string][]byte{crlFileName: []byte("crl")}); err == nil {
+			t.Errorf("writeCRLFiles(%s) wrote where it cannot", base)
 		}
 	}
 	setBase(blocked)
@@ -195,8 +195,8 @@ func TestDamagedOrOldStoredCAs(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := cg.writeCRL("", nil); err != nil {
-		t.Errorf("writeCRL() with no folder = %v, want nothing written", err)
+	if err := cg.writeCRLFiles("", map[string][]byte{crlFileName: nil}); err != nil {
+		t.Errorf("writeCRLFiles() with no folder = %v, want nothing written", err)
 	}
 	if got := cg.keyProtection(""); got != KeyProtectionNone {
 		t.Errorf("keyProtection(\"\") = %q", got)

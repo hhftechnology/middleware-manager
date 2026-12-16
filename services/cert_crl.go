@@ -222,12 +222,6 @@ func signCRL(issuer crlIssuer, revoked []revokedRow, number int64, now time.Time
 	return der, nil
 }
 
-// writeCRL writes the CRL under basePath as ca/crl.pem, through the guarded
-// certificates root, the way writeCA writes the CA.
-func (cg *CertGenerator) writeCRL(basePath string, crlPEM []byte) error {
-	return cg.writeCRLFiles(basePath, map[string][]byte{crlFileName: crlPEM})
-}
-
 // writeCRLFiles writes each named CRL file under basePath/ca, and removes
 // one given no content, through the guarded certificates root.
 func (cg *CertGenerator) writeCRLFiles(basePath string, files map[string][]byte) error {
