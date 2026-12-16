@@ -79,6 +79,11 @@ func TestIntegrationEveryRoute(t *testing.T) {
 	if err := os.WriteFile(staticConfig, []byte("entryPoints:\n  web:\n    address: \":80\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// The certificates root exists, as Traefik's mounted folder does: a
+	// rollover is refused when the bundle Traefik reads cannot be written.
+	if err := os.MkdirAll(filepath.Join(dir, "mtls"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	settings := map[string]string{
 		"DB_PATH":                    filepath.Join(dir, "mm.db"),
 		"CONFIG_DIR":                 filepath.Join(dir, "config"),

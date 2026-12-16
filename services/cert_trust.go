@@ -121,10 +121,16 @@ func (cg *CertGenerator) publishTrustLocked() error {
 	if err != nil {
 		return err
 	}
+	return cg.writeTrustLocked(state, state.trustBundle(time.Now()))
+}
+
+// writeTrustLocked writes bundle as the file Traefik trusts and saves its
+// path. The caller holds cg.mu.
+func (cg *CertGenerator) writeTrustLocked(state *caState, bundle string) error {
 	if state.issuerPEM == "" {
 		return nil
 	}
-	certPath, err := cg.writeCA(state.basePath, []byte(state.trustBundle(time.Now())))
+	certPath, err := cg.writeCA(state.basePath, []byte(bundle))
 	if err != nil {
 		return err
 	}
@@ -190,6 +196,14 @@ func (cg *CertGenerator) RolloverCA(req models.RolloverCARequest) (*models.MTLSC
 	now := time.Now()
 	until := now.AddDate(0, 0, req.OverlapDays)
 	notAfter := pair.notAfter
+	previous := caBundle(current.rootPEM, current.issuerPEM)
+	// The bundle that trusts both CAs is written before the new CA is saved,
+	// so a client given a certificate by the new CA is never refused because
+	// the file Traefik reads was not written.
+	certPath, err := cg.writeCA(current.basePath, []byte(caBundle(string(pair.rootPEM), string(pair.issuerPEM))+previous))
+	if err != nil {
+		return nil, fmt.Errorf("failed to write the CA certificates for Traefik: %w", err)
+	}
 	result, err := cg.db.Exec(`
 		UPDATE mtls_config SET
 			ca_cert = ?,
@@ -201,11 +215,12 @@ func (cg *CertGenerator) RolloverCA(req models.RolloverCARequest) (*models.MTLSC
 			previous_ca_until = ?,
 			ca_subject = ?,
 			ca_expiry = ?,
+			ca_cert_path = ?,
 			updated_at = ?
 		WHERE id = 1 AND ca_cert = ?
 	`, string(pair.issuerPEM), issuerKey, string(pair.rootPEM), rootKey,
-		caBundle(current.rootPEM, current.issuerPEM), current.issuerKey, until,
-		pair.subject, notAfter, now, current.issuerPEM)
+		previous, current.issuerKey, until,
+		pair.subject, notAfter, certPath, now, current.issuerPEM)
 	if err != nil {
 		return nil, fmt.Errorf("failed to save the new CA: %w", err)
 	}
@@ -213,9 +228,6 @@ func (cg *CertGenerator) RolloverCA(req models.RolloverCARequest) (*models.MTLSC
 		return nil, errors.New("the certificate authority changed while the new one was being made; try again")
 	}
 
-	if err := cg.publishTrustLocked(); err != nil {
-		slog.Warn("the mTLS CA certificates could not be written for Traefik after the rollover; check that the certificates folder is writable and save the mTLS settings again", "error", err)
-	}
 	if err := cg.refreshCRLLocked(); err != nil {
 		slog.Warn("the mTLS certificate revocation list could not be written", "error", err)
 	}
@@ -248,14 +260,24 @@ func (cg *CertGenerator) EndCAOverlap() error {
 }
 
 func (cg *CertGenerator) endOverlapLocked() error {
+	state, err := loadCAState(cg.db)
+	if err != nil {
+		return err
+	}
+	if state.prevPEM == "" {
+		return nil
+	}
+	// Traefik is given the bundle without the replaced CA before the CA is
+	// forgotten. A failed write leaves the overlap saved, so it is tried
+	// again rather than reported as ended while Traefik still trusts it.
+	if err := cg.writeTrustLocked(state, caBundle(state.rootPEM, state.issuerPEM)); err != nil {
+		return fmt.Errorf("failed to write the CA certificates for Traefik without the previous CA: %w", err)
+	}
 	if _, err := cg.db.Exec(`
 		UPDATE mtls_config SET previous_ca_cert = '', previous_ca_key = '', previous_ca_until = NULL, updated_at = ?
-		WHERE id = 1
-	`, time.Now()); err != nil {
+		WHERE id = 1 AND previous_ca_cert = ?
+	`, time.Now(), state.prevPEM); err != nil {
 		return fmt.Errorf("failed to end the CA overlap: %w", err)
-	}
-	if err := cg.publishTrustLocked(); err != nil {
-		slog.Warn("the mTLS CA certificates could not be written for Traefik; check that the certificates folder is writable and save the mTLS settings again", "error", err)
 	}
 	if err := cg.refreshCRLLocked(); err != nil {
 		slog.Warn("the mTLS certificate revocation list could not be written", "error", err)
@@ -264,28 +286,30 @@ func (cg *CertGenerator) endOverlapLocked() error {
 	return nil
 }
 
-// maintenanceInterval is how often the CRL is signed again and an ended
-// overlap is cleared. A CRL is valid for crlValidity, well beyond this.
+// maintenanceInterval is how often the CRL is signed again. A CRL is valid
+// for crlValidity, well beyond this.
 const maintenanceInterval = 6 * time.Hour
 
-// StartMaintenance runs the CA's upkeep now and then every few hours: it
-// ends a rollover's overlap once its time is up, and signs the CRL again
-// before the last one expires.
+// maintenanceRetry is how soon upkeep that failed is tried again.
+const maintenanceRetry = 5 * time.Minute
+
+// StartMaintenance runs the CA's upkeep now and then again when it is next
+// due: it ends a rollover's overlap when its time is up, and signs the CRL
+// again before the last one expires.
 func (cg *CertGenerator) StartMaintenance() {
 	if !cg.task.begin() {
 		return
 	}
 	go func() {
 		defer cg.task.finish()
-		cg.maintain()
-		ticker := time.NewTicker(maintenanceInterval)
-		defer ticker.Stop()
+		timer := time.NewTimer(cg.maintain())
+		defer timer.Stop()
 		for {
 			select {
 			case <-cg.task.stopping():
 				return
-			case <-ticker.C:
-				cg.maintain()
+			case <-timer.C:
+				timer.Reset(cg.maintain())
 			}
 		}
 	}()
@@ -296,24 +320,36 @@ func (cg *CertGenerator) StopMaintenance() {
 	cg.task.halt("mTLS CA maintenance")
 }
 
-func (cg *CertGenerator) maintain() {
+// maintain does the upkeep that is due and returns how long to wait before
+// the next run: sooner after a failure, and no later than the moment a
+// rollover's overlap ends, so the replaced CA stops being trusted on time.
+func (cg *CertGenerator) maintain() time.Duration {
 	cg.mu.Lock()
 	defer cg.mu.Unlock()
 	state, err := loadCAState(cg.db)
 	if err != nil {
 		slog.Warn("mTLS maintenance could not read the CA", "error", err)
-		return
+		return maintenanceRetry
 	}
 	if state.issuerPEM == "" {
-		return
+		return maintenanceInterval
 	}
-	if state.prevPEM != "" && !state.overlapActive(time.Now()) {
+	now := time.Now()
+	if state.prevPEM != "" && !state.overlapActive(now) {
 		if err := cg.endOverlapLocked(); err != nil {
-			slog.Warn("mTLS maintenance could not end the CA overlap", "error", err)
+			slog.Warn("mTLS maintenance could not end the CA overlap; it will try again", "error", err)
+			return maintenanceRetry
 		}
-		return // endOverlapLocked signed the CRL
+		return maintenanceInterval // endOverlapLocked signed the CRL
 	}
 	if err := cg.refreshCRLLocked(); err != nil {
-		slog.Warn("the mTLS certificate revocation list could not be signed again", "error", err)
+		slog.Warn("the mTLS certificate revocation list could not be signed again; it will try again", "error", err)
+		return maintenanceRetry
 	}
+	if state.overlapActive(now) {
+		if untilEnd := state.prevUntil.Time.Sub(now); untilEnd < maintenanceInterval {
+			return untilEnd + time.Second
+		}
+	}
+	return maintenanceInterval
 }

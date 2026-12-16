@@ -12,12 +12,14 @@ import (
 )
 
 // TestCAUpkeepCarriesOnWhenTheFolderCannotBeWritten covers a certificates
-// folder Traefik's files cannot be written to: a revocation, a rollover, the
-// end of its overlap and the upkeep still change the database, and only the
-// files are left for the next save.
+// folder Traefik's files cannot be written to. A revocation still changes the
+// database. A rollover and the end of its overlap change nothing until the
+// file Traefik trusts is written, so Traefik never trusts a different set of
+// CAs than the one saved, and the upkeep tries again soon.
 func TestCAUpkeepCarriesOnWhenTheFolderCannotBeWritten(t *testing.T) {
 	cg, db, _ := newCA(t, "")
 	client := issue(t, cg, "laptop")
+	good := mustQuery(t, db, `SELECT certs_base_path FROM mtls_config WHERE id = 1`)
 
 	// A file where the ca folder should be.
 	blocked := filepath.Join(cg.certsRoot, "blocked")
@@ -27,17 +29,19 @@ func TestCAUpkeepCarriesOnWhenTheFolderCannotBeWritten(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(blocked, "ca"), []byte("not a folder"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, base := range []string{blocked, filepath.Join(t.TempDir(), "outside")} {
+	setBase := func(base string) {
+		t.Helper()
 		if _, err := db.Exec(`UPDATE mtls_config SET certs_base_path = ? WHERE id = 1`, base); err != nil {
 			t.Fatal(err)
 		}
+	}
+	for _, base := range []string{blocked, filepath.Join(t.TempDir(), "outside")} {
+		setBase(base)
 		if err := cg.writeCRL(base, []byte("crl")); err == nil {
 			t.Errorf("writeCRL(%s) wrote where it cannot", base)
 		}
 	}
-	if _, err := db.Exec(`UPDATE mtls_config SET certs_base_path = ? WHERE id = 1`, blocked); err != nil {
-		t.Fatal(err)
-	}
+	setBase(blocked)
 
 	if err := cg.RevokeClient(client.ID); err != nil {
 		t.Fatalf("RevokeClient() error = %v", err)
@@ -45,15 +49,62 @@ func TestCAUpkeepCarriesOnWhenTheFolderCannotBeWritten(t *testing.T) {
 	if serials, err := ActiveRevokedSerials(db); err != nil || len(serials) != 1 {
 		t.Errorf("revoked serials = %v, %v; want the laptop's", serials, err)
 	}
-	if _, err := cg.RolloverCA(models.RolloverCARequest{CreateCARequest: models.CreateCARequest{CommonName: "Next", ValidityDays: 30}, OverlapDays: 1}); err != nil {
+
+	issuer := mustQuery(t, db, `SELECT ca_cert FROM mtls_config WHERE id = 1`)
+	rollover := models.RolloverCARequest{CreateCARequest: models.CreateCARequest{CommonName: "Next", ValidityDays: 30}, OverlapDays: 1}
+	if _, err := cg.RolloverCA(rollover); err == nil {
+		t.Fatal("RolloverCA() saved a new CA that Traefik's file does not trust")
+	}
+	if got := mustQuery(t, db, `SELECT ca_cert FROM mtls_config WHERE id = 1`); got != issuer {
+		t.Error("a failed rollover replaced the CA")
+	}
+
+	setBase(good)
+	if _, err := cg.RolloverCA(rollover); err != nil {
 		t.Fatalf("RolloverCA() error = %v", err)
 	}
-	cg.maintain()
-	if err := cg.EndCAOverlap(); err != nil {
-		t.Fatalf("EndCAOverlap() error = %v", err)
+	setBase(blocked)
+	if err := cg.EndCAOverlap(); err == nil {
+		t.Fatal("EndCAOverlap() reported the overlap ended while Traefik still trusts the replaced CA")
+	}
+	if got := mustQuery(t, db, `SELECT COALESCE(previous_ca_cert, '') FROM mtls_config WHERE id = 1`); got == "" {
+		t.Error("the replaced CA was forgotten though its bundle was not written")
+	}
+
+	// The overlap runs out while the folder is still blocked.
+	if _, err := db.Exec(`UPDATE mtls_config SET previous_ca_until = ? WHERE id = 1`, time.Now().Add(-time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if next := cg.maintain(); next != maintenanceRetry {
+		t.Errorf("maintain() after a failed write waits %v, want %v", next, maintenanceRetry)
+	}
+	setBase(good)
+	if next := cg.maintain(); next != maintenanceInterval {
+		t.Errorf("maintain() waits %v, want %v", next, maintenanceInterval)
 	}
 	if got := mustQuery(t, db, `SELECT COALESCE(previous_ca_cert, '') FROM mtls_config WHERE id = 1`); got != "" {
 		t.Error("the replaced CA is still stored after the overlap ended")
+	}
+	if err := cg.EndCAOverlap(); err != nil {
+		t.Errorf("EndCAOverlap() with no overlap = %v, want nothing to do", err)
+	}
+}
+
+// TestMaintenanceWakesWhenTheOverlapEnds covers an overlap that ends before
+// the next regular upkeep: the upkeep runs when it ends, not hours later.
+func TestMaintenanceWakesWhenTheOverlapEnds(t *testing.T) {
+	cg, db, _ := newCA(t, "")
+	if _, err := cg.RolloverCA(models.RolloverCARequest{CreateCARequest: models.CreateCARequest{CommonName: "Next", ValidityDays: 30}, OverlapDays: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if next := cg.maintain(); next != maintenanceInterval {
+		t.Errorf("maintain() a day before the overlap ends waits %v, want %v", next, maintenanceInterval)
+	}
+	if _, err := db.Exec(`UPDATE mtls_config SET previous_ca_until = ? WHERE id = 1`, time.Now().Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if next := cg.maintain(); next <= 0 || next > time.Hour+time.Second {
+		t.Errorf("maintain() an hour before the overlap ends waits %v, want about an hour", next)
 	}
 }
 
