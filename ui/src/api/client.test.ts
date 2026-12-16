@@ -28,7 +28,7 @@ describe('request', () => {
       'GET /api/locked': { status: 401, body: { code: 'unauthorized', message: 'Sign in with the admin token.' } },
       'GET /api/missing': { status: 404, body: { message: 'Not found' } },
     })
-    const heard = vi.fn()
+    const heard = vi.fn<() => void>()
     window.addEventListener(SIGNED_OUT_EVENT, heard)
     try {
       expect((await failure(request('GET', '/api/locked', thing))).status).toBe(401)
