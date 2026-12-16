@@ -521,6 +521,8 @@ The menu folds into a sheet on small screens, and on a desktop the rail collapse
 
 Revoking a client certificate in **Security**, **Mutual TLS**, or deleting one that has not expired, adds its serial number to a revocation list. Middleware Manager puts the list in the `mtlswhitelist` middleware's configuration as `revokedSerials`, and Traefik refuses that certificate once it loads the new configuration, usually within a few seconds. A request that sends no certificate still goes through your whitelist rules as before; a revoked certificate is refused even when a rule would let its address in.
 
+That build is also stricter about the rules themselves. An `ipRange` rule checks the address the connection came from, and reads `X-Forwarded-For` only from a proxy listed in the rule's `trustedProxies`, so Traefik behind Cloudflare or another proxy needs those proxies' ranges there. An `allOf`, `anyOf` or `noneOf` group with no rules, or a `header` rule with no headers, stops the middleware from loading.
+
 Only HHF Technology's build of the plugin, [`github.com/hhftechnology/mtlswhitelist`](https://github.com/hhftechnology/mtlswhitelist), checks the list. The original `github.com/smerschjohann/mtlswhitelist` ignores it and keeps accepting revoked certificates, and the Mutual TLS tab says so while Traefik loads that one.
 
 **Upgrading an existing install.** The plugin's settings and its name, `mtlswhitelist`, stay the same. Change only its `moduleName` and `version` in Traefik's static configuration, then restart Traefik once:
