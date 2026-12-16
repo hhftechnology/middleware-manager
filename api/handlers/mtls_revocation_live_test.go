@@ -1,0 +1,186 @@
+package handlers
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/hhftechnology/middleware-manager/internal/testutil"
+	"github.com/hhftechnology/middleware-manager/models"
+	"github.com/hhftechnology/middleware-manager/services"
+)
+
+// fakeSources is a configuration with fixed data sources.
+type fakeSources struct {
+	active  models.DataSourceConfig
+	sources map[string]models.DataSourceConfig
+}
+
+func (f fakeSources) GetActiveDataSourceConfig() (models.DataSourceConfig, error) {
+	return f.active, nil
+}
+
+func (f fakeSources) GetDataSources() map[string]models.DataSourceConfig { return f.sources }
+
+// fakeTraefik serves /api/http/middlewares with whatever body is set.
+type fakeTraefik struct {
+	mu     sync.Mutex
+	status int
+	body   string
+}
+
+func (f *fakeTraefik) set(status int, body string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.status, f.body = status, body
+}
+
+func (f *fakeTraefik) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if r.URL.Path != "/api/http/middlewares" {
+		http.NotFound(w, r)
+		return
+	}
+	w.WriteHeader(f.status)
+	_, _ = w.Write([]byte(f.body))
+}
+
+// TestMTLSHandler_RevocationReadBackFromTraefik follows one revocation from
+// the database to Traefik: it is shown as enforced only once every
+// mtlswhitelist middleware Traefik runs is working and lists the serial.
+func TestMTLSHandler_RevocationReadBackFromTraefik(t *testing.T) {
+	root := t.TempDir()
+	handler, db := newMTLSHandlerIn(t, root)
+	testutil.MustExec(t, db, `UPDATE mtls_config SET certs_base_path = ? WHERE id = 1`, root)
+	wantStatus(t, call(t, handler.CreateCA, http.MethodPost, "/api/mtls/ca", `{"common_name":"Test CA","validity_days":2}`, nil), http.StatusCreated)
+	client := wantStatus(t, call(t, handler.CreateClient, http.MethodPost, "/api/mtls/clients", `{"name":"laptop","p12_password":"secret","validity_days":1}`, nil), http.StatusCreated)
+	id, _ := client["id"].(string)
+	serial, _ := client["serial"].(string)
+	if id == "" || serial == "" {
+		t.Fatalf("client = %v, want an id and a serial", client)
+	}
+
+	status := func() map[string]interface{} {
+		t.Helper()
+		return wantStatus(t, call(t, handler.GetRevocationStatus, http.MethodGet, "/api/mtls/revocation", "", nil), http.StatusOK)
+	}
+	wantState := func(got map[string]interface{}, state, message string) {
+		t.Helper()
+		if got["state"] != state {
+			t.Fatalf("state = %v, want %s (%v)", got["state"], state, got)
+		}
+		if message != "" && !strings.HasPrefix(got["message"].(string), message) {
+			t.Fatalf("message = %q, want it to start %q", got["message"], message)
+		}
+	}
+
+	wantState(status(), RevocationNone, revocationNoneMessage)
+
+	// Traefik loads no HHF build: the mark stays in Middleware Manager.
+	revoked := wantStatus(t, call(t, handler.RevokeClient, http.MethodPut, "/api/mtls/clients/"+id+"/revoke", "", params("id", id)), http.StatusOK)
+	if revoked["enforced"] != false || revoked["state"] != services.RevocationRecorded {
+		t.Fatalf("revoke = %v, want it recorded only", revoked)
+	}
+	wantState(status(), services.RevocationRecorded, revocationRecordedMessage)
+
+	static := filepath.Join(root, "traefik.yml")
+	if err := os.WriteFile(static, []byte("experimental:\n  plugins:\n    mtlswhitelist:\n      moduleName: "+services.RevocationPluginModule+"\n      version: v0.5.0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	handler.SetTraefikConfigPath(static)
+
+	// With no way to reach Traefik's API the state is not known.
+	wantState(status(), services.RevocationUnchecked, revocationUncheckedMessage)
+	handler.Sources = fakeSources{active: models.DataSourceConfig{Type: models.PangolinAPI, URL: "http://pangolin"}}
+	wantState(status(), services.RevocationUnchecked, revocationUncheckedMessage)
+
+	traefik := &fakeTraefik{status: http.StatusInternalServerError}
+	server := httptest.NewServer(traefik)
+	t.Cleanup(server.Close)
+	handler.Client = server.Client()
+	handler.Sources = fakeSources{
+		active:  models.DataSourceConfig{Type: models.PangolinAPI, URL: "http://pangolin"},
+		sources: map[string]models.DataSourceConfig{"traefik": {Type: models.TraefikAPI, URL: server.URL}},
+	}
+	wantState(status(), services.RevocationUnchecked, revocationUncheckedMessage)
+
+	traefik.set(http.StatusOK, `[]`)
+	got := status()
+	wantState(got, services.RevocationPending, revocationNoMiddleware)
+	if pending, _ := got["pending"].([]interface{}); len(pending) != 1 || pending[0] != id {
+		t.Errorf("pending = %v, want the revoked client", got["pending"])
+	}
+
+	traefik.set(http.StatusOK, `[{"name":"mtls-auth@http","status":"enabled","plugin":{"mtlswhitelist":{"caFiles":["/certs/ca.crt"]}}}]`)
+	wantState(status(), services.RevocationPending, revocationPendingMessage)
+
+	traefik.set(http.StatusOK, `[{"name":"mtls-auth@http","status":"disabled","plugin":{"mtlswhitelist":{"revokedSerials":["`+serial+`"]}}}]`)
+	got = status()
+	wantState(got, services.RevocationPending, revocationFailingMessage)
+	if !strings.Contains(got["message"].(string), "mtls-auth@http") {
+		t.Errorf("message = %q, want it to name the failing middleware", got["message"])
+	}
+
+	traefik.set(http.StatusOK, `[
+		{"name":"auth@file","status":"enabled","basicAuth":{}},
+		{"name":"mtls-auth@http","status":"enabled","plugin":{"mtlswhitelist":{"revokedSerials":["`+serial+`"]}}},
+		{"name":"5-vault-mtls@http","status":"enabled","plugin":{"mtlswhitelist":{"revokedSerials":["1","`+serial+`"]}}}
+	]`)
+	got = status()
+	wantState(got, services.RevocationEnforced, revocationEnforcedMessage)
+	if pending, _ := got["pending"].([]interface{}); len(pending) != 0 || got["middlewares"] != float64(2) {
+		t.Errorf("status = %v, want two middlewares and nothing pending", got)
+	}
+
+	// A second Traefik counts too: until it lists the serial, the revocation
+	// is pending, and once both do the answer names both.
+	edge := &fakeTraefik{status: http.StatusOK, body: `[{"name":"mtls-auth@http","status":"enabled","plugin":{"mtlswhitelist":{}}}]`}
+	edgeServer := httptest.NewServer(edge)
+	t.Cleanup(edgeServer.Close)
+	handler.Sources = fakeSources{
+		active: models.DataSourceConfig{Type: models.PangolinAPI, URL: "http://pangolin"},
+		sources: map[string]models.DataSourceConfig{
+			"traefik": {Type: models.TraefikAPI, URL: server.URL},
+			"edge":    {Type: models.TraefikAPI, URL: edgeServer.URL},
+		},
+	}
+	wantState(status(), services.RevocationPending, revocationPendingMessage)
+	edge.set(http.StatusInternalServerError, "")
+	got = status()
+	wantState(got, services.RevocationUnchecked, revocationUncheckedMessage)
+	if checked, _ := got["checked"].([]interface{}); len(checked) != 0 {
+		t.Errorf("checked = %v, want none once the first Traefik read fails", got["checked"])
+	}
+	edge.set(http.StatusOK, `[{"name":"mtls-auth@http","status":"enabled","plugin":{"mtlswhitelist":{"revokedSerials":["`+serial+`"]}}}]`)
+	got = status()
+	wantState(got, services.RevocationEnforced, revocationEnforcedMessage)
+	if !strings.HasSuffix(got["message"].(string), "edge, traefik.") {
+		t.Errorf("message = %q, want it to name both Traefik instances", got["message"])
+	}
+	handler.Sources = fakeSources{
+		active:  models.DataSourceConfig{Type: models.PangolinAPI, URL: "http://pangolin"},
+		sources: map[string]models.DataSourceConfig{"traefik": {Type: models.TraefikAPI, URL: server.URL}},
+	}
+
+	// A serial a provider wrote as a number keeps every digit.
+	traefik.set(http.StatusOK, `{"mtls-auth@http":{"status":"enabled","plugin":{"mtlswhitelist":{"revokedSerials":[`+serial+`]}}}}`)
+	wantState(status(), services.RevocationEnforced, revocationEnforcedMessage)
+
+	// Without the client list the serial is still checked, with no client named.
+	traefik.set(http.StatusOK, `[]`)
+	testutil.MustExec(t, db, `ALTER TABLE mtls_clients RENAME TO mtls_clients_gone`)
+	got = status()
+	wantState(got, services.RevocationPending, revocationNoMiddleware)
+	if pending, _ := got["pending"].([]interface{}); len(pending) != 0 {
+		t.Errorf("pending = %v, want no client named", got["pending"])
+	}
+
+	// Without the revocation list nothing is known.
+	testutil.MustExec(t, db, `ALTER TABLE mtls_revoked RENAME TO mtls_revoked_gone`)
+	wantState(status(), services.RevocationUnchecked, revocationUncheckedMessage)
+}

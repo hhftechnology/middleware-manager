@@ -288,6 +288,12 @@ func TestRunRefusesWhatItCannotOpen(t *testing.T) {
 		{name: "a database it cannot create", change: func(cfg *Config) { cfg.DBPath = filepath.Join(blocker, "mm.db") }},
 		{name: "a config folder it cannot create", change: func(cfg *Config) { cfg.ConfigDir = filepath.Join(blocker, "config") }},
 		{name: "a port already in use", change: func(cfg *Config) { cfg.Port = busyPort }},
+		{name: "an admin token file it cannot read", change: func(cfg *Config) { cfg.AdminTokenUnreadable = true }},
+		{name: "an admin token too short to keep out a guess", change: func(cfg *Config) { cfg.AdminToken = "short" }},
+		{name: "an admin token equal to the provider token", change: func(cfg *Config) {
+			cfg.AdminToken = "the-same-long-secret"
+			cfg.ProviderToken = cfg.AdminToken
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -354,6 +360,100 @@ func TestWarnOpenProvider(t *testing.T) {
 			warnOpenProvider(cm, tt.provider)
 			if got := strings.Contains(buf.String(), "PROVIDER_TOKEN"); got != tt.want {
 				t.Errorf("warned = %v, want %v: %s", got, tt.want, buf.String())
+			}
+		})
+	}
+}
+
+// TestMTLSKeyPassphrase covers where the CA key passphrase is read from, and
+// a passphrase file that is set but cannot be used, which must keep new CA
+// keys from being stored in plain.
+func TestMTLSKeyPassphrase(t *testing.T) {
+	dir := t.TempDir()
+	good := filepath.Join(dir, "passphrase")
+	if err := os.WriteFile(good, []byte("from the file\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	empty := filepath.Join(dir, "empty")
+	if err := os.WriteFile(empty, []byte("\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name       string
+		env        map[string]string
+		want       string
+		unreadable bool
+	}{
+		{name: "none set"},
+		{name: "from the environment", env: map[string]string{"MTLS_CA_KEY_PASSPHRASE": "from the env"}, want: "from the env"},
+		{name: "the file wins", env: map[string]string{"MTLS_CA_KEY_PASSPHRASE": "from the env", "MTLS_CA_KEY_PASSPHRASE_FILE": good}, want: "from the file"},
+		{name: "a missing file", env: map[string]string{"MTLS_CA_KEY_PASSPHRASE": "from the env", "MTLS_CA_KEY_PASSPHRASE_FILE": filepath.Join(dir, "missing")}, unreadable: true},
+		{name: "an empty file", env: map[string]string{"MTLS_CA_KEY_PASSPHRASE_FILE": empty}, unreadable: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := LoadConfig(func(key string) (string, bool) {
+				v, ok := tt.env[key]
+				return v, ok
+			}, false)
+			if string(cfg.MTLSKeyPassphrase) != tt.want || cfg.MTLSKeyPassphraseUnreadable != tt.unreadable {
+				t.Errorf("passphrase = %q, unreadable %v; want %q, %v", cfg.MTLSKeyPassphrase, cfg.MTLSKeyPassphraseUnreadable, tt.want, tt.unreadable)
+			}
+		})
+	}
+}
+
+func TestReadAdminToken(t *testing.T) {
+	dir := t.TempDir()
+	good := filepath.Join(dir, "token")
+	if err := os.WriteFile(good, []byte(" from-the-file-0123456789\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	empty := filepath.Join(dir, "empty")
+	if err := os.WriteFile(empty, []byte("\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name       string
+		env        map[string]string
+		want       string
+		unreadable bool
+	}{
+		{name: "none set"},
+		{name: "from the environment, trimmed", env: map[string]string{"ADMIN_TOKEN": " from-the-env-0123456789 "}, want: "from-the-env-0123456789"},
+		{name: "the file wins", env: map[string]string{"ADMIN_TOKEN": "from-the-env-0123456789", "ADMIN_TOKEN_FILE": good}, want: "from-the-file-0123456789"},
+		{name: "a missing file", env: map[string]string{"ADMIN_TOKEN": "from-the-env-0123456789", "ADMIN_TOKEN_FILE": filepath.Join(dir, "missing")}, unreadable: true},
+		{name: "an empty file", env: map[string]string{"ADMIN_TOKEN_FILE": empty}, unreadable: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := LoadConfig(func(key string) (string, bool) {
+				v, ok := tt.env[key]
+				return v, ok
+			}, false)
+			if cfg.AdminToken != tt.want || cfg.AdminTokenUnreadable != tt.unreadable {
+				t.Errorf("admin token = %q, unreadable %v; want %q, %v", cfg.AdminToken, cfg.AdminTokenUnreadable, tt.want, tt.unreadable)
+			}
+		})
+	}
+}
+
+func TestCheckAdminToken(t *testing.T) {
+	tests := []struct {
+		name    string
+		cfg     Config
+		wantErr bool
+	}{
+		{name: "no token starts with a warning", cfg: Config{}},
+		{name: "a long token apart from the provider's", cfg: Config{AdminToken: "admin-0123456789abcdef", ProviderToken: "provider-0123456789"}},
+		{name: "an unreadable file", cfg: Config{AdminTokenUnreadable: true}, wantErr: true},
+		{name: "a short token", cfg: Config{AdminToken: "0123456789abcde"}, wantErr: true},
+		{name: "the provider's token", cfg: Config{AdminToken: "shared-0123456789abc", ProviderToken: "shared-0123456789abc"}, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := checkAdminToken(tt.cfg); (err != nil) != tt.wantErr {
+				t.Errorf("checkAdminToken() = %v, want error %v", err, tt.wantErr)
 			}
 		})
 	}

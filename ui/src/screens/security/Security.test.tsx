@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { secureHeaders } from '@/test/api'
@@ -120,13 +120,53 @@ describe('Security: mutual TLS', () => {
     expect(screen.getByRole('form', { name: 'New certificate authority' })).toBeInTheDocument()
   })
 
-  it('warns when the plugin mutual TLS needs is missing, and opens the catalogue', async () => {
-    const { user, router } = renderApp(PATH, {
-      'GET /api/mtls/plugin/check': { body: { installed: false, plugin_name: 'mtlswhitelist', version: '' } },
+  it("installs HHF Technology's plugin when mutual TLS has none, and says why", async () => {
+    const { user, server } = renderApp(PATH, {
+      'GET /api/mtls/plugin/check': {
+        body: {
+          installed: false,
+          plugin_name: 'mtlswhitelist',
+          version: '',
+          status: 'missing',
+          revocation_module: 'github.com/hhftechnology/mtlswhitelist',
+          required_version: 'v0.5.0',
+        },
+      },
+      'POST /api/plugins/install': { body: { message: 'added', moduleName: 'github.com/hhftechnology/mtlswhitelist' } },
     })
-    expect(await screen.findByText('The mtlswhitelist plugin is not installed')).toBeInTheDocument()
-    await user.click(screen.getByRole('button', { name: 'Open the catalogue' }))
-    await waitFor(() => expect(router.state.location.pathname).toBe('/plugins/catalogue'))
+    expect(await screen.findByText("Install HHF Technology's mtlswhitelist plugin")).toBeInTheDocument()
+    expect(screen.getByText(/refuses revoked certificates/)).toBeInTheDocument()
+    expect(screen.queryByText(/smerschjohann/)).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: "Install HHF Technology's build" }))
+    expect(
+      await screen.findByText('github.com/hhftechnology/mtlswhitelist v0.5.0 added. Restart Traefik once to load it.'),
+    ).toBeInTheDocument()
+    expect(server.writes()).toEqual([
+      {
+        method: 'POST',
+        path: '/api/plugins/install',
+        body: { moduleName: 'github.com/hhftechnology/mtlswhitelist', version: 'v0.5.0' },
+      },
+    ])
+  })
+
+  it('asks for an update when an older release of the plugin is loaded', async () => {
+    renderApp(PATH, {
+      'GET /api/mtls/plugin/check': {
+        body: {
+          installed: true,
+          plugin_name: 'mtlswhitelist',
+          version: 'v0.4.0',
+          module: 'github.com/hhftechnology/mtlswhitelist',
+          status: 'outdated',
+          revocation_module: 'github.com/hhftechnology/mtlswhitelist',
+          required_version: 'v0.5.0',
+          supports_revocation: false,
+        },
+      },
+    })
+    expect(await screen.findByText('Update mtlswhitelist to v0.5.0')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Update to v0.5.0' })).toBeInTheDocument()
   })
 
   it('lists client certificates with their state and how to get each one', async () => {
@@ -193,14 +233,14 @@ describe('Security: mutual TLS', () => {
     const { user, server } = renderApp(PATH, {
       'GET /api/mtls/config': { body: withCA },
       'GET /api/mtls/clients': { body: [laptop] },
-      'PUT /api/mtls/clients/c1/revoke': { body: {} },
+      'PUT /api/mtls/clients/c1/revoke': { body: { enforced: true } },
       'DELETE /api/mtls/clients/c1': { body: {} },
     })
     await user.click(await screen.findByRole('button', { name: 'Revoke Laptop' }))
     let dialog = await screen.findByRole('alertdialog', { name: 'Revoke Laptop?' })
     server.set('GET /api/mtls/clients', { body: [{ ...laptop, revoked: true }] })
     await user.click(within(dialog).getByRole('button', { name: 'Revoke certificate' }))
-    expect(await screen.findByText('Laptop marked revoked')).toBeInTheDocument()
+    expect(await screen.findByText('Laptop revoked')).toBeInTheDocument()
     await user.click(await screen.findByRole('button', { name: 'Delete Laptop' }))
     dialog = await screen.findByRole('alertdialog', { name: 'Delete Laptop?' })
     server.set('GET /api/mtls/clients', { body: [] })
@@ -213,6 +253,38 @@ describe('Security: mutual TLS', () => {
       'PUT /api/mtls/clients/c1/revoke',
       'DELETE /api/mtls/clients/c1',
     ])
+  })
+
+  it('says when Traefik still accepts a revoked certificate', async () => {
+    const { user, server } = renderApp(PATH, {
+      'GET /api/mtls/config': { body: withCA },
+      'GET /api/mtls/clients': { body: [laptop] },
+      'GET /api/mtls/plugin/check': {
+        body: {
+          installed: true,
+          plugin_name: 'mtlswhitelist',
+          version: 'v0.0.4',
+          module: 'github.com/smerschjohann/mtlswhitelist',
+          status: 'other_build',
+          revocation_module: 'github.com/hhftechnology/mtlswhitelist',
+          required_version: 'v0.5.0',
+          supports_revocation: false,
+        },
+      },
+      'PUT /api/mtls/clients/c1/revoke': { body: { enforced: false } },
+    })
+    expect(await screen.findByText("Switch to HHF Technology's mtlswhitelist plugin")).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: "Switch to HHF Technology's build" })).toBeInTheDocument()
+    await user.click(await screen.findByRole('button', { name: 'Revoke Laptop' }))
+    const dialog = await screen.findByRole('alertdialog', { name: 'Revoke Laptop?' })
+    server.set('GET /api/mtls/clients', { body: [{ ...laptop, revoked: true }] })
+    await user.click(within(dialog).getByRole('button', { name: 'Revoke certificate' }))
+    expect(await screen.findByText('Laptop marked revoked, but Traefik still accepts it')).toBeInTheDocument()
+  })
+
+  it('warns when the private keys are not encrypted', async () => {
+    renderApp(PATH, { 'GET /api/mtls/config': { body: { ...withCA, key_protection: 'unencrypted' } } })
+    expect(await screen.findByText('The private keys are stored unencrypted')).toBeInTheDocument()
   })
 
   it('signs a client certificate and clears the password after', async () => {

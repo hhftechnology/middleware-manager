@@ -109,6 +109,12 @@ func TestConfigProxyServesPangolinUnchangedWithoutOverrides(t *testing.T) {
 				`UPDATE mtls_config SET enabled = 1, ca_cert_path = '/certs/ca.crt' WHERE id = 1`},
 		},
 		{
+			name: "global mTLS with revoked certificates and no resource opted in",
+			statements: []string{
+				`UPDATE mtls_config SET enabled = 1, ca_cert_path = '/certs/ca.crt' WHERE id = 1`,
+				`INSERT INTO mtls_revoked (serial, name, expiry) VALUES ('12345', 'phone', '2999-01-01 00:00:00')`},
+		},
+		{
 			name: "global TLS hardening and secure headers with no resource opted in",
 			statements: []string{
 				`UPDATE security_config SET tls_hardening_enabled = 1, secure_headers_enabled = 1 WHERE id = 1`},

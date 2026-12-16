@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/hhftechnology/middleware-manager/models"
@@ -29,11 +30,28 @@ type CertGenerator struct {
 	// and write files anywhere it has permission to. Empty refuses every
 	// write.
 	certsRoot string
+	// passphrase seals the CA private keys; see cert_keys.go. Empty keeps
+	// them as plain PEM.
+	passphrase []byte
+	// passphraseRequired is set when a passphrase was configured but could
+	// not be read; new CA keys are then refused rather than stored plain.
+	passphraseRequired bool
+	// mu orders the changes to the CA and the CRL files, so a revocation and
+	// a rollover never write over each other's files.
+	mu sync.Mutex
+	// task runs the maintenance loop; see StartMaintenance.
+	task *backgroundTask
+	// crlPEM is the CRL last signed, served at /api/mtls/crl. Guarded by mu.
+	crlPEM []byte
+	// crlUntil is when crlPEM expires, and crlStale says a signing failed
+	// after it, so it may miss a revocation. Neither is served. Guarded by mu.
+	crlUntil time.Time
+	crlStale bool
 }
 
 // NewCertGenerator creates a new certificate generator
 func NewCertGenerator(db *sql.DB) *CertGenerator {
-	return &CertGenerator{db: db}
+	return &CertGenerator{db: db, task: newBackgroundTask()}
 }
 
 // SetCertsRoot sets the directory certificate files must stay inside.
@@ -70,6 +88,42 @@ func (cg *CertGenerator) GetConfig() (*models.MTLSConfig, error) {
 	if caExpiry.Valid {
 		config.CAExpiry = &caExpiry.Time
 	}
+	if !config.HasCA {
+		return &config, nil
+	}
+
+	state, err := loadCAState(cg.db)
+	if err != nil {
+		return nil, err
+	}
+	config.Layout = "single"
+	if state.rootPEM != "" {
+		config.Layout = "intermediate"
+	}
+	if issuer, err := parseCertPEM(state.issuerPEM); err == nil {
+		notAfter := issuer.NotAfter
+		config.IssuerExpiry = &notAfter
+	}
+	config.KeyProtection = cg.keyProtection(state.issuerKey)
+	if state.rootKey != "" {
+		// The weaker of the two is reported.
+		if root := cg.keyProtection(state.rootKey); root != KeyProtectionEncrypted {
+			config.KeyProtection = root
+		}
+	}
+	if state.overlapActive(time.Now()) {
+		if prev, err := state.previousIssuer(); err == nil {
+			config.PreviousCASubject = prev.Subject.String()
+		}
+		until := state.prevUntil.Time
+		config.PreviousCAUntil = &until
+	}
+	// The count is shown, not acted on, so a failure to read it does not
+	// make a change that was saved, such as a rollover, look as if it failed.
+	if err := cg.db.QueryRow(`SELECT COUNT(*) FROM mtls_revoked WHERE expiry IS NULL OR expiry > ?`, time.Now()).Scan(&config.RevokedCount); err != nil {
+		slog.Warn("the revoked certificates could not be counted", "error", err)
+		config.RevokedCount = 0
+	}
 
 	return &config, nil
 }
@@ -93,16 +147,19 @@ func (cg *CertGenerator) EnableMTLS() error {
 	// Ensure CA cert is written to filesystem. A CA saved by an earlier
 	// release points at ca/ca.crt; it is moved to the file named after its
 	// content, matched on the CA so one replaced meanwhile keeps its own path.
-	certPath, err := cg.writeCA(config.CertsBasePath, []byte(config.CACert))
-	if err != nil {
+	cg.mu.Lock()
+	defer cg.mu.Unlock()
+	if err := cg.publishTrustLocked(); err != nil {
+		// A database failure leaves the saved path wrong, so it is reported;
+		// a file that could not be written is tried again on the next save.
+		if errors.Is(err, errTrustNotSaved) {
+			return err
+		}
 		slog.Warn("the mTLS CA certificate could not be written for Traefik; it is kept in the database, so check that the certificates folder is writable and save the mTLS settings again", "error", err)
 		return nil
 	}
-	if certPath != config.CACertPath {
-		if _, err := cg.db.Exec(`UPDATE mtls_config SET ca_cert_path = ?, updated_at = ? WHERE id = 1 AND ca_cert = ?`,
-			certPath, time.Now(), config.CACert); err != nil {
-			return fmt.Errorf("failed to save the CA certificate's path: %w", err)
-		}
+	if err := cg.refreshCRLLocked(); err != nil {
+		slog.Warn("the mTLS certificate revocation list could not be written", "error", err)
 	}
 	return nil
 }
@@ -118,6 +175,10 @@ func (cg *CertGenerator) DisableMTLS() error {
 
 // DeleteCA removes the CA and all client certificates
 func (cg *CertGenerator) DeleteCA() error {
+	cg.mu.Lock()
+	defer cg.mu.Unlock()
+	cg.crlPEM = nil
+
 	tx, err := cg.db.Begin()
 	if err != nil {
 		return fmt.Errorf("failed to begin transaction: %w", err)
@@ -129,6 +190,10 @@ func (cg *CertGenerator) DeleteCA() error {
 	if err != nil {
 		return fmt.Errorf("failed to delete clients: %w", err)
 	}
+	// Their revocations go with them: nothing trusts the CA that signed them.
+	if _, err := tx.Exec(`DELETE FROM mtls_revoked`); err != nil {
+		return fmt.Errorf("failed to delete the revoked certificates: %w", err)
+	}
 
 	// Reset CA config
 	_, err = tx.Exec(`
@@ -136,6 +201,11 @@ func (cg *CertGenerator) DeleteCA() error {
 			enabled = 0,
 			ca_cert = '',
 			ca_key = '',
+			ca_root_cert = '',
+			ca_root_key = '',
+			previous_ca_cert = '',
+			previous_ca_key = '',
+			previous_ca_until = NULL,
 			ca_cert_path = '',
 			ca_subject = '',
 			ca_expiry = NULL,
@@ -155,8 +225,13 @@ func (cg *CertGenerator) DeleteCA() error {
 
 // GetClients retrieves all client certificates
 func (cg *CertGenerator) GetClients() ([]models.MTLSClient, error) {
+	state, err := loadCAState(cg.db)
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
 	rows, err := cg.db.Query(`
-		SELECT id, name, cert, p12_password_hint, subject, expiry, revoked, revoked_at, created_at, p12 IS NULL
+		SELECT id, name, cert, p12_password_hint, subject, serial, expiry, revoked, revoked_at, created_at, p12 IS NULL
 		FROM mtls_clients
 		ORDER BY created_at DESC
 	`)
@@ -171,10 +246,11 @@ func (cg *CertGenerator) GetClients() ([]models.MTLSClient, error) {
 		var expiry, revokedAt sql.NullTime
 		var revoked int
 
-		err := rows.Scan(&client.ID, &client.Name, &client.Cert, &client.P12PasswordHint, &client.Subject, &expiry, &revoked, &revokedAt, &client.CreatedAt, &client.Downloaded)
+		err := rows.Scan(&client.ID, &client.Name, &client.Cert, &client.P12PasswordHint, &client.Subject, &client.Serial, &expiry, &revoked, &revokedAt, &client.CreatedAt, &client.Downloaded)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan client row: %w", err)
 		}
+		client.CAStatus = state.clientCAStatus(client.Cert, now)
 
 		client.Revoked = revoked == 1
 		if expiry.Valid {
@@ -200,11 +276,14 @@ func (cg *CertGenerator) GetClient(id string) (*models.MTLSClient, error) {
 	var revoked int
 
 	err := cg.db.QueryRow(`
-		SELECT id, name, cert, p12_password_hint, subject, expiry, revoked, revoked_at, created_at, p12 IS NULL
+		SELECT id, name, cert, p12_password_hint, subject, serial, expiry, revoked, revoked_at, created_at, p12 IS NULL
 		FROM mtls_clients WHERE id = ?
-	`, id).Scan(&client.ID, &client.Name, &client.Cert, &client.P12PasswordHint, &client.Subject, &expiry, &revoked, &revokedAt, &client.CreatedAt, &client.Downloaded)
+	`, id).Scan(&client.ID, &client.Name, &client.Cert, &client.P12PasswordHint, &client.Subject, &client.Serial, &expiry, &revoked, &revokedAt, &client.CreatedAt, &client.Downloaded)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get client: %w", err)
+	}
+	if state, err := loadCAState(cg.db); err == nil {
+		client.CAStatus = state.clientCAStatus(client.Cert, time.Now())
 	}
 
 	client.Revoked = revoked == 1
@@ -263,42 +342,74 @@ var ErrClientDownloaded = errors.New("the client bundle was already downloaded")
 // ErrClientRevoked is returned for the download of a revoked certificate.
 var ErrClientRevoked = errors.New("the client certificate is revoked")
 
-// RevokeClient marks a client certificate as revoked
+// ErrClientNotFound is returned for a client id that does not exist.
+var ErrClientNotFound = errors.New("client not found")
+
+// RevokeClient revokes a client certificate. Its serial number is added to
+// the revoked list, which the mtlswhitelist middleware is given, so Traefik
+// refuses the certificate from the next configuration it loads, and to the
+// CRL, which is signed again.
 func (cg *CertGenerator) RevokeClient(id string) error {
-	result, err := cg.db.Exec(`
-		UPDATE mtls_clients SET revoked = 1, revoked_at = ? WHERE id = ?
-	`, time.Now(), id)
+	return cg.retireClient(id, false)
+}
+
+// DeleteClient removes a client certificate. A certificate that has not
+// expired and was not revoked is revoked first: deleting it from the list
+// must not leave a working certificate that nobody can see any more.
+func (cg *CertGenerator) DeleteClient(id string) error {
+	return cg.retireClient(id, true)
+}
+
+func (cg *CertGenerator) retireClient(id string, remove bool) error {
+	// The lock is held from before the change until the CRL is signed
+	// again, so a CRL request in between cannot be answered with the list
+	// signed before this revocation.
+	cg.mu.Lock()
+	defer cg.mu.Unlock()
+
+	tx, err := cg.db.Begin()
+	if err != nil {
+		return fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	var name, certPEM, serial string
+	err = tx.QueryRow(`SELECT name, cert, serial FROM mtls_clients WHERE id = ?`, id).Scan(&name, &certPEM, &serial)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%w: %s", ErrClientNotFound, id)
+	}
+	if err != nil {
+		return fmt.Errorf("failed to read client: %w", err)
+	}
+
+	now := time.Now()
+	if err := recordRevoked(tx, name, certPEM, serial, now); err != nil {
+		// A record that holds no readable certificate can still be
+		// removed: there is nothing Traefik could be told to refuse.
+		if !remove || !errors.Is(err, errSerialUnknown) {
+			return err
+		}
+	}
+	if remove {
+		_, err = tx.Exec(`DELETE FROM mtls_clients WHERE id = ?`, id)
+	} else {
+		// The bundle goes with it: a revoked certificate is never handed out.
+		_, err = tx.Exec(`UPDATE mtls_clients SET revoked = 1, revoked_at = COALESCE(revoked_at, ?), p12 = NULL, key = '' WHERE id = ?`, now, id)
+	}
 	if err != nil {
 		return fmt.Errorf("failed to revoke client: %w", err)
 	}
-
-	rowsAffected, _ := result.RowsAffected()
-	if rowsAffected == 0 {
-		return fmt.Errorf("client not found: %s", id)
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("failed to commit transaction: %w", err)
 	}
 
+	// The revocation is in force without the CRL; a CRL that cannot be
+	// signed, because the key is locked, is only logged, and the CRL signed
+	// before is then marked stale, so it is not served.
+	if err := cg.refreshCRLLocked(); err != nil {
+		slog.Warn("the mTLS certificate revocation list could not be signed", "error", err)
+	}
 	return nil
-}
-
-// DeleteClient removes a client certificate
-func (cg *CertGenerator) DeleteClient(id string) error {
-	result, err := cg.db.Exec(`DELETE FROM mtls_clients WHERE id = ?`, id)
-	if err != nil {
-		return fmt.Errorf("failed to delete client: %w", err)
-	}
-
-	rowsAffected, _ := result.RowsAffected()
-	if rowsAffected == 0 {
-		return fmt.Errorf("client not found: %s", id)
-	}
-
-	return nil
-}
-
-// WriteCACertToFilesystem writes the CA certificate to the filesystem for Traefik
-func (cg *CertGenerator) WriteCACertToFilesystem(basePath string, caCertPEM []byte) error {
-	_, err := cg.writeCA(basePath, caCertPEM)
-	return err
 }
 
 // caFileName names the CA file after its content. Traefik skips a provider
@@ -311,15 +422,46 @@ func caFileName(caCertPEM []byte) string {
 	return "ca-" + hex.EncodeToString(sum[:8]) + ".crt"
 }
 
-// writeCA writes the CA certificate under basePath as ca/ca-<hash>.crt, the
-// file Traefik is pointed at, and as ca/ca.crt, the fixed name earlier
-// releases used and that a hand-written Traefik file may still name. It
-// returns the path of the first. A stored path is checked again here, because
-// one saved before the guard existed, or under a different root, must not be
+// writeCA writes the CA bundle under its content-addressed name and as
+// ca/ca.crt, the name earlier releases pointed Traefik at, and returns the
+// content-addressed path.
+func (cg *CertGenerator) writeCA(basePath string, caCertPEM []byte) (string, error) {
+	certPath, err := cg.stageCA(basePath, caCertPEM)
+	if err != nil {
+		return "", err
+	}
+	return certPath, cg.writeCAAlias(basePath, caCertPEM)
+}
+
+// stageCA writes the CA bundle under its content-addressed name only. A path
+// saved before stays as it was, so a change that is then not saved leaves
+// Traefik trusting what it trusted.
+func (cg *CertGenerator) stageCA(basePath string, caCertPEM []byte) (string, error) {
+	name := caFileName(caCertPEM)
+	dir, err := cg.writeCAFile(basePath, name, caCertPEM)
+	if err != nil {
+		return "", err
+	}
+	certPath := filepath.Join(dir, "ca", name)
+	slog.Info("mTLS CA certificate written", "file", certPath)
+	return certPath, nil
+}
+
+// writeCAAlias writes the CA bundle as ca/ca.crt. Call it once the change
+// is saved: an installation that still points Traefik at ca/ca.crt trusts
+// what this file holds.
+func (cg *CertGenerator) writeCAAlias(basePath string, caCertPEM []byte) error {
+	_, err := cg.writeCAFile(basePath, "ca.crt", caCertPEM)
+	return err
+}
+
+// writeCAFile writes one file in the ca folder under basePath and returns
+// the resolved basePath. A stored path is checked again here, because one
+// saved before the guard existed, or under a different root, must not be
 // written to either. Every directory and file is then made through an os.Root
 // opened at the certificates root, so a link under it, even one planted after
 // the check, cannot carry the write outside.
-func (cg *CertGenerator) writeCA(basePath string, caCertPEM []byte) (string, error) {
+func (cg *CertGenerator) writeCAFile(basePath, name string, caCertPEM []byte) (string, error) {
 	basePath, err := cg.certsDir(basePath)
 	if err != nil {
 		return "", err
@@ -339,16 +481,10 @@ func (cg *CertGenerator) writeCA(basePath string, caCertPEM []byte) (string, err
 			return "", fmt.Errorf("failed to create the %s folder: %w", dir, err)
 		}
 	}
-	name := caFileName(caCertPEM)
-	for _, file := range []string{name, "ca.crt"} {
-		if err := util.WriteFileAtomic(root, filepath.Join(rel, "ca", file), caCertPEM, 0o644); err != nil {
-			return "", fmt.Errorf("failed to write CA certificate: %w", err)
-		}
+	if err := util.WriteFileAtomic(root, filepath.Join(rel, "ca", name), caCertPEM, 0o644); err != nil {
+		return "", fmt.Errorf("failed to write CA certificate: %w", err)
 	}
-
-	certPath := filepath.Join(basePath, "ca", name)
-	slog.Info("mTLS CA certificate written", "file", certPath)
-	return certPath, nil
+	return basePath, nil
 }
 
 // GetClientCount returns the number of client certificates
@@ -387,7 +523,13 @@ func (cg *CertGenerator) UpdateCertsBasePath(ctx context.Context, basePath strin
 		return dir, nil
 	}
 
-	certPath, err := cg.writeCA(dir, []byte(config.CACert))
+	cg.mu.Lock()
+	defer cg.mu.Unlock()
+	state, err := loadCAState(cg.db)
+	if err != nil {
+		return "", err
+	}
+	certPath, err := cg.writeCA(dir, []byte(state.trustBundle(time.Now())))
 	if err != nil {
 		return "", fmt.Errorf("the CA certificate could not be written under the new folder, so the folder was not changed: %w", err)
 	}
@@ -401,6 +543,9 @@ func (cg *CertGenerator) UpdateCertsBasePath(ctx context.Context, basePath strin
 	}
 	if n, _ := result.RowsAffected(); n == 0 {
 		return "", errors.New("the certificate authority changed while the folder was being moved; try again")
+	}
+	if err := cg.refreshCRLLocked(); err != nil {
+		slog.Warn("the mTLS certificate revocation list could not be written under the new folder", "error", err)
 	}
 	return dir, nil
 }

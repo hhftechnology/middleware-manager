@@ -181,6 +181,9 @@ func runPostMigrationUpdates(db *sql.DB) error {
 		addResourceRouterIDColumns,
 		addServiceSyncColumns,
 		addSecurityPostQuantumColumn,
+		addMTLSRevocationColumns,
+		addMTLSCALayoutColumns,
+		dropMTLSClientKeys,
 	} {
 		if err := update(db); err != nil {
 			return err

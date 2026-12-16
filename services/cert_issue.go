@@ -1,15 +1,17 @@
 package services
 
 import (
+	"crypto"
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math/big"
-	"path/filepath"
 	"time"
 
 	"github.com/google/uuid"
@@ -17,78 +19,86 @@ import (
 	"software.sslmate.com/src/go-pkcs12"
 )
 
-// GenerateCA creates a new Certificate Authority
-func (cg *CertGenerator) GenerateCA(req models.CreateCARequest, basePath string) (*models.MTLSConfig, error) {
-	// Checked before the key is generated, so a refused path costs nothing
-	// and nothing about it is stored.
-	basePath, err := cg.certsDir(basePath)
-	if err != nil {
-		return nil, err
-	}
+// caPair is a new root and the intermediate it signed, which signs the client
+// certificates. Keeping them apart means the root key is only used to sign an
+// intermediate, and a replaced intermediate does not need every trust store
+// changed.
+type caPair struct {
+	rootPEM, rootKeyPEM     []byte
+	issuerPEM, issuerKeyPEM []byte
+	notAfter                time.Time
+	subject                 string
+}
 
-	// Set defaults
+// newCAPair makes a root and an intermediate, both RSA 4096, valid for the
+// requested number of days.
+func newCAPair(req models.CreateCARequest) (*caPair, error) {
 	if req.ValidityDays <= 0 {
 		req.ValidityDays = 1825 // 5 years
 	}
-
-	// Generate RSA 4096-bit private key
-	privateKey, err := rsa.GenerateKey(rand.Reader, 4096)
-	if err != nil {
-		return nil, fmt.Errorf("failed to generate private key: %w", err)
-	}
-
-	// Generate serial number
-	serialNumber, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
-	if err != nil {
-		return nil, fmt.Errorf("failed to generate serial number: %w", err)
-	}
-
-	// Build subject
-	subject := pkix.Name{
-		CommonName: req.CommonName,
-	}
+	subject := pkix.Name{CommonName: req.CommonName}
 	if req.Organization != "" {
 		subject.Organization = []string{req.Organization}
 	}
 	if req.Country != "" {
 		subject.Country = []string{req.Country}
 	}
-
 	notBefore := time.Now()
 	notAfter := notBefore.AddDate(0, 0, req.ValidityDays)
 
-	// Create CA certificate template
-	caTemplate := x509.Certificate{
-		SerialNumber:          serialNumber,
+	rootKey, err := rsa.GenerateKey(rand.Reader, 4096)
+	if err != nil {
+		return nil, fmt.Errorf("failed to generate private key: %w", err)
+	}
+	rootTemplate := &x509.Certificate{
+		SerialNumber:          newSerial(),
 		Subject:               subject,
 		NotBefore:             notBefore,
 		NotAfter:              notAfter,
 		IsCA:                  true,
 		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
 		BasicConstraintsValid: true,
-		MaxPathLen:            0,
-		MaxPathLenZero:        true,
+		// One intermediate may follow the root.
+		MaxPathLen: 1,
 	}
-
-	// Self-sign the CA certificate
-	caCertDER, err := x509.CreateCertificate(rand.Reader, &caTemplate, &caTemplate, &privateKey.PublicKey, privateKey)
+	if rootTemplate.SerialNumber == nil {
+		return nil, errors.New("failed to generate serial number")
+	}
+	rootDER, err := x509.CreateCertificate(rand.Reader, rootTemplate, rootTemplate, &rootKey.PublicKey, rootKey)
 	if err != nil {
 		return nil, fmt.Errorf("failed to create CA certificate: %w", err)
 	}
+	rootCert, err := x509.ParseCertificate(rootDER)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse CA certificate: %w", err)
+	}
 
-	// Encode certificate to PEM
-	caCertPEM := pem.EncodeToMemory(&pem.Block{
-		Type:  "CERTIFICATE",
-		Bytes: caCertDER,
-	})
+	issuerKey, err := rsa.GenerateKey(rand.Reader, 4096)
+	if err != nil {
+		return nil, fmt.Errorf("failed to generate private key: %w", err)
+	}
+	issuerSubject := subject
+	issuerSubject.CommonName = req.CommonName + " Intermediate"
+	issuerTemplate := &x509.Certificate{
+		SerialNumber:          newSerial(),
+		Subject:               issuerSubject,
+		NotBefore:             notBefore,
+		NotAfter:              notAfter,
+		IsCA:                  true,
+		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
+		BasicConstraintsValid: true,
+		MaxPathLen:            0,
+		MaxPathLenZero:        true,
+	}
+	if issuerTemplate.SerialNumber == nil {
+		return nil, errors.New("failed to generate serial number")
+	}
+	issuerDER, err := x509.CreateCertificate(rand.Reader, issuerTemplate, rootCert, &issuerKey.PublicKey, rootKey)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create the intermediate CA certificate: %w", err)
+	}
 
-	// Encode private key to PEM
-	caKeyPEM := pem.EncodeToMemory(&pem.Block{
-		Type:  "RSA PRIVATE KEY",
-		Bytes: x509.MarshalPKCS1PrivateKey(privateKey),
-	})
-
-	// Build subject string for display
 	subjectStr := fmt.Sprintf("CN=%s", req.CommonName)
 	if req.Organization != "" {
 		subjectStr += fmt.Sprintf(", O=%s", req.Organization)
@@ -97,48 +107,193 @@ func (cg *CertGenerator) GenerateCA(req models.CreateCARequest, basePath string)
 		subjectStr += fmt.Sprintf(", C=%s", req.Country)
 	}
 
-	// The CA file is named after its content, so a new CA gives Traefik a new
-	// path and a running Traefik loads it; see caFileName.
-	certPath := filepath.Join(basePath, "ca", caFileName(caCertPEM))
+	return &caPair{
+		rootPEM:      pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rootDER}),
+		rootKeyPEM:   pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(rootKey)}),
+		issuerPEM:    pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: issuerDER}),
+		issuerKeyPEM: pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(issuerKey)}),
+		notAfter:     notAfter,
+		subject:      subjectStr,
+	}, nil
+}
 
-	// Create mTLS config
+// newSerial returns a random 128-bit serial number, or nil if the system has
+// no randomness to give.
+func newSerial() *big.Int {
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
+	if err != nil {
+		return nil
+	}
+	return serial
+}
+
+// GenerateCA creates a new Certificate Authority: a root and an intermediate
+// that signs the client certificates.
+func (cg *CertGenerator) GenerateCA(req models.CreateCARequest, basePath string) (*models.MTLSConfig, error) {
+	// Checked before the key is generated, so a refused path costs nothing
+	// and nothing about it is stored.
+	basePath, err := cg.certsDir(basePath)
+	if err != nil {
+		return nil, err
+	}
+
+	pair, err := newCAPair(req)
+	if err != nil {
+		return nil, err
+	}
+	rootKey, err := cg.sealKey(pair.rootKeyPEM)
+	if err != nil {
+		return nil, err
+	}
+	issuerKey, err := cg.sealKey(pair.issuerKeyPEM)
+	if err != nil {
+		return nil, err
+	}
+
+	cg.mu.Lock()
+	defer cg.mu.Unlock()
+
+	// The CA file holds the root and the intermediate, and is named after
+	// its content, so a new CA gives Traefik a new path and a running Traefik
+	// loads it; see caFileName.
+	bundle := caBundle(string(pair.rootPEM), string(pair.issuerPEM))
+	// The file is written before anything is saved: a new CA clears the
+	// revoked list, and a CA whose file Traefik cannot read would leave the
+	// old CA trusted with nothing it revoked still refused.
+	certPath, err := cg.stageCA(basePath, []byte(bundle))
+	if err != nil {
+		return nil, fmt.Errorf("the CA certificate could not be written for Traefik, so nothing was changed: %w", err)
+	}
+	now := time.Now()
+	notAfter := pair.notAfter
+
 	config := &models.MTLSConfig{
 		ID:            1,
 		Enabled:       false,
-		CACert:        string(caCertPEM),
-		CAKey:         string(caKeyPEM),
+		CACert:        string(pair.issuerPEM),
+		CAKey:         issuerKey,
 		CACertPath:    certPath,
-		CASubject:     subjectStr,
+		CASubject:     pair.subject,
 		CAExpiry:      &notAfter,
 		CertsBasePath: basePath,
 		HasCA:         true,
-		CreatedAt:     time.Now(),
-		UpdatedAt:     time.Now(),
+		CreatedAt:     now,
+		UpdatedAt:     now,
 	}
 
-	// Save to database
-	_, err = cg.db.Exec(`
+	// A new CA starts with no previous CA and no revocations: the
+	// certificates of the one it replaces are no longer trusted at all.
+	tx, err := cg.db.Begin()
+	if err != nil {
+		return nil, fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	_, err = tx.Exec(`
 		UPDATE mtls_config SET
 			ca_cert = ?,
 			ca_key = ?,
+			ca_root_cert = ?,
+			ca_root_key = ?,
+			previous_ca_cert = '',
+			previous_ca_key = '',
+			previous_ca_until = NULL,
 			ca_cert_path = ?,
 			ca_subject = ?,
 			ca_expiry = ?,
 			certs_base_path = ?,
 			updated_at = ?
 		WHERE id = 1
-	`, config.CACert, config.CAKey, config.CACertPath, config.CASubject, config.CAExpiry, config.CertsBasePath, config.UpdatedAt)
+	`, config.CACert, issuerKey, string(pair.rootPEM), rootKey, config.CACertPath, config.CASubject, config.CAExpiry, config.CertsBasePath, config.UpdatedAt)
 	if err != nil {
 		return nil, fmt.Errorf("failed to save CA to database: %w", err)
 	}
+	if _, err := tx.Exec(`DELETE FROM mtls_revoked`); err != nil {
+		return nil, fmt.Errorf("failed to clear the revoked certificates: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("failed to save CA to database: %w", err)
+	}
 
-	// Write CA certificate to filesystem for Traefik
-	if err := cg.WriteCACertToFilesystem(basePath, caCertPEM); err != nil {
-		slog.Warn("the mTLS CA certificate could not be written for Traefik; it is kept in the database, so check that the certificates folder is writable and save the mTLS settings again", "error", err)
-		// Don't fail - cert is in database, user can manually extract
+	cg.writeAliasAfterSave(basePath, []byte(bundle))
+	if err := cg.refreshCRLLocked(); err != nil {
+		slog.Warn("the mTLS certificate revocation list could not be written", "error", err)
 	}
 
 	return config, nil
+}
+
+// caBundle joins a root and its issuing CA into the PEM Traefik trusts. A CA
+// made before the intermediate layout has no root, and is its own bundle.
+func caBundle(rootPEM, issuerPEM string) string {
+	if rootPEM == "" {
+		return issuerPEM
+	}
+	return rootPEM + issuerPEM
+}
+
+// issuingCA reads the CA that signs client certificates now: its certificate,
+// its key, the chain a client presents with its own certificate, and the CA's
+// PEM as stored, which the client is saved against.
+func (cg *CertGenerator) issuingCA() (*x509.Certificate, crypto.Signer, []*x509.Certificate, string, error) {
+	var caCertPEM, caKey, rootPEM string
+	err := cg.db.QueryRow(`SELECT ca_cert, ca_key, ca_root_cert FROM mtls_config WHERE id = 1`).Scan(&caCertPEM, &caKey, &rootPEM)
+	if err != nil {
+		return nil, nil, nil, "", fmt.Errorf("failed to get CA from database: %w", err)
+	}
+	if caCertPEM == "" || caKey == "" {
+		return nil, nil, nil, "", fmt.Errorf("CA not configured - please create a CA first")
+	}
+	caCert, err := parseCertPEM(caCertPEM)
+	if err != nil {
+		return nil, nil, nil, "", fmt.Errorf("failed to parse CA certificate: %w", err)
+	}
+	signer, err := cg.loadSigner(caKey)
+	if err != nil {
+		return nil, nil, nil, "", err
+	}
+	chain := []*x509.Certificate{caCert}
+	if rootPEM != "" {
+		root, err := parseCertPEM(rootPEM)
+		if err != nil {
+			return nil, nil, nil, "", fmt.Errorf("failed to parse the root CA certificate: %w", err)
+		}
+		chain = append(chain, root)
+	}
+	return caCert, signer, chain, caCertPEM, nil
+}
+
+// parseCertPEM parses the first certificate in a PEM string.
+func parseCertPEM(data string) (*x509.Certificate, error) {
+	block, _ := pem.Decode([]byte(data))
+	if block == nil {
+		return nil, errors.New("failed to decode certificate PEM")
+	}
+	return x509.ParseCertificate(block.Bytes)
+}
+
+// parseCertsPEM parses every certificate in a PEM string, in order.
+func parseCertsPEM(data string) ([]*x509.Certificate, error) {
+	rest := []byte(data)
+	var certs []*x509.Certificate
+	for {
+		var block *pem.Block
+		block, rest = pem.Decode(rest)
+		if block == nil {
+			break
+		}
+		if block.Type != "CERTIFICATE" {
+			continue
+		}
+		cert, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			return nil, err
+		}
+		certs = append(certs, cert)
+	}
+	if len(certs) == 0 {
+		return nil, errors.New("no PEM certificate")
+	}
+	return certs, nil
 }
 
 // GenerateClientCert creates a new client certificate signed by the CA
@@ -148,37 +303,9 @@ func (cg *CertGenerator) GenerateClientCert(req models.CreateClientRequest) (*mo
 		req.ValidityDays = 730 // 2 years
 	}
 
-	// Get CA from database
-	var caCertPEM, caKeyPEM, caSubject string
-	err := cg.db.QueryRow(`
-		SELECT ca_cert, ca_key, ca_subject FROM mtls_config WHERE id = 1
-	`).Scan(&caCertPEM, &caKeyPEM, &caSubject)
+	caCert, caKey, chain, caPEM, err := cg.issuingCA()
 	if err != nil {
-		return nil, fmt.Errorf("failed to get CA from database: %w", err)
-	}
-
-	if caCertPEM == "" || caKeyPEM == "" {
-		return nil, fmt.Errorf("CA not configured - please create a CA first")
-	}
-
-	// Parse CA certificate
-	caCertBlock, _ := pem.Decode([]byte(caCertPEM))
-	if caCertBlock == nil {
-		return nil, fmt.Errorf("failed to decode CA certificate PEM")
-	}
-	caCert, err := x509.ParseCertificate(caCertBlock.Bytes)
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse CA certificate: %w", err)
-	}
-
-	// Parse CA private key
-	caKeyBlock, _ := pem.Decode([]byte(caKeyPEM))
-	if caKeyBlock == nil {
-		return nil, fmt.Errorf("failed to decode CA private key PEM")
-	}
-	caKey, err := x509.ParsePKCS1PrivateKey(caKeyBlock.Bytes)
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse CA private key: %w", err)
+		return nil, err
 	}
 
 	// Generate client private key
@@ -187,25 +314,30 @@ func (cg *CertGenerator) GenerateClientCert(req models.CreateClientRequest) (*mo
 		return nil, fmt.Errorf("failed to generate client private key: %w", err)
 	}
 
-	// Generate serial number
-	serialNumber, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
-	if err != nil {
-		return nil, fmt.Errorf("failed to generate serial number: %w", err)
+	serialNumber := newSerial()
+	if serialNumber == nil {
+		return nil, errors.New("failed to generate serial number")
 	}
 
-	// Build client subject based on CA subject but with client name
+	// The client is named after the root, as it was before intermediates,
+	// so header templates and rules that read the common name keep working.
+	named := chain[len(chain)-1]
 	clientSubject := pkix.Name{
-		CommonName: req.Name + "." + caCert.Subject.CommonName,
+		CommonName: req.Name + "." + named.Subject.CommonName,
 	}
-	if len(caCert.Subject.Organization) > 0 {
-		clientSubject.Organization = caCert.Subject.Organization
+	if len(named.Subject.Organization) > 0 {
+		clientSubject.Organization = named.Subject.Organization
 	}
-	if len(caCert.Subject.Country) > 0 {
-		clientSubject.Country = caCert.Subject.Country
+	if len(named.Subject.Country) > 0 {
+		clientSubject.Country = named.Subject.Country
 	}
 
 	notBefore := time.Now()
 	notAfter := notBefore.AddDate(0, 0, req.ValidityDays)
+	// A certificate cannot outlive the CA that signed it.
+	if notAfter.After(caCert.NotAfter) {
+		notAfter = caCert.NotAfter
+	}
 
 	// Create client certificate template
 	clientTemplate := x509.Certificate{
@@ -229,24 +361,19 @@ func (cg *CertGenerator) GenerateClientCert(req models.CreateClientRequest) (*mo
 		Bytes: clientCertDER,
 	})
 
-	// Encode client private key to PEM
-	clientKeyPEM := pem.EncodeToMemory(&pem.Block{
-		Type:  "RSA PRIVATE KEY",
-		Bytes: x509.MarshalPKCS1PrivateKey(clientKey),
-	})
-
 	// Parse the client certificate for PKCS#12
 	clientCert, err := x509.ParseCertificate(clientCertDER)
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse client certificate: %w", err)
 	}
 
-	// Generate PKCS#12 (.p12) file
+	// Generate PKCS#12 (.p12) file. It carries the intermediate as well, so
+	// the device can send it along with its own certificate.
 	encoder := pkcs12.Modern
 	if req.LegacyP12 {
 		encoder = pkcs12.Legacy
 	}
-	p12Data, err := encoder.Encode(clientKey, clientCert, []*x509.Certificate{caCert}, req.P12Password)
+	p12Data, err := encoder.Encode(clientKey, clientCert, chain, req.P12Password)
 	if err != nil {
 		return nil, fmt.Errorf("failed to generate PKCS#12: %w", err)
 	}
@@ -274,23 +401,38 @@ func (cg *CertGenerator) GenerateClientCert(req models.CreateClientRequest) (*mo
 		ID:              clientID,
 		Name:            req.Name,
 		Cert:            string(clientCertPEM),
-		Key:             string(clientKeyPEM),
 		P12:             p12Data,
 		P12PasswordHint: passwordHint,
 		Subject:         subjectStr,
+		Serial:          serialNumber.String(),
 		Expiry:          &notAfter,
 		Revoked:         false,
+		CAStatus:        CAStatusCurrent,
 		CreatedAt:       time.Now(),
 	}
 
-	// Save to database
-	_, err = cg.db.Exec(`
-		INSERT INTO mtls_clients (id, name, cert, key, p12, p12_password_hint, subject, expiry, revoked, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, client.ID, client.Name, client.Cert, client.Key, client.P12, client.P12PasswordHint, client.Subject, client.Expiry, 0, client.CreatedAt)
+	// Save to database. The private key is kept only inside the bundle,
+	// which is encrypted with the bundle's password and removed when it is
+	// downloaded or the certificate is revoked. The row is saved only while
+	// the CA that signed it still signs clients: a rollover that landed
+	// while the key was made would otherwise hand out a certificate of the
+	// replaced CA as a current one.
+	result, err := cg.db.Exec(`
+		INSERT INTO mtls_clients (id, name, cert, key, p12, p12_password_hint, subject, serial, expiry, revoked, created_at)
+		SELECT ?, ?, ?, '', ?, ?, ?, ?, ?, ?, ?
+		WHERE EXISTS (SELECT 1 FROM mtls_config WHERE id = 1 AND ca_cert = ?)
+	`, client.ID, client.Name, client.Cert, client.P12, client.P12PasswordHint, client.Subject, client.Serial, client.Expiry, 0, client.CreatedAt, caPEM)
 	if err != nil {
 		return nil, fmt.Errorf("failed to save client to database: %w", err)
 	}
+	if n, _ := result.RowsAffected(); n != 1 {
+		return nil, ErrCAChanged
+	}
 
 	return client, nil
+}
+
+// issuerKey names a certificate's issuer the way mtls_revoked keeps it.
+func issuerKey(cert *x509.Certificate) string {
+	return hex.EncodeToString(cert.RawIssuer)
 }

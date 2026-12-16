@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -387,6 +388,15 @@ func (h *PluginHandler) GetPluginCatalogue(w http.ResponseWriter, r *http.Reques
 
 		if configuredAs(installedPlugins, plugin.Import) {
 			entry["isInstalled"] = true
+		}
+		// Mutual TLS supports one mtlswhitelist build. The original is offered
+		// only as a way to install HHF Technology's in its place.
+		switch {
+		case strings.EqualFold(moduleOf(plugin.Import), services.OriginalMTLSPluginModule):
+			entry["replacedBy"] = services.RevocationPluginModule
+			entry["replacedByVersion"] = services.RevocationPluginVersion
+		case strings.EqualFold(moduleOf(plugin.Import), services.RevocationPluginModule):
+			entry["recommended"] = true
 		}
 
 		result[i] = entry

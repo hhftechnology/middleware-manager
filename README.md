@@ -68,9 +68,12 @@ middleware-manager:
     - TRAEFIK_STATIC_CONFIG_PATH=/etc/traefik/traefik_config.yml
     - DB_PATH=/data/middleware.db
     - PORT=3456
+    - ADMIN_TOKEN=<a long random value>      # what you sign in with
   ports:
     - "127.0.0.1:3456:3456"
 ```
+
+`ADMIN_TOKEN` protects the web UI and the API: the UI asks for it, and a script sends it as `Authorization: Bearer <token>`. Make it at least 16 characters, for example with `openssl rand -hex 24`, and different from `PROVIDER_TOKEN`. A change made from the UI is refused when the browser says it came from a page on another origin, so another site, or another subdomain of yours, cannot make it with your session; list an origin in `CORS_ORIGIN`, with `ALLOW_CORS` on, to allow it. To keep it out of the environment, put it in a file such as a Docker secret and set `ADMIN_TOKEN_FILE` to its path. Without an admin token the UI needs no sign-in, and creating, renewing or revoking certificates and downloading a client certificate are refused.
 
 `TRAEFIK_API_URL` feeds the Traefik live view and plugin status. In the installer's layout Traefik shares Gerbil's network, so its API answers as `gerbil:8080`; if your Traefik runs as its own service, use `http://traefik:8080`. Traefik's API must be on (`api.insecure: true`, as in the [full example](#a-full-example-of-traefiks-static-configuration) further down).
 
@@ -117,7 +120,7 @@ docker compose restart traefik
 
 Open `http://<host>:3456`. Your Pangolin resources appear under **Resources** within 30 seconds. Choose one, add **Rate Limit** on its **Middlewares** tab, and Traefik applies it within five seconds.
 
-> **Keep port 3456 private.** Middleware Manager has no login in 5.0.0. Anyone who can reach its port can change what Traefik serves. Put it on the same Docker network as Traefik, do not route it through Traefik to the internet, and if you publish the port, publish it only on an address you trust, for example `127.0.0.1:3456:3456` behind an SSH tunnel or a VPN.
+> **Keep port 3456 private.** Set `ADMIN_TOKEN`, so the UI and the API ask for it. Without it anyone who can reach the port can change what Traefik serves. Either way, put the service on the same Docker network as Traefik, publish the port only on `127.0.0.1` as the examples do, and reach it through an SSH tunnel or a VPN. Traefik reads its configuration over the Docker network, so publishing the port on `127.0.0.1` does not affect it. If you route the UI through Traefik, put an authentication middleware in front of it too.
 
 <details>
 <summary><b>Before you start: what you need</b></summary>
@@ -149,11 +152,14 @@ middleware-manager:
     - TRAEFIK_STATIC_CONFIG_PATH=/etc/traefik/traefik.yml
     - DB_PATH=/data/middleware.db
     - PORT=3456
+    - ADMIN_TOKEN=<a long random value>
   ports:
     - "127.0.0.1:3456:3456"
 ```
 
 In this mode Middleware Manager reads the routers Traefik runs from `TRAEFIK_API_URL` and never contacts Pangolin. For each resource you give a middleware, a custom service, headers or a TLS setting, it serves a copy of that resource's router named `<router>-auth`, with the original's own middlewares kept and your additions applied, at one priority step above the original so it takes the traffic. Every middleware and service you create is also served on its own, so a router in your Docker labels or files can use it as `name@http`.
+
+Mutual TLS and hardened TLS need one more step in this mode. Traefik picks a host's TLS options during the handshake, before router priority counts, so the copy and the original router must name the same option, or Traefik falls back to its defaults and asks for no client certificate. Set `tls.options` on the original router to `mm-mtls-verify@http` (or `mm-tls-hardened@http` for hardening alone), for example with the label `traefik.http.routers.<router>.tls.options=mm-mtls-verify@http`. Until it does, the setting is not applied and `/api/traefik-config/status` explains why with `standalone_tls_option`.
 
 Standalone mode is partial in 5.0.0 and will be completed in 5.1.
 
@@ -162,7 +168,11 @@ Standalone mode is partial in 5.0.0 and will be completed in 5.1.
 <details>
 <summary><b>Other ways to run it: docker run</b></summary>
 
+Make the admin token first and keep it: you sign in to Middleware Manager with it, and it is shown nowhere else.
+
 ```bash
+ADMIN_TOKEN="$(openssl rand -hex 24)"
+echo "$ADMIN_TOKEN"   # keep this somewhere safe
 docker run -d --name middleware-manager --restart unless-stopped \
   --network <the network Traefik and Pangolin are on> \
   -p 127.0.0.1:3456:3456 \
@@ -172,6 +182,7 @@ docker run -d --name middleware-manager --restart unless-stopped \
   -e ACTIVE_DATA_SOURCE=pangolin \
   -e PANGOLIN_API_URL=http://pangolin:3001/api/v1 \
   -e TRAEFIK_STATIC_CONFIG_PATH=/etc/traefik/traefik_config.yml \
+  -e ADMIN_TOKEN="$ADMIN_TOKEN" \
   hhftechnology/middleware-manager:latest
 ```
 
@@ -287,8 +298,8 @@ experimental:
             moduleName: github.com/PascalMinder/geoblock
             version: v0.3.9
         mtlswhitelist:
-            moduleName: github.com/smerschjohann/mtlswhitelist
-            version: v0.4.2
+            moduleName: github.com/hhftechnology/mtlswhitelist
+            version: v0.5.0
 log:
     compress: true
     filePath: /var/log/traefik/traefik.log
@@ -511,10 +522,40 @@ The menu folds into a sheet on small screens, and on a desktop the rail collapse
 
 **Protect a resource with client certificates**
 
-1. Install the `mtlswhitelist` plugin from **Plugins** and restart Traefik.
-2. In **Security**, **Mutual TLS**: set the certificate folder (inside `MTLS_CERTS_ROOT`, and mounted into Traefik at the same path), create the certificate authority, then turn mutual TLS on.
-3. Create a client certificate for each device and download its `.p12` file. Each file downloads once, and Middleware Manager then forgets its private key, so keep the file; a lost one is replaced by creating a new client certificate. Import it as shown in [Importing a client certificate](#importing-a-client-certificate).
-4. On the resource's **Security** tab, turn **Mutual TLS** on. A request without a certificate from your authority gets your refusal message instead of the site.
+1. Install HHF Technology's `mtlswhitelist` plugin, `github.com/hhftechnology/mtlswhitelist` v0.5.0 or later: the **Mutual TLS** tab installs it in one step, or add it by hand as shown in [Revoking client certificates](#revoking-client-certificates). Restart Traefik. Middleware Manager supports no other build of this plugin.
+2. Set `MTLS_CA_KEY_PASSPHRASE_FILE` (or `MTLS_CA_KEY_PASSPHRASE`) on the Middleware Manager container, so the authority's private keys are stored encrypted.
+3. In **Security**, **Mutual TLS**: set the certificate folder (inside `MTLS_CERTS_ROOT`, and mounted into Traefik at the same path), create the certificate authority, then turn mutual TLS on.
+4. Create a client certificate for each device and download its `.p12` file. Each file downloads once, and Middleware Manager then forgets its private key, so keep the file; a lost one is replaced by creating a new client certificate. Import it as shown in [Importing a client certificate](#importing-a-client-certificate).
+5. On the resource's **Security** tab, turn **Mutual TLS** on. A request without a certificate from your authority gets your refusal message instead of the site.
+
+### Revoking client certificates
+
+Revoking a client certificate in **Security**, **Mutual TLS**, or deleting one that has not expired, adds its serial number to a revocation list. Middleware Manager puts the list in the `mtlswhitelist` middleware's configuration as `revokedSerials`, and Traefik refuses that certificate once it loads the new configuration, usually within a few seconds. A request that sends no certificate still goes through your whitelist rules as before; a revoked certificate is refused even when a rule would let its address in.
+
+Middleware Manager checks that Traefik has done so rather than assume it. `GET /api/mtls/revocation` reads Traefik's own middlewares through every Traefik data source with an API address, so each Traefik instance you run should be one, and answers `enforced` only when every `mtlswhitelist` middleware Traefik runs is working and lists every revoked serial. Until then it answers `pending`, naming the clients Traefik has not caught up with and any middleware Traefik reports as not working. It answers `recorded` when Traefik does not load HHF Technology's build, so nothing refuses the certificate, and `unchecked` when any Traefik's API cannot be read. `checked` names the instances it asked; a Traefik that is not a data source is not checked. The **Mutual TLS** tab shows a revoked certificate as waiting for Traefik until it is enforced, and asks again every few seconds.
+
+That build is also stricter about the rules themselves. An `ipRange` rule checks the address the connection came from, and reads `X-Forwarded-For` only from a proxy listed in the rule's `trustedProxies`, so Traefik behind Cloudflare or another proxy needs those proxies' ranges there. An `allOf`, `anyOf` or `noneOf` group with no rules, or a `header` rule with no headers, stops the middleware from loading.
+
+Middleware Manager supports one build of the plugin, HHF Technology's [`github.com/hhftechnology/mtlswhitelist`](https://github.com/hhftechnology/mtlswhitelist), v0.5.0 or later, for security reasons. It refuses revoked certificates, checks each certificate against the chain Traefik verified, turns requests away when the revocation list has expired or cannot be read, and trusts `X-Forwarded-For` only from the proxies you list. Other builds do none of these, so a revoked certificate keeps working with them. The **Mutual TLS** tab says when Traefik loads any other build or an older release, and replaces it in one step; the plugin catalogue offers this build in place of the original.
+
+**Upgrading an existing install.** The plugin's name, `mtlswhitelist`, and the settings Middleware Manager writes for it stay the same. Change its `moduleName` and `version` in Traefik's static configuration, or press **Switch to HHF Technology's build** on the **Mutual TLS** tab, then restart Traefik once. If you also set the plugin's two-factor or external policy options by hand on your own middlewares, read the plugin's own upgrade notes first: v0.5.0 changes how those work.
+
+```yaml
+experimental:
+    plugins:
+        mtlswhitelist:
+            moduleName: github.com/hhftechnology/mtlswhitelist
+            version: v0.5.0
+```
+
+Middleware Manager also signs a standard revocation list (CRL) with the authority and writes it next to `ca.crt` as `crl.pem`. During a rollover's overlap the authority it replaced gets its own, `crl-previous.pem`, removed when the overlap ends; each file holds one CRL. They are re-signed whenever a certificate is revoked and at least every six hours, and `GET /api/mtls/crl` serves them together, for other services that check client certificates against a CRL. When a signing fails, for example because the authority's key cannot be opened, the endpoint answers 404 until one succeeds rather than serve a list that may miss a revocation.
+
+### The certificate authority
+
+- **Two levels.** A new authority is a root that signs an intermediate, and the intermediate signs client certificates. Traefik is handed both in one file. An authority made before this release keeps working as it is.
+- **Encrypted keys.** With `MTLS_CA_KEY_PASSPHRASE_FILE` or `MTLS_CA_KEY_PASSPHRASE` set, the authority's private keys are stored encrypted with AES-256-GCM, under a key derived from the passphrase. Keys stored before the passphrase was set are encrypted at the next start. Without the passphrase, existing client certificates keep working, but no new ones can be signed, and the Mutual TLS tab says why. Keep the passphrase with your database backup: the keys cannot be opened without it.
+- **Replacing the authority.** **Replace certificate authority** makes a new one while the current one stays trusted for the overlap you choose (30 days by default, up to a year). Client certificates signed by the old one show **Replace soon** until you issue new ones. When the overlap ends, or when you press **Stop trusting it now**, the old authority is no longer trusted.
+- **Expiry warnings.** The dashboard warns 30 days before the authority, its intermediate or a client certificate expires, and before an overlap ends.
 
 ## How Middleware Manager works
 
@@ -583,7 +624,7 @@ The plugins the shipped templates were checked with:
 
 - **CrowdSec bouncer** (`github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin`, v1.8.4): see [CrowdSec on individual resources](#crowdsec-on-individual-resources).
 - **Geoblock** (`github.com/PascalMinder/geoblock`, v0.3.9): set `countries` to the country codes to allow, or turn on `blackListMode` to block them instead. Set `allowLocalRequests: true` if requests from your own network should pass.
-- **mtlswhitelist** (`github.com/smerschjohann/mtlswhitelist`, v0.4.2): used by Middleware Manager's mutual TLS. You do not assign it yourself; turning mutual TLS on does.
+- **mtlswhitelist** (`github.com/hhftechnology/mtlswhitelist`, v0.5.0): used by Middleware Manager's mutual TLS, and the only build of this plugin it supports. You do not assign it yourself; turning mutual TLS on does.
 - **Badger** (`github.com/fosrl/badger`): Pangolin's own authentication. Keep the version Pangolin's installer set and do not remove it.
 
 ## CrowdSec on individual resources
@@ -680,8 +721,8 @@ Menu names differ between Android versions and makers.
 Keeping certificates safe:
 
 - Use a different, strong file password for each certificate.
-- Revoking a certificate in **Security**, **Mutual TLS** marks it and removes its download, but Traefik has no revocation list, so it keeps accepting that certificate. To lock out a lost device, delete the certificate authority, create a new one and issue new certificates to your other devices.
-- Your certificate authority lives in Middleware Manager's database. Back up `DB_PATH`; a lost authority cannot be recovered, and every certificate it issued would have to be replaced.
+- Revoke the certificate of a lost device in **Security**, **Mutual TLS**. Traefik refuses it once it loads the new configuration, as long as it runs HHF Technology's `mtlswhitelist` (see [Revoking client certificates](#revoking-client-certificates)).
+- Your certificate authority lives in Middleware Manager's database. Back up `DB_PATH`, and the passphrase if you set one; a lost authority cannot be recovered, and every certificate it issued would have to be replaced.
 - Note each certificate's expiry date and issue a new one before it lapses.
 
 </details>
@@ -700,10 +741,14 @@ Keeping certificates safe:
 | `TRAEFIK_CONF_DIR` | `/conf` | Where `resource-overrides.yml` is written when file output is on. |
 | `ENABLE_FILE_CONFIG` | `false` | Also write this service's middlewares to a file for Traefik's file provider. |
 | `MTLS_CERTS_ROOT` | `/etc/traefik` | The only folder certificate files may be written under. |
+| `MTLS_CA_KEY_PASSPHRASE_FILE` | unset | A file holding the passphrase that encrypts the mutual TLS authority's private keys, such as a Docker secret. A trailing newline is ignored. Takes precedence over `MTLS_CA_KEY_PASSPHRASE`. |
+| `MTLS_CA_KEY_PASSPHRASE` | unset | The same passphrase, given directly. |
 | `DB_PATH` | `/data/middleware.db` | The SQLite database. Back it up: it holds every setting and your certificate authority. |
 | `CONFIG_DIR` | `/app/config` | Holds `config.json` and the templates files you keep. |
 | `PORT` | `3456` | The port the API and interface listen on. |
 | `UI_PATH` | `/app/ui/dist` | The built interface. |
+| `ADMIN_TOKEN` | empty | Protects the web UI and the API. The UI asks for it once per browser session, and a script sends it as `Authorization: Bearer <token>`. At least 16 characters and different from `PROVIDER_TOKEN`, or the service does not start. Without it the API is open, and certificate authority changes and certificate downloads are refused. |
+| `ADMIN_TOKEN_FILE` | unset | A file holding the admin token, such as a Docker secret. Takes precedence over `ADMIN_TOKEN`. A file that cannot be read stops the service from starting. |
 | `PROVIDER_TOKEN` | empty | When set, `/api/v1/traefik-config` is served only to requests with `Authorization: Bearer <token>`. Set the same header in Traefik's HTTP provider. |
 | `PLUGIN_CATALOGUE_URL` | Traefik's public catalogue | A mirror of the plugin catalogue, for installs without internet access. |
 | `CHECK_INTERVAL_SECONDS` | `30` | How often resources are read from the data source. |
@@ -722,6 +767,7 @@ Keeping certificates safe:
   - `pangolin_mtls`: Pangolin's own mutual TLS covers the resource, so Middleware Manager leaves its TLS as Pangolin set it.
   - `upstream_tls_options`: Pangolin already chose TLS options for the router.
   - `router_without_tls`: the router does not use TLS, so there is nothing to harden.
+  - `standalone_tls_option`: with the Traefik API as the data source, the router Traefik already runs for the host names other TLS options than mutual TLS or hardening needs. Traefik picks a host's TLS options before router priority counts, so different options on the copy would make it fall back to its defaults and ask for no client certificate. Set `tls.options` on that router to `mm-mtls-verify@http` (or `mm-tls-hardened@http`) and the setting applies at the next refresh.
   - `name_in_use`: Pangolin already declares an object with that name.
   - `file_provider_reference`: a chain names a member with `@file` while file output is off.
 - **Traefik logs a provider error.** Check that Traefik can reach the endpoint in its HTTP provider, and that `/ready` on Middleware Manager answers 200.

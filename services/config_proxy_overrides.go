@@ -50,7 +50,7 @@ func (cp *ConfigProxy) applyResourceOverrides(config *ProxiedTraefikConfig, stat
 		}
 
 		// Build middleware list (mTLS first, then secure headers, then custom headers, then assigned)
-		newMiddlewares := cp.applyRouterTLS(config, state, resource, routerKey, router, mtlsCfg, securityCfg != nil && securityCfg.PostQuantumOnly)
+		newMiddlewares := cp.applyRouterTLS(config, state, resource, routerKey, router, mtlsCfg, securityCfg != nil && securityCfg.PostQuantumOnly, ownRouter)
 
 		// Add secure headers middleware if enabled for this resource
 		if resource.SecureHeadersEnabled && securityCfg != nil && securityCfg.SecureHeadersEnabled {
@@ -173,6 +173,11 @@ func resourceMTLSMiddleware(resource *resourceData, mtlsCfg *mtlsConfigData, not
 	}
 	if mtlsCfg.RefreshInterval != "" {
 		pluginConfig["refreshInterval"] = mtlsCfg.RefreshInterval
+	}
+	// Left out while nothing is revoked, so the configuration of an install
+	// that never revoked anything stays as it was.
+	if len(mtlsCfg.RevokedSerials) > 0 {
+		pluginConfig["revokedSerials"] = append([]string{}, mtlsCfg.RevokedSerials...)
 	}
 
 	// Resource-level overrides

@@ -88,6 +88,38 @@ describe('Plugin catalogue', () => {
     ])
   })
 
+  it("offers HHF Technology's mtlswhitelist in place of the original", async () => {
+    const { user, server } = renderApp(CATALOGUE, {
+      'GET /api/plugins/catalogue': {
+        body: [
+          makeCataloguePlugin({
+            id: 'o1',
+            displayName: 'mTLS Whitelist',
+            import: 'github.com/smerschjohann/mtlswhitelist',
+            latestVersion: 'v0.4.2',
+            replacedBy: 'github.com/hhftechnology/mtlswhitelist',
+            replacedByVersion: 'v0.5.0',
+          }),
+        ],
+      },
+      'POST /api/plugins/install': { body: { message: 'added', moduleName: 'github.com/hhftechnology/mtlswhitelist' } },
+    })
+    const table = await screen.findByRole('table', { name: 'Plugin catalogue' })
+    expect(within(table).getByText(/Not supported for mutual TLS/)).toBeInTheDocument()
+    expect(within(table).queryByRole('button', { name: 'Install mTLS Whitelist' })).not.toBeInTheDocument()
+    await user.click(
+      within(table).getByRole('button', { name: "Install HHF Technology's build in place of mTLS Whitelist" }),
+    )
+    expect(await screen.findByText('added')).toBeInTheDocument()
+    expect(server.writes()).toEqual([
+      {
+        method: 'POST',
+        path: '/api/plugins/install',
+        body: { moduleName: 'github.com/hhftechnology/mtlswhitelist', version: 'v0.5.0' },
+      },
+    ])
+  })
+
   it('searches the catalogue and shows only the most starred until then', async () => {
     const many = Array.from({ length: 30 }, (_, index) =>
       makeCataloguePlugin({ id: `p${index}`, displayName: `Plugin ${index}`, summary: 'Does things', stars: index }),

@@ -30,6 +30,11 @@ export const cataloguePluginSchema = z.object({
   versions: z.array(z.string()).nullish(),
   stars: z.number(),
   isInstalled: z.boolean(),
+  /** Set on the original mtlswhitelist: the build to install in its place. */
+  replacedBy: z.string().nullish(),
+  replacedByVersion: z.string().nullish(),
+  /** Set on HHF Technology's mtlswhitelist, the build mutual TLS supports. */
+  recommended: z.boolean().nullish(),
 })
 export type CataloguePlugin = z.infer<typeof cataloguePluginSchema>
 

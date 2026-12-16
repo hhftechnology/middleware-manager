@@ -63,6 +63,9 @@ export function baseRoutes(): Record<string, Route> {
       body: { enabled: false, ca_subject: '', certs_base_path: '/certs', has_ca: false, client_count: 0 },
     },
     'GET /api/mtls/clients': { body: [] },
+    'GET /api/mtls/revocation': {
+      body: { state: 'enforced', message: 'Traefik refuses every revoked certificate.', middlewares: 1, failing: [], pending: [] },
+    },
     'GET /api/mtls/plugin/check': { body: { installed: true, plugin_name: 'mtlswhitelist', version: 'v0.0.4' } },
     'GET /api/mtls/middleware/config': {
       body: { rules: '', request_headers: '', reject_message: 'Access denied', refresh_interval: 300 },

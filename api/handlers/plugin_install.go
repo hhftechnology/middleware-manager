@@ -6,8 +6,10 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/hhftechnology/middleware-manager/internal/httpjson"
+	"github.com/hhftechnology/middleware-manager/services"
 )
 
 // InstallPluginBody defines the expected request body for installing a plugin
@@ -68,6 +70,9 @@ func (h *PluginHandler) InstallPlugin(w http.ResponseWriter, r *http.Request) {
 	// A module that is already configured is updated where it stands, so
 	// its key, which middlewares name, and its other settings are kept.
 	pluginKey, configured := configuredPluginKey(pluginsConfig, body.ModuleName)
+	if key, ok := mtlsAliasToReplace(pluginsConfig, body.ModuleName); ok {
+		pluginKey, configured = key, true
+	}
 	if !configured {
 		pluginKey = getPluginKey(body.ModuleName)
 	}
@@ -214,4 +219,25 @@ func localPluginClash(experimentalSection map[string]interface{}, moduleName, pl
 		return pluginKey, true
 	}
 	return "", false
+}
+
+// mtlsPluginKey is the key the mTLS middlewares Middleware Manager writes
+// name the plugin by.
+const mtlsPluginKey = "mtlswhitelist"
+
+// mtlsAliasToReplace returns the mTLS middlewares' key when moduleName is
+// the build mutual TLS supports and that key loads another build. Installing
+// the supported build then replaces the module under that key, keeping its
+// other settings, even when the build is also configured under a key of its
+// own: the middlewares only reach the plugin by mtlsPluginKey.
+func mtlsAliasToReplace(plugins map[string]interface{}, moduleName string) (string, bool) {
+	if moduleOf(moduleName) != services.RevocationPluginModule {
+		return "", false
+	}
+	entry, ok := plugins[mtlsPluginKey].(map[string]interface{})
+	if !ok {
+		return "", false
+	}
+	current, _ := entry["moduleName"].(string)
+	return mtlsPluginKey, moduleOf(strings.TrimSpace(current)) != services.RevocationPluginModule
 }

@@ -4,10 +4,12 @@ package app
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -21,32 +23,48 @@ import (
 
 // Config is what the process is started with, read from the environment.
 type Config struct {
-	PangolinAPIURL          string
-	TraefikAPIURL           string
-	TraefikConfDir          string
-	MTLSCertsRoot           string
-	DBPath                  string
-	Port                    string
-	UIPath                  string
-	ConfigDir               string
-	CheckInterval           time.Duration
-	GenerateInterval        time.Duration
-	ServiceInterval         time.Duration
-	Debug                   bool
-	EnableFileConfig        bool
-	AllowCORS               bool
-	CORSOrigin              string
-	AllowLocalDataSources   bool
-	ActiveDataSource        string
-	LogLevel                string
-	TraefikStaticConfigPath string
+	PangolinAPIURL string
+	TraefikAPIURL  string
+	TraefikConfDir string
+	MTLSCertsRoot  string
+	// MTLSKeyPassphrase encrypts the mTLS CA private keys at rest. Empty
+	// keeps them as plain PEM, as earlier releases did.
+	MTLSKeyPassphrase []byte
+	// MTLSKeyPassphraseUnreadable says MTLS_CA_KEY_PASSPHRASE_FILE is set
+	// but could not be read; no new CA key is then stored in plain.
+	MTLSKeyPassphraseUnreadable bool
+	DBPath                      string
+	Port                        string
+	UIPath                      string
+	ConfigDir                   string
+	CheckInterval               time.Duration
+	GenerateInterval            time.Duration
+	ServiceInterval             time.Duration
+	Debug                       bool
+	EnableFileConfig            bool
+	AllowCORS                   bool
+	CORSOrigin                  string
+	AllowLocalDataSources       bool
+	ActiveDataSource            string
+	LogLevel                    string
+	TraefikStaticConfigPath     string
 	// PluginCatalogueURL is where the plugin catalogue is read: the public
 	// Traefik catalogue unless the operator names a mirror.
 	PluginCatalogueURL string
 	// ProviderToken, when set, is the bearer token Traefik must send to read
 	// the configuration this service serves.
 	ProviderToken string
+	// AdminToken, when set, protects the management API: a client signs in
+	// with it or sends it as a bearer token.
+	AdminToken string
+	// AdminTokenUnreadable says ADMIN_TOKEN_FILE is set but could not be
+	// read. The service then refuses to start rather than run unprotected.
+	AdminTokenUnreadable bool
 }
+
+// minAdminTokenLength is the shortest admin token accepted, so the token
+// cannot be guessed through the sign-in endpoint.
+const minAdminTokenLength = 16
 
 // defaultTraefikAPIURL is used when TRAEFIK_API_URL is unset and no address
 // answers discovery: the in-network service name, because host.docker.internal
@@ -111,6 +129,13 @@ const shutdownTimeout = 15 * time.Second
 // order. listener may be nil, in which case Run listens on cfg.Port; a test
 // passes its own so it knows the address.
 func Run(ctx context.Context, cfg Config, listener net.Listener) error {
+	if err := checkAdminToken(cfg); err != nil {
+		if listener != nil {
+			listener.Close()
+		}
+		return err
+	}
+
 	if cfg.TraefikAPIURL == "" {
 		discoveryCtx, cancel := context.WithTimeout(ctx, time.Duration(len(TraefikDiscoveryAddresses()))*discoveryProbeTimeout)
 		discovered, err := DiscoverTraefikAPI(discoveryCtx, TraefikDiscoveryAddresses())
@@ -175,11 +200,14 @@ func Run(ctx context.Context, cfg Config, listener net.Listener) error {
 		CORSOrigin:  cfg.CORSOrigin,
 		PangolinURL: cfg.PangolinAPIURL,
 
-		AllowLocalDataSources: cfg.AllowLocalDataSources,
-		MTLSCertsRoot:         cfg.MTLSCertsRoot,
-		PluginCatalogueURL:    cfg.PluginCatalogueURL,
-		FileConfigEnabled:     cfg.EnableFileConfig,
-		ProviderToken:         cfg.ProviderToken,
+		AllowLocalDataSources:       cfg.AllowLocalDataSources,
+		MTLSCertsRoot:               cfg.MTLSCertsRoot,
+		MTLSKeyPassphrase:           cfg.MTLSKeyPassphrase,
+		MTLSKeyPassphraseUnreadable: cfg.MTLSKeyPassphraseUnreadable,
+		PluginCatalogueURL:          cfg.PluginCatalogueURL,
+		FileConfigEnabled:           cfg.EnableFileConfig,
+		ProviderToken:               cfg.ProviderToken,
+		AdminToken:                  cfg.AdminToken,
 	}, configManager, cfg.TraefikStaticConfigPath)
 	serverStopped := make(chan error, 1)
 	go func() { serverStopped <- server.Serve(listener) }()
@@ -290,6 +318,8 @@ func LoadConfig(lookup func(string) (string, bool), debug bool) Config {
 	if debugStr := getEnv("DEBUG", ""); debugStr != "" {
 		debug = strings.ToLower(debugStr) == "true"
 	}
+	passphrase, passphraseUnreadable := mtlsKeyPassphrase(getEnv)
+	adminToken, adminTokenUnreadable := readAdminToken(getEnv)
 
 	return Config{
 		PangolinAPIURL: getEnv("PANGOLIN_API_URL", "http://pangolin:3001/api/v1"),
@@ -316,10 +346,80 @@ func LoadConfig(lookup func(string) (string, bool), debug bool) Config {
 		TraefikStaticConfigPath: getEnv("TRAEFIK_STATIC_CONFIG_PATH", "/etc/traefik/traefik.yml"),
 		// The certificates path is set through the API, so the directory it
 		// may name is fixed here, by the operator.
-		MTLSCertsRoot:      getEnv("MTLS_CERTS_ROOT", "/etc/traefik"),
-		PluginCatalogueURL: getEnv("PLUGIN_CATALOGUE_URL", services.PluginCatalogueURL),
-		ProviderToken:      strings.TrimSpace(getEnv("PROVIDER_TOKEN", "")),
+		MTLSCertsRoot:               getEnv("MTLS_CERTS_ROOT", "/etc/traefik"),
+		MTLSKeyPassphrase:           passphrase,
+		MTLSKeyPassphraseUnreadable: passphraseUnreadable,
+		PluginCatalogueURL:          getEnv("PLUGIN_CATALOGUE_URL", services.PluginCatalogueURL),
+		ProviderToken:               strings.TrimSpace(getEnv("PROVIDER_TOKEN", "")),
+		AdminToken:                  adminToken,
+		AdminTokenUnreadable:        adminTokenUnreadable,
 	}
+}
+
+// readAdminToken reads the admin token from ADMIN_TOKEN_FILE when it is set,
+// which keeps it out of the process environment, and otherwise from
+// ADMIN_TOKEN. A file that is set but cannot be read, or is empty, is
+// reported as unreadable.
+func readAdminToken(getEnv func(key, fallback string) string) (string, bool) {
+	if file := strings.TrimSpace(getEnv("ADMIN_TOKEN_FILE", "")); file != "" {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			slog.Error("the admin token file could not be read; check ADMIN_TOKEN_FILE", "error", err)
+			return "", true
+		}
+		token := strings.TrimSpace(string(data))
+		if token == "" {
+			slog.Error("the admin token file is empty; check ADMIN_TOKEN_FILE")
+			return "", true
+		}
+		return token, false
+	}
+	return strings.TrimSpace(getEnv("ADMIN_TOKEN", "")), false
+}
+
+// checkAdminToken refuses a start that would leave the API less protected
+// than the operator asked for: an admin token file that cannot be read, a
+// token short enough to guess, or one equal to the provider token, which
+// Traefik holds and which must not open the management API.
+func checkAdminToken(cfg Config) error {
+	switch {
+	case cfg.AdminTokenUnreadable:
+		return errors.New("ADMIN_TOKEN_FILE is set but could not be read, so the service will not start without its admin token")
+	case cfg.AdminToken == "":
+		slog.Warn("ADMIN_TOKEN is not set: the management API needs no sign-in, and certificate authority changes and certificate downloads are refused; set ADMIN_TOKEN, and keep the port on this machine or a private network")
+		return nil
+	case len(cfg.AdminToken) < minAdminTokenLength:
+		return fmt.Errorf("ADMIN_TOKEN must be at least %d characters long", minAdminTokenLength)
+	case cfg.AdminToken == cfg.ProviderToken:
+		return errors.New("ADMIN_TOKEN must differ from PROVIDER_TOKEN, because Traefik holds the provider token")
+	}
+	return nil
+}
+
+// mtlsKeyPassphrase reads the passphrase that encrypts the mTLS CA keys,
+// from MTLS_CA_KEY_PASSPHRASE_FILE when it is set, which keeps it out of the
+// process environment, and otherwise from MTLS_CA_KEY_PASSPHRASE. A file that
+// is set but cannot be read, or is empty, is logged and reported as
+// unreadable: the service still serves its configuration, an encrypted key
+// stays locked, and no new CA key is stored, since it would be stored plain.
+func mtlsKeyPassphrase(getEnv func(key, fallback string) string) ([]byte, bool) {
+	if file := strings.TrimSpace(getEnv("MTLS_CA_KEY_PASSPHRASE_FILE", "")); file != "" {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			slog.Error("the mTLS CA key passphrase file could not be read, so the CA keys stay locked and no new CA can be made; check MTLS_CA_KEY_PASSPHRASE_FILE", "error", err)
+			return nil, true
+		}
+		passphrase := strings.TrimRight(string(data), "\r\n")
+		if passphrase == "" {
+			slog.Error("the mTLS CA key passphrase file is empty, so the CA keys stay locked and no new CA can be made; check MTLS_CA_KEY_PASSPHRASE_FILE")
+			return nil, true
+		}
+		return []byte(passphrase), false
+	}
+	if passphrase := getEnv("MTLS_CA_KEY_PASSPHRASE", ""); passphrase != "" {
+		return []byte(passphrase), false
+	}
+	return nil, false
 }
 
 // warnOpenProvider says once, at start, when Pangolin's configuration is

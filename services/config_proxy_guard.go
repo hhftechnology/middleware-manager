@@ -17,6 +17,7 @@ const (
 	warnPangolinMTLS     = "pangolin_mtls"
 	warnUpstreamTLS      = "upstream_tls_options"
 	warnRouterWithoutTLS = "router_without_tls"
+	warnStandaloneTLS    = "standalone_tls_option"
 	warnNameInUse        = "name_in_use"
 	warnFileReference    = "file_provider_reference"
 	objectKindMiddleware = "middleware"
