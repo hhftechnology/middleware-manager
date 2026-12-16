@@ -67,7 +67,7 @@ func (sw *ServiceWatcher) Start(interval time.Duration) {
 	for {
 		select {
 		case <-ticker.C:
-			logOutcome(&sw.failures, "refresh", sw.refreshFetcher(),
+			logOutcome(context.Background(), &sw.failures, "refresh", sw.refreshFetcher(),
 				"the service watcher could not read the active data source setting; it keeps using the previous one",
 				"the service watcher reads the active data source setting again")
 			sw.pass()
@@ -81,7 +81,7 @@ func (sw *ServiceWatcher) Start(interval time.Duration) {
 // pass runs one check and logs how it went: a failure once until it changes,
 // and the first pass that works after one.
 func (sw *ServiceWatcher) pass() {
-	logOutcome(&sw.failures, "check", sw.checkServices(),
+	logOutcome(context.Background(), &sw.failures, "check", sw.checkServices(),
 		"services could not be read from the data source; the stored services are kept until a check works",
 		"services are read from the data source again",
 		sw.source...)
@@ -176,7 +176,7 @@ func (sw *ServiceWatcher) checkServices() error {
 
 		// Process service
 		err := sw.updateOrCreateService(service)
-		logOutcome(&sw.failures, "service:"+service.ID, err,
+		logOutcome(context.Background(), &sw.failures, "service:"+service.ID, err,
 			"a service from the data source could not be stored; the others are processed",
 			"a service from the data source is stored again",
 			slog.String("service", service.ID))

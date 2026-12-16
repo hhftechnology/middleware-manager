@@ -2,6 +2,7 @@ package database
 
 import (
 	"bytes"
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
@@ -151,6 +152,35 @@ func listBackups(t *testing.T, dir string) []string {
 	return backups
 }
 
+// writeLineage gives a database a backup lineage, as a first start does
+// before its backup.
+func writeLineage(t *testing.T, path string) {
+	t.Helper()
+	raw, err := sql.Open("sqlite3", sqliteDSN(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := ensureLineage(raw); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// lineageOf reads a database's backup lineage.
+func lineageOf(t *testing.T, path string) string {
+	t.Helper()
+	raw, err := sql.Open("sqlite3", sqliteDSN(path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	var lineage string
+	if err := raw.QueryRow("SELECT value FROM "+schemaMetaTable+" WHERE key = ?", lineageKey).Scan(&lineage); err != nil {
+		t.Fatal(err)
+	}
+	return lineage
+}
+
 // clearMigratedVersion makes a database look like one an earlier release left
 // behind, which is the state an upgrade starts from.
 func clearMigratedVersion(dbPath string) error {
@@ -159,7 +189,7 @@ func clearMigratedVersion(dbPath string) error {
 		return err
 	}
 	defer db.Close()
-	_, err = db.Exec("DELETE FROM " + schemaMetaTable)
+	_, err = db.Exec("DELETE FROM "+schemaMetaTable+" WHERE key = ?", appVersionKey)
 	return err
 }
 
@@ -170,6 +200,8 @@ func TestBackupBeforeMigrating_KeepsTheFirstCopy(t *testing.T) {
 	dir := t.TempDir()
 	dbPath := filepath.Join(dir, "older.db")
 	writeOlderDatabase(t, dbPath, "")
+	// The first start wrote the lineage, then took its copy.
+	writeLineage(t, dbPath)
 	earlier := backupPathFor(dbPath, buildinfo.Version, mustTime(t, "2026-01-02T03:04:05Z"))
 	first, err := os.ReadFile(dbPath)
 	if err != nil {
@@ -214,6 +246,13 @@ func TestBackupBeforeMigrating_SkipsUnusableCopies(t *testing.T) {
 				t.Fatal(err)
 			}
 		}},
+		{"another healthy database", func(t *testing.T, path string) {
+			writeOlderDatabase(t, path, "")
+		}},
+		{"another database with a lineage of its own", func(t *testing.T, path string) {
+			writeOlderDatabase(t, path, "")
+			writeLineage(t, path)
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -237,7 +276,7 @@ func TestBackupBeforeMigrating_SkipsUnusableCopies(t *testing.T) {
 					t.Errorf("a scratch file was left behind: %s", name)
 				}
 				if name != filepath.Base(odd) {
-					if err := checkBackup(filepath.Join(dir, name)); err != nil {
+					if err := checkBackup(filepath.Join(dir, name), lineageOf(t, dbPath)); err != nil {
 						t.Errorf("the new backup %s does not check out: %v", name, err)
 					}
 				}
@@ -280,5 +319,60 @@ func TestBackupBeforeMigrating_Failures(t *testing.T) {
 				t.Errorf("path = %q, want none", path)
 			}
 		})
+	}
+}
+
+// TestBackupBeforeMigrating_OnlyItsOwnNames covers a healthy copy of this
+// very database at a name this service does not write, such as a scratch
+// copy or one named by hand: it is not taken for the backup, so a backup is
+// taken under a proper name.
+func TestBackupBeforeMigrating_OnlyItsOwnNames(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "older.db")
+	writeOlderDatabase(t, dbPath, "")
+	writeLineage(t, dbPath)
+	misnamed := dbPath + ".backup-" + buildinfo.Version + "-copy"
+	copyFile(t, dbPath, misnamed)
+
+	db, err := InitDB(dbPath)
+	if err != nil {
+		t.Fatalf("InitDB: %v", err)
+	}
+	defer db.Close()
+
+	backups := listBackups(t, dir)
+	if len(backups) != 2 {
+		t.Fatalf("backups = %v, want the misnamed copy and a new backup", backups)
+	}
+	for _, name := range backups {
+		if name == filepath.Base(misnamed) {
+			continue
+		}
+		stamp := strings.TrimPrefix(name, filepath.Base(dbPath)+".backup-"+buildinfo.Version+"-")
+		if !backupStamp.MatchString(stamp) {
+			t.Errorf("the new backup %s is not named as backupPathFor names one", name)
+		}
+	}
+}
+
+// TestEnsureLineageIsWrittenOnce covers the lineage: the same database keeps
+// the same one, and a backup carries it.
+func TestEnsureLineageIsWrittenOnce(t *testing.T) {
+	db := newTestDB(t)
+	t.Cleanup(func() { _ = db.Close() })
+	first, err := ensureLineage(db.DB)
+	if err != nil || len(first) != 32 {
+		t.Fatalf("ensureLineage() = %q, %v", first, err)
+	}
+	second, err := ensureLineage(db.DB)
+	if err != nil || second != first {
+		t.Fatalf("second ensureLineage() = %q, %v; want %q", second, err, first)
+	}
+	if err := writeBackup(db.DB, filepath.Join(t.TempDir(), "copy.db"), "another-lineage"); err == nil {
+		t.Error("a backup was accepted under a lineage it does not carry")
+	}
+	_ = db.Close()
+	if _, err := ensureLineage(db.DB); err == nil {
+		t.Error("ensureLineage() on a closed database = nil error")
 	}
 }

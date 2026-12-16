@@ -793,7 +793,7 @@ func TestMovingTheCertificatesMovesTheCA(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantPath := filepath.Join(dir, "ca", "ca.crt")
+	wantPath := filepath.Join(dir, "ca", caFileName([]byte(config.CACert)))
 	if config.CertsBasePath != dir || config.CACertPath != wantPath {
 		t.Fatalf("paths = %q and %q, want %q and %q", config.CertsBasePath, config.CACertPath, dir, wantPath)
 	}

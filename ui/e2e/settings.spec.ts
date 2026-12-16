@@ -1,3 +1,6 @@
+import { createServer } from 'node:http'
+import type { AddressInfo } from 'node:net'
+
 import type { Page } from '@playwright/test'
 
 import { confirmed, expect, checkScreen, expectRefusal, open, send, test } from './fixtures'
@@ -19,6 +22,22 @@ async function sources(page: Page) {
 
 async function staticConfigPath(page: Page) {
   return ((await (await page.request.get('/api/plugins/configpath')).json()) as { path: string }).path
+}
+
+/** A local data source that answers every request with status 500. */
+async function failingSource() {
+  let calls = 0
+  const server = createServer((_request, response) => {
+    calls += 1
+    response.writeHead(500).end()
+  })
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+  const { port } = server.address() as AddressInfo
+  return {
+    url: `http://127.0.0.1:${port}`,
+    calls: () => calls,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  }
 }
 
 /** A data source's block: its heading and everything up to the next block. */
@@ -61,15 +80,23 @@ test('a connection test answers with success or the reason it failed (#110)', as
   await traefik.getByRole('button', { name: 'Test the saved connection' }).click()
   await expect(traefik.getByText('Connected')).toBeVisible()
 
-  // An address nothing listens on: the test fails, and says so as an answer.
-  expectRefusal(page, 400, /\/api\/datasource\/pangolin\/test$/)
-  const form = page.getByRole('form', { name: 'Pangolin connection' })
-  await form.getByRole('textbox', { name: 'Address' }).fill('http://127.0.0.1:9/api/v1')
-  await form.getByRole('button', { name: 'Save Pangolin settings' }).click()
-  await confirmed(page, 'Pangolin settings saved')
-  await pangolin.getByRole('button', { name: 'Test the saved connection' }).click()
-  await expect(pangolin.getByText('Could not connect')).toBeVisible()
-  await expect(pangolin.getByText(/^Connection test failed: /)).toBeVisible()
+  // A source that answers at once with an error: the test fails, and says so
+  // as an answer. The failure comes from a server this test runs, so it does
+  // not wait on the service's own five-second connection budget.
+  const failing = await failingSource()
+  try {
+    expectRefusal(page, 502, /\/api\/datasource\/pangolin\/test$/)
+    const form = page.getByRole('form', { name: 'Pangolin connection' })
+    await form.getByRole('textbox', { name: 'Address' }).fill(`${failing.url}/api/v1`)
+    await form.getByRole('button', { name: 'Save Pangolin settings' }).click()
+    await confirmed(page, 'Pangolin settings saved')
+    await pangolin.getByRole('button', { name: 'Test the saved connection' }).click()
+    await expect(pangolin.getByText('Could not connect')).toBeVisible({ timeout: 8_000 })
+    await expect(pangolin.getByText('Connection test failed: the data source answered with status 500.')).toBeVisible()
+    expect(failing.calls()).toBeGreaterThan(0)
+  } finally {
+    await failing.close()
+  }
   await expect(pangolin.getByText('Connected', { exact: true })).toHaveCount(0)
   await checkScreen(page)
 })

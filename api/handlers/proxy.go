@@ -1,8 +1,6 @@
 package handlers
 
 import (
-	"bytes"
-	"encoding/json"
 	"log/slog"
 	"net/http"
 
@@ -49,16 +47,16 @@ func (h *ProxyHandler) GetTraefikConfig(w http.ResponseWriter, r *http.Request) 
 func writeTraefikConfig(w http.ResponseWriter, config *services.ProxiedTraefikConfig) {
 	body, ok := config.Verbatim()
 	if !ok {
-		var buf bytes.Buffer
-		enc := json.NewEncoder(&buf)
-		enc.SetEscapeHTML(false)
-		if err := enc.Encode(config); err != nil {
+		// MarshalJSON is called directly: encoding/json would compact the
+		// upstream's own values, which go out as Pangolin wrote them.
+		encoded, err := config.MarshalJSON()
+		if err != nil {
 			slog.Error("the Traefik configuration could not be encoded", "error", err)
 			httpjson.Write(w, http.StatusInternalServerError, map[string]string{
 				"message": "The Traefik configuration could not be encoded. See the service log for the reason."})
 			return
 		}
-		body = bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
+		body = encoded
 	}
 	w.Header().Set("Content-Type", httpjson.ContentType)
 	w.WriteHeader(http.StatusOK)

@@ -36,7 +36,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Middlewares of equal priority on a resource always run in the same order: the ones made here first, then those from other providers, each by name. They kept the order the database returned them in, which can change between builds.
 - The CI workflows pin every action to the commit of the release named beside it and give the GitHub token read access to the repository only. A change to the `app` package now rebuilds the image.
 - Log lines written while a request is served carry its request id, set once for every logger.
-- The UI loads each screen the first time it opens, and its libraries come in separate files grouped by what changes together, so the largest file is 279 kB instead of one 988 kB file and an update to the app does not make the browser download React again.
+- The UI loads each screen the first time it opens, and its libraries come in separate files grouped by what changes together, so an update to the app does not make the browser download React again. Before the split the new UI was one 988 kB script. Against the 4.x UI on `main`, the largest script is 279 kB instead of 281 kB, but the first page loads more: 937 kB of scripts (293 kB gzipped) instead of 507 kB (139 kB gzipped), and 156 kB of styles (24 kB gzipped) instead of 43 kB (8 kB gzipped).
 - The CI workflows use the current major versions of their actions (checkout, setup-go, setup-node and upload-artifact v7, pnpm setup v6, Docker build-push v7, Docker login, buildx and QEMU v4), all on Node 24.
 - A change saved through the API reaches Traefik on its next poll. The merged configuration was cached for five seconds, so an attached or removed middleware could take that long; any successful write now ends the cache.
 - The container image builds the UI with pnpm on Node 22 and runs on Alpine 3.23, from Alpine 3.18.
@@ -84,7 +84,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
-- `curl` and the eight packages it pulls in are no longer in the image; the container's health check uses the `wget` built into the base image. The image is about 5 MB smaller on disk and about 2 MB smaller to download.
+- `curl` and the eight packages it pulls in are no longer in the image; the container's health check uses the `wget` built into the base image. Against the 4.x image the compressed pull is 11.94 MB instead of 12.67 MB on amd64 (0.73 MB less) and 11.71 MB instead of 12.28 MB on arm64 (0.57 MB less), and the unpacked filesystem is about 4.7 MB smaller. The binary itself grew from 12.9 MB to 14.9 MB.
 - Around a thousand lines of unreachable code: duplicate database accessors, two sets of transaction helpers, a parallel cleanup manager, the generator's abandoned router and service builders, unused identifier helpers, a service schema step that looked for a file no release has shipped, and a second creation of the external middleware table. Nothing on the Traefik configuration contract was touched.
 - Code only tests could reach: the in-memory cache package, the JSON conversion helpers, the HTTP router, middleware and service wrapper types, a second resource fetcher, the plugin catalogue page parser, two host extraction helpers, a duration-quote cleaner that no handler called, and the running flags the background tasks kept only for tests.
 - A helper in the file configuration writer that returned what it was given unchanged.

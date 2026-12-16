@@ -2,6 +2,7 @@ package services
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -119,7 +120,7 @@ func (cg *ConfigGenerator) Start(interval time.Duration) {
 // and the first pass that works after it.
 func (cg *ConfigGenerator) logPass(err error) {
 	file := slog.String("file", filepath.Join(cg.confDir, "resource-overrides.yml"))
-	logOutcome(&cg.failures, "generate", err, "the configuration file could not be written, so Traefik keeps the last one written", "the configuration file can be written again", file)
+	logOutcome(context.Background(), &cg.failures, "generate", err, "the configuration file could not be written, so Traefik keeps the last one written", "the configuration file can be written again", file)
 }
 
 // Stop asks the generator to stop and waits for the pass it is in, so a

@@ -71,7 +71,7 @@ func (rw *ResourceWatcher) Start(interval time.Duration) {
 	for {
 		select {
 		case <-ticker.C:
-			logOutcome(&rw.failures, "refresh", rw.refreshFetcher(),
+			logOutcome(context.Background(), &rw.failures, "refresh", rw.refreshFetcher(),
 				"the resource watcher could not read the active data source setting; it keeps using the previous one",
 				"the resource watcher reads the active data source setting again")
 			rw.pass()
@@ -85,7 +85,7 @@ func (rw *ResourceWatcher) Start(interval time.Duration) {
 // pass runs one check and logs how it went: a failure once until it changes,
 // and the first pass that works after one.
 func (rw *ResourceWatcher) pass() {
-	logOutcome(&rw.failures, "check", rw.checkResources(),
+	logOutcome(context.Background(), &rw.failures, "check", rw.checkResources(),
 		"resources could not be read from the data source; the stored resources are kept until a check works",
 		"resources are read from the data source again",
 		rw.source...)
@@ -191,7 +191,7 @@ func (rw *ResourceWatcher) checkResources() error {
 
 		// Process resource and get its internal ID
 		internalID, err := rw.updateOrCreateResource(resource, index)
-		logOutcome(&rw.failures, "resource:"+resource.ID, err,
+		logOutcome(context.Background(), &rw.failures, "resource:"+resource.ID, err,
 			"a resource from the data source could not be stored; the others are processed",
 			"a resource from the data source is stored again",
 			slog.String("router", resource.ID), slog.String("host", resource.Host))

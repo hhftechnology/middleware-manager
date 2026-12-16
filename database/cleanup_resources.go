@@ -16,7 +16,7 @@ func (db *DB) CleanupDuplicateResources(opts CleanupOptions) error {
 	// Get all resources
 	// Ordered for the same reason as the services: ties are broken by
 	// position, and the position has to be the same on every start.
-	rows, err := db.Query("SELECT id, host, service_id, status FROM resources ORDER BY id")
+	rows, err := db.Query("SELECT id, COALESCE(pangolin_router_id, ''), host, service_id, status FROM resources ORDER BY id")
 	if err != nil {
 		return fmt.Errorf("failed to query resources: %w", err)
 	}
@@ -24,7 +24,12 @@ func (db *DB) CleanupDuplicateResources(opts CleanupOptions) error {
 
 	// Map to track resources by normalized ID
 	type resourceInfo struct {
-		ID        string
+		ID string
+		// Name is the router the resource stands for: its router id, or
+		// for a resource stored before resources had their own ids, the
+		// id itself. The choice of which copy to keep reads this, never a
+		// generated id, which says nothing about the router.
+		Name      string
 		Host      string
 		ServiceID string
 		Status    string
@@ -35,14 +40,19 @@ func (db *DB) CleanupDuplicateResources(opts CleanupOptions) error {
 
 	// Process each resource
 	for rows.Next() {
-		var id, host, serviceID, status string
-		if err := rows.Scan(&id, &host, &serviceID, &status); err != nil {
+		var id, routerID, host, serviceID, status string
+		if err := rows.Scan(&id, &routerID, &host, &serviceID, &status); err != nil {
 			return fmt.Errorf("failed to scan resource: %w", err)
 		}
 
 		// Add to host map
+		name := routerID
+		if name == "" {
+			name = id
+		}
 		hostMap[host] = append(hostMap[host], resourceInfo{
 			ID:        id,
+			Name:      name,
 			Host:      host,
 			ServiceID: serviceID,
 			Status:    status,
@@ -84,7 +94,7 @@ func (db *DB) CleanupDuplicateResources(opts CleanupOptions) error {
 			bestIdx := 0
 
 			for i, res := range activeResources {
-				normalizedID := util.NormalizeID(res.ID)
+				normalizedID := util.NormalizeID(res.Name)
 
 				if bestID == "" {
 					bestID = normalizedID
@@ -121,7 +131,7 @@ func (db *DB) CleanupDuplicateResources(opts CleanupOptions) error {
 			bestID := ""
 
 			for i, res := range disabledResources {
-				normalizedID := util.NormalizeID(res.ID)
+				normalizedID := util.NormalizeID(res.Name)
 
 				if bestID == "" {
 					bestID = normalizedID

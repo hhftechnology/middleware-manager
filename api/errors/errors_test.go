@@ -281,3 +281,49 @@ func TestRespondLogLevel(t *testing.T) {
 		})
 	}
 }
+
+// TestRespondWithFieldsKeepsTheEnvelope covers the answer that carries an
+// older shape's fields beside the envelope: the extra fields are written,
+// the envelope's own always win, and a request_id the caller passes is never
+// written when the request has none.
+func TestRespondWithFieldsKeepsTheEnvelope(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug})))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	extra := map[string]any{"success": false, "name": "pangolin", "code": "mine", "status": 1, "message": "mine", "request_id": "forged"}
+
+	r, w := newTestContext()
+	RespondWithFields(w, r, CodeUpstreamUnavailable, "Connection test failed.", errors.New("dial tcp: refused"), slog.LevelInfo, extra)
+	var body map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("parsing %q: %v", w.Body.String(), err)
+	}
+	if w.Code != http.StatusBadGateway || body["code"] != string(CodeUpstreamUnavailable) || body["status"] != float64(http.StatusBadGateway) || body["message"] != "Connection test failed." {
+		t.Errorf("answer = %d %v, want the envelope's own fields", w.Code, body)
+	}
+	if body["success"] != false || body["name"] != "pangolin" {
+		t.Errorf("answer = %v, want the extra fields beside the envelope", body)
+	}
+	if _, present := body["request_id"]; present {
+		t.Errorf("answer = %v, want no request_id when the request has none", body)
+	}
+	if strings.Contains(w.Body.String(), "refused") {
+		t.Errorf("answer %q carries the error", w.Body.String())
+	}
+	if !strings.Contains(logs.String(), "level=INFO") || !strings.Contains(logs.String(), "dial tcp: refused") {
+		t.Errorf("log = %q, want the error logged at the level given", logs.String())
+	}
+
+	r, w = newTestContext()
+	r = r.WithContext(WithRequestID(r.Context(), "req-fields"))
+	RespondWithFields(w, r, Code("no_such_code"), "", nil, slog.LevelWarn, extra)
+	body = map[string]any{}
+	if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		t.Fatalf("parsing %q: %v", w.Body.String(), err)
+	}
+	if w.Code != http.StatusInternalServerError || body["code"] != string(CodeInternal) || body["request_id"] != "req-fields" || body["message"] == "mine" {
+		t.Errorf("answer = %d %v, want internal with the request's own id", w.Code, body)
+	}
+}

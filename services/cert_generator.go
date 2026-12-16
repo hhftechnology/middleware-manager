@@ -2,7 +2,9 @@ package services
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -88,11 +90,20 @@ func (cg *CertGenerator) EnableMTLS() error {
 		return fmt.Errorf("failed to enable mTLS: %w", err)
 	}
 
-	// Ensure CA cert is written to filesystem
-	if err := cg.WriteCACertToFilesystem(config.CertsBasePath, []byte(config.CACert)); err != nil {
+	// Ensure CA cert is written to filesystem. A CA saved by an earlier
+	// release points at ca/ca.crt; it is moved to the file named after its
+	// content, matched on the CA so one replaced meanwhile keeps its own path.
+	certPath, err := cg.writeCA(config.CertsBasePath, []byte(config.CACert))
+	if err != nil {
 		slog.Warn("the mTLS CA certificate could not be written for Traefik; it is kept in the database, so check that the certificates folder is writable and save the mTLS settings again", "error", err)
+		return nil
 	}
-
+	if certPath != config.CACertPath {
+		if _, err := cg.db.Exec(`UPDATE mtls_config SET ca_cert_path = ?, updated_at = ? WHERE id = 1 AND ca_cert = ?`,
+			certPath, time.Now(), config.CACert); err != nil {
+			return fmt.Errorf("failed to save the CA certificate's path: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -265,8 +276,20 @@ func (cg *CertGenerator) WriteCACertToFilesystem(basePath string, caCertPEM []by
 	return err
 }
 
-// writeCA writes the CA certificate as ca/ca.crt under basePath and returns
-// the path Traefik reads it from. A stored path is checked again here, because
+// caFileName names the CA file after its content. Traefik skips a provider
+// configuration equal to the one it has, so a new CA written over the same
+// path would not be loaded by a running Traefik: it would keep trusting the
+// old CA until restarted. A name that changes with the certificate makes the
+// configuration change with it.
+func caFileName(caCertPEM []byte) string {
+	sum := sha256.Sum256(caCertPEM)
+	return "ca-" + hex.EncodeToString(sum[:8]) + ".crt"
+}
+
+// writeCA writes the CA certificate under basePath as ca/ca-<hash>.crt, the
+// file Traefik is pointed at, and as ca/ca.crt, the fixed name earlier
+// releases used and that a hand-written Traefik file may still name. It
+// returns the path of the first. A stored path is checked again here, because
 // one saved before the guard existed, or under a different root, must not be
 // written to either. Every directory and file is then made through an os.Root
 // opened at the certificates root, so a link under it, even one planted after
@@ -291,11 +314,14 @@ func (cg *CertGenerator) writeCA(basePath string, caCertPEM []byte) (string, err
 			return "", fmt.Errorf("failed to create the %s folder: %w", dir, err)
 		}
 	}
-	if err := util.WriteFileAtomic(root, filepath.Join(rel, "ca", "ca.crt"), caCertPEM, 0o644); err != nil {
-		return "", fmt.Errorf("failed to write CA certificate: %w", err)
+	name := caFileName(caCertPEM)
+	for _, file := range []string{name, "ca.crt"} {
+		if err := util.WriteFileAtomic(root, filepath.Join(rel, "ca", file), caCertPEM, 0o644); err != nil {
+			return "", fmt.Errorf("failed to write CA certificate: %w", err)
+		}
 	}
 
-	certPath := filepath.Join(basePath, "ca", "ca.crt")
+	certPath := filepath.Join(basePath, "ca", name)
 	slog.Info("mTLS CA certificate written", "file", certPath)
 	return certPath, nil
 }

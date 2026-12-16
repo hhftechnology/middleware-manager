@@ -1,13 +1,16 @@
 package database
 
 import (
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -18,6 +21,11 @@ const schemaMetaTable = "schema_meta"
 // appVersionKey is the row of schemaMetaTable holding the release whose
 // migrations have run against this database.
 const appVersionKey = "app_version"
+
+// lineageKey is the row of schemaMetaTable naming this database's line of
+// backups. It is written once, before the first backup, so every backup taken
+// from this database carries it, and a file that does not is not one of them.
+const lineageKey = "backup_lineage"
 
 // ErrBackupFailed is returned when a pre-migration backup could not be taken.
 // It is not advisory: a migration that cannot be rolled back is not run.
@@ -61,7 +69,12 @@ func backupBeforeMigrating(db *sql.DB, dbPath, version string) (string, error) {
 		return "", nil
 	}
 
-	if existing, found, err := existingBackup(dbPath, version); err != nil {
+	lineage, err := ensureLineage(db)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrBackupFailed, err)
+	}
+
+	if existing, found, err := existingBackup(dbPath, version, lineage); err != nil {
 		return "", fmt.Errorf("%w: %w", ErrBackupFailed, err)
 	} else if found {
 		// A previous start of this release already took one. Taking another
@@ -72,7 +85,7 @@ func backupBeforeMigrating(db *sql.DB, dbPath, version string) (string, error) {
 	}
 
 	backupPath := backupPathFor(dbPath, version, time.Now().UTC())
-	if err := writeBackup(db, backupPath); err != nil {
+	if err := writeBackup(db, backupPath, lineage); err != nil {
 		return "", fmt.Errorf("%w: %w", ErrBackupFailed, err)
 	}
 
@@ -94,8 +107,8 @@ func hasNoTables(db *sql.DB) (bool, error) {
 // given release.
 //
 // A missing table or row means no: an older release never wrote one, and that
-// is exactly the case a backup is for. The table is not created here, so that
-// nothing has changed on disk before the backup is taken.
+// is exactly the case a backup is for. The table is not created here; the
+// only row written before the backup is the lineage, by ensureLineage.
 func alreadyMigrated(db *sql.DB, version string) bool {
 	var stored string
 	query := fmt.Sprintf("SELECT value FROM %s WHERE key = ?", schemaMetaTable)
@@ -131,8 +144,49 @@ func backupPathFor(dbPath, version string, when time.Time) string {
 	return fmt.Sprintf("%s.backup-%s-%s", dbPath, version, when.Format("20060102T150405Z"))
 }
 
-// existingBackup reports whether a backup for this release is already there.
-func existingBackup(dbPath, version string) (string, bool, error) {
+// ensureLineage returns this database's backup lineage, writing a new one the
+// first time. It is the one change made to a database before its backup is
+// taken: a single row in a table earlier releases do not read, so a backup
+// restored under an earlier release works as it did. It is what ties a backup
+// to the database it was taken from, so another database's file put at a
+// backup's name is never taken for the way back.
+func ensureLineage(db *sql.DB) (string, error) {
+	create := fmt.Sprintf(
+		"CREATE TABLE IF NOT EXISTS %s (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+		schemaMetaTable,
+	)
+	if _, err := db.Exec(create); err != nil {
+		return "", fmt.Errorf("failed to create the %s table: %w", schemaMetaTable, err)
+	}
+	var lineage string
+	query := fmt.Sprintf("SELECT value FROM %s WHERE key = ?", schemaMetaTable)
+	switch err := db.QueryRow(query, lineageKey).Scan(&lineage); {
+	case err == nil && lineage != "":
+		return lineage, nil
+	case err != nil && !errors.Is(err, sql.ErrNoRows):
+		return "", fmt.Errorf("failed to read the backup lineage: %w", err)
+	}
+	random := make([]byte, 16)
+	if _, err := rand.Read(random); err != nil {
+		return "", fmt.Errorf("failed to make a backup lineage: %w", err)
+	}
+	lineage = hex.EncodeToString(random)
+	upsert := fmt.Sprintf(
+		"INSERT INTO %s (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+		schemaMetaTable,
+	)
+	if _, err := db.Exec(upsert, lineageKey, lineage); err != nil {
+		return "", fmt.Errorf("failed to record the backup lineage: %w", err)
+	}
+	return lineage, nil
+}
+
+// backupStamp is the time part of a backup's name, as backupPathFor writes it.
+var backupStamp = regexp.MustCompile(`^[0-9]{8}T[0-9]{6}Z$`)
+
+// existingBackup reports whether a backup for this release, taken from this
+// database, is already there.
+func existingBackup(dbPath, version, lineage string) (string, bool, error) {
 	dir := filepath.Dir(dbPath)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -145,10 +199,16 @@ func existingBackup(dbPath, version string) (string, bool, error) {
 			continue
 		}
 		candidate := filepath.Join(dir, entry.Name())
-		if err := checkBackup(candidate); err != nil {
-			// A link, a folder or a copy cut short is not a rollback image.
-			// It is left where it is, for the operator to look at, and a
-			// new backup is taken.
+		if !backupStamp.MatchString(strings.TrimPrefix(entry.Name(), prefix)) {
+			// A scratch copy, or a file named by hand, is not one this
+			// service wrote under its final name.
+			slog.Warn("a file named like a backup of this release is not one, so it is not used", "file", candidate)
+			continue
+		}
+		if err := checkBackup(candidate, lineage); err != nil {
+			// A link, a folder, a copy cut short or another database is
+			// not a rollback image. It is left where it is, for the
+			// operator to look at, and a new backup is taken.
 			slog.Warn("a file named like a backup of this release is not a usable backup, so a new one is taken", "file", candidate, "error", err)
 			continue
 		}
@@ -160,13 +220,13 @@ func existingBackup(dbPath, version string) (string, bool, error) {
 // writeBackup takes the snapshot under a name no backup search matches,
 // checks it, and only then gives it its final name, so a backup that was
 // cut short is never taken for a complete one.
-func writeBackup(db *sql.DB, backupPath string) error {
+func writeBackup(db *sql.DB, backupPath, lineage string) error {
 	scratch := fmt.Sprintf("%s.partial-%d", backupPath, time.Now().UnixNano())
 	if _, err := db.Exec(fmt.Sprintf("VACUUM INTO %s", quoteSQLiteString(scratch))); err != nil {
 		_ = os.Remove(scratch)
 		return err
 	}
-	if err := checkBackup(scratch); err != nil {
+	if err := checkBackup(scratch, lineage); err != nil {
 		_ = os.Remove(scratch)
 		return fmt.Errorf("the new backup did not check out: %w", err)
 	}
@@ -177,11 +237,12 @@ func writeBackup(db *sql.DB, backupPath string) error {
 	return nil
 }
 
-// checkBackup reports why a file is not a usable backup: it is not a plain
-// file, it does not open as a database, SQLite's own check finds damage, or
-// it holds no tables. It reads the file as immutable, so the check leaves no
+// checkBackup reports why a file is not a usable backup of the database with
+// this lineage: it is not a plain file, it does not open as a database,
+// SQLite's own check finds damage, it holds no tables, or it was taken from
+// another database. It reads the file as immutable, so the check leaves no
 // journal files beside the backup.
-func checkBackup(path string) error {
+func checkBackup(path, lineage string) error {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return err
@@ -206,6 +267,11 @@ func checkBackup(path string) error {
 		return err
 	} else if empty {
 		return errors.New("it holds no tables")
+	}
+	var got string
+	query := fmt.Sprintf("SELECT value FROM %s WHERE key = ?", schemaMetaTable)
+	if err := backup.QueryRow(query, lineageKey).Scan(&got); err != nil || got != lineage {
+		return errors.New("it was not taken from this database")
 	}
 	return nil
 }

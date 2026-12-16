@@ -36,7 +36,10 @@ export const datasourceApi = {
   list: () => request('GET', '/api/datasource', sourcesSchema),
   setActive: (name: string) => request('PUT', '/api/datasource/active', anyBody, { body: { name } }),
   save: (name: string, input: DataSourceInput) => request('PUT', path(name), anyBody, { body: input }),
-  /** Reads the outcome from the success flag, so a failed test is an answer, not an error. */
+  /**
+   * Reads the outcome from the success flag, so a failed test is an answer, not an error.
+   * A bad address answers 400 and an unreachable source 502, each in the error envelope.
+   */
   test: (name: string, input?: DataSourceInput) =>
-    request('POST', `${path(name)}/test`, testSchema, { body: input, answers: [400] }),
+    request('POST', `${path(name)}/test`, testSchema, { body: input, answers: [400, 502] }),
 }

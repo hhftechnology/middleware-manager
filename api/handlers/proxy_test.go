@@ -283,8 +283,8 @@ func TestProxyHandlerReportsSkippedOverrides(t *testing.T) {
 // for byte. With an override on one resource, Pangolin's TLS option and the
 // other router's tls block still go out as Pangolin wrote them, in its key
 // order, which the reordered copy of the fixture checks: its keys are in an
-// order a re-encoding would not keep. Pangolin writes no spacing, and the
-// encoder writes none either.
+// order a re-encoding would not keep. The spaced copy checks that spacing
+// inside Pangolin's values is kept too, though Pangolin writes none.
 func TestTraefikConfigServesPangolinsBytes(t *testing.T) {
 	fixture, err := os.ReadFile(filepath.Join("..", "..", "services", "testdata", "pangolin-traefik-config.json"))
 	if err != nil {
@@ -310,6 +310,18 @@ func TestTraefikConfigServesPangolinsBytes(t *testing.T) {
 		t.Fatal("the reordered copy is the fixture")
 	}
 
+	// The same document with spacing inside router 1's tls block and inside
+	// the option, as a pretty-printing upstream would send.
+	spacedTLS := []byte(`"tls":{ "certResolver" : "letsencrypt",
+        "options" : "resource-1-mtls" }`)
+	spacedOption := []byte(`"resource-1-mtls":{
+      "clientAuth" : { ` + string(caFiles) + ` , "clientAuthType" : "RequireAndVerifyClientCert" } }`)
+	spaced := bytes.Replace(fixture, routerTLS, spacedTLS, 1)
+	spaced = bytes.Replace(spaced, option, spacedOption, 1)
+	if bytes.Equal(spaced, fixture) {
+		t.Fatal("the spaced copy is the fixture")
+	}
+
 	const hardenApp2 = `UPDATE resources SET tls_hardening_enabled = 1 WHERE id = 'res-2'`
 	tests := []struct {
 		name      string
@@ -324,6 +336,9 @@ func TestTraefikConfigServesPangolinsBytes(t *testing.T) {
 			keep: [][]byte{option, routerTLS}},
 		{name: "hardened TLS, Pangolin's keys in another order", upstream: reordered, statement: hardenApp2,
 			keep: [][]byte{reorderedOption, reorderedTLS}},
+		{name: "no override, spacing inside Pangolin's values", upstream: spaced, identical: true},
+		{name: "hardened TLS, spacing inside Pangolin's values", upstream: spaced, statement: hardenApp2,
+			keep: [][]byte{spacedOption, spacedTLS}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

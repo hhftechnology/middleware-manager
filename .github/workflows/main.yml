@@ -22,6 +22,7 @@ on:
       - 'internal/**'
       - 'app/**'
       - 'ui/**'
+      - 'scripts/check-image-version.sh'
 
     tags:
       - 'v*'
@@ -104,6 +105,33 @@ jobs:
           echo "tags=$TAGS" >> $GITHUB_OUTPUT
           echo "Docker tags: $TAGS"
 
+      # The image context leaves out .git, so the binary cannot read its own
+      # commit; it is passed in, together with the build time.
+      - name: Set the build stamps
+        id: stamps
+        run: echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
+      # Build the amd64 image first and check that it reports the commit it
+      # was built from, before anything is pushed.
+      - name: Build the image for the version check
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          platforms: linux/amd64
+          tags: middleware-manager:check
+          build-args: |
+            COMMIT=${{ github.sha }}
+            BUILD_TIME=${{ steps.stamps.outputs.build_time }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Check the image reports its commit
+        env:
+          WANT_COMMIT: ${{ github.sha }}
+          WANT_BUILT: ${{ steps.stamps.outputs.build_time }}
+        run: ./scripts/check-image-version.sh middleware-manager:check
+
       - name: Build and push
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
@@ -111,5 +139,12 @@ jobs:
           push: true
           platforms: linux/amd64,linux/arm64
           tags: ${{ steps.docker_tags.outputs.tags }}
+          build-args: |
+            COMMIT=${{ github.sha }}
+            BUILD_TIME=${{ steps.stamps.outputs.build_time }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.created=${{ steps.stamps.outputs.build_time }}
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

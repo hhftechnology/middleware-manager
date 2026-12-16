@@ -97,8 +97,9 @@ func (cg *CertGenerator) GenerateCA(req models.CreateCARequest, basePath string)
 		subjectStr += fmt.Sprintf(", C=%s", req.Country)
 	}
 
-	// Prepare certificate path
-	certPath := filepath.Join(basePath, "ca", "ca.crt")
+	// The CA file is named after its content, so a new CA gives Traefik a new
+	// path and a running Traefik loads it; see caFileName.
+	certPath := filepath.Join(basePath, "ca", caFileName(caCertPEM))
 
 	// Create mTLS config
 	config := &models.MTLSConfig{

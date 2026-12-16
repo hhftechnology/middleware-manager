@@ -2,8 +2,11 @@ package services
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -72,12 +75,49 @@ func TestLogOutcome(t *testing.T) {
 			buf := captureLogs(t)
 			var failures logging.Failures
 			for _, err := range tt.errs {
-				logOutcome(&failures, "check", err, "pass failed", "pass works again", slog.String("source", "pangolin"))
+				logOutcome(context.Background(), &failures, "check", err, "pass failed", "pass works again", slog.String("source", "pangolin"))
 			}
 			got := logLines(buf)
 			if strings.Join(got, "\n") != strings.Join(tt.want, "\n") {
 				t.Fatalf("logged:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(tt.want, "\n"))
 			}
 		})
+	}
+}
+
+// TestProxyBuildLogsCarryTheRequestID covers the build that Traefik's poll
+// sets off: its failure line, and the line when it works again, name the
+// request that saw it, so the log line and the answer share an id.
+func TestProxyBuildLogsCarryTheRequestID(t *testing.T) {
+	var buf bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(logging.NewHandler(&buf, slog.LevelDebug)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	failing := true
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if failing {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"http":{"routers":{},"services":{},"middlewares":{}}}`))
+	}))
+	defer upstream.Close()
+	cp := NewConfigProxy(newTestDB(t), nil, upstream.URL)
+
+	if _, err := cp.GetMergedConfig(logging.WithRequestID(context.Background(), "req-build-failed")); err == nil {
+		t.Fatal("GetMergedConfig() = nil error from a failing upstream")
+	}
+	failing = false
+	cp.InvalidateCache()
+	if _, err := cp.GetMergedConfig(logging.WithRequestID(context.Background(), "req-build-works")); err != nil {
+		t.Fatalf("GetMergedConfig() = %v", err)
+	}
+	out := buf.String()
+	for _, want := range []string{"req-build-failed", "req-build-works"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("the log has no line naming %s:\n%s", want, out)
+		}
 	}
 }

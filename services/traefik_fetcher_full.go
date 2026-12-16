@@ -189,7 +189,7 @@ func (f *TraefikFetcher) fetchAllEndpointsConcurrently(ctx context.Context, base
 		if name == "http_routers" {
 			continue
 		}
-		logOutcome(&traefikEndpointFailures, baseURL+" "+name, failed[name],
+		logOutcome(ctx, &traefikEndpointFailures, baseURL+" "+name, failed[name],
 			"part of the Traefik API could not be read; the rest is still used",
 			"that part of the Traefik API is read again",
 			slog.String("url", baseURL), slog.String("endpoint", endpoints[name]))

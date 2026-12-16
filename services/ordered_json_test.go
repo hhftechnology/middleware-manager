@@ -1,6 +1,9 @@
 package services
 
 import (
+	"bytes"
+	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 )
@@ -103,6 +106,54 @@ func TestIntValue(t *testing.T) {
 			got, ok := intValue(tt.value)
 			if got != tt.want || ok != tt.wantOK {
 				t.Fatalf("intValue(%v) = %d, %v; want %d, %v", tt.value, got, ok, tt.want, tt.wantOK)
+			}
+		})
+	}
+}
+
+// badMarshaler stands for a value whose own encoder fails or writes
+// something that is not JSON.
+type badMarshaler struct{ out string }
+
+func (b *badMarshaler) MarshalJSON() ([]byte, error) {
+	if b.out == "" {
+		return nil, errors.New("cannot encode")
+	}
+	return []byte(b.out), nil
+}
+
+func TestEncodeValue(t *testing.T) {
+	var nilMap map[string]interface{}
+	var nilMarshaler *badMarshaler
+	tests := []struct {
+		name    string
+		value   interface{}
+		want    string
+		wantErr bool
+	}{
+		{name: "kept bytes stay as they came", value: json.RawMessage(`{ "rule" : "Host(` + "`a`" + `) && Path(` + "`/<x>`" + `)" }`), want: `{ "rule" : "Host(` + "`a`" + `) && Path(` + "`/<x>`" + `)" }`},
+		{name: "kept bytes that are not JSON", value: json.RawMessage(`{"a":`), wantErr: true},
+		{name: "a map in key order", value: map[string]interface{}{"b": 1, "a": "x && y"}, want: `{"a":"x && y","b":1}`},
+		{name: "a nil map", value: nilMap, want: `null`},
+		{name: "a map holding a bad value", value: map[string]interface{}{"a": json.RawMessage(`{`)}, wantErr: true},
+		{name: "a nil pointer with its own encoder", value: nilMarshaler, want: `null`},
+		{name: "an encoder that fails", value: &badMarshaler{}, wantErr: true},
+		{name: "an encoder that writes no JSON", value: &badMarshaler{out: `{`}, wantErr: true},
+		{name: "anything else, without HTML escaping", value: []string{"<a> & <b>"}, want: `["<a> & <b>"]`},
+		{name: "a value encoding/json refuses", value: make(chan int), wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			err := encodeValue(&buf, tt.value)
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("encodeValue() = %q, want an error", buf.String())
+				}
+				return
+			}
+			if err != nil || buf.String() != tt.want {
+				t.Errorf("encodeValue() = %q, %v; want %q", buf.String(), err, tt.want)
 			}
 		})
 	}

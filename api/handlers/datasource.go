@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	apierrors "github.com/hhftechnology/middleware-manager/api/errors"
 	"github.com/hhftechnology/middleware-manager/internal/httpjson"
 	"github.com/hhftechnology/middleware-manager/models"
 	"github.com/hhftechnology/middleware-manager/services"
@@ -157,11 +158,9 @@ func (h *DataSourceHandler) TestDataSourceConnection(w http.ResponseWriter, r *h
 	}
 
 	if err := h.checkTarget(name, config.URL); err != nil {
-		httpjson.Write(w, http.StatusBadRequest, map[string]interface{}{
-			"success": false,
-			"name":    name,
-			"error":   "The address is not an acceptable data source URL.",
-		})
+		const message = "The address is not an acceptable data source URL."
+		apierrors.RespondWithFields(w, r, apierrors.CodeInvalidRequest, message, err, slog.LevelInfo,
+			testFailure(name, message))
 		return
 	}
 
@@ -171,15 +170,15 @@ func (h *DataSourceHandler) TestDataSourceConnection(w http.ResponseWriter, r *h
 	// and used a fresh http.Client rather than the shared pooled one, so the
 	// result of a test did not always match the result of real traffic.
 	if err := h.ConfigManager.TestDataSourceConnectionContext(r.Context(), config); err != nil {
-		slog.InfoContext(r.Context(), "data source connection test failed", "data_source", name, "error", err)
-		// The status stays 4xx for clients that read it, and the body carries
-		// an explicit success flag so a client can map the outcome from the
-		// payload rather than from transport state.
-		httpjson.Write(w, http.StatusBadRequest, map[string]interface{}{
-			"success": false,
-			"name":    name,
-			"error":   "Connection test failed: " + services.ConnectionProblem(err) + ".",
-		})
+		// The answer is the shared error envelope, with the request id that
+		// finds the full error in the log. A failed test is an outcome the
+		// person asked for, so it is logged at info, not as a fault.
+		message := "Connection test failed: " + services.ConnectionProblem(err) + "."
+		code := apierrors.CodeUpstreamUnavailable
+		if errors.Is(err, services.ErrUnsupportedDataSource) {
+			code = apierrors.CodeInvalidRequest
+		}
+		apierrors.RespondWithFields(w, r, code, message, err, slog.LevelInfo, testFailure(name, message))
 		return
 	}
 
@@ -188,4 +187,12 @@ func (h *DataSourceHandler) TestDataSourceConnection(w http.ResponseWriter, r *h
 		"message": "Connection test successful",
 		"name":    name,
 	})
+}
+
+// testFailure is the part of a failed connection test's answer that earlier
+// releases sent on its own: the success flag, the data source's name, and
+// the reason again under error. It goes beside the shared envelope, so a
+// client of either shape reads it.
+func testFailure(name, message string) map[string]any {
+	return map[string]any{"success": false, "name": name, "error": message}
 }

@@ -129,6 +129,14 @@ func RespondLogged(w http.ResponseWriter, r *http.Request, code Code, message st
 	respondAt(w, r, code, message, err, slog.LevelDebug)
 }
 
+// RespondWithFields answers like RespondMessage, logged at level, with extra
+// fields written beside the envelope's for a client that reads an older
+// shape of this answer. An extra field never replaces one of the envelope's,
+// and its values follow the same rule as the message: nothing from an error.
+func RespondWithFields(w http.ResponseWriter, r *http.Request, code Code, message string, err error, level slog.Level, extra map[string]any) {
+	respondWith(w, r, code, message, err, level, extra)
+}
+
 // respondFor writes the envelope and logs the error behind it, at error level
 // for a failure of this service and at warn for a refused request.
 func respondFor(w http.ResponseWriter, r *http.Request, code Code, message string, err error) {
@@ -144,6 +152,11 @@ func respondFor(w http.ResponseWriter, r *http.Request, code Code, message strin
 // respondAt writes the envelope and logs it, with the error behind it, at
 // level.
 func respondAt(w http.ResponseWriter, r *http.Request, code Code, message string, err error, level slog.Level) {
+	respondWith(w, r, code, message, err, level, nil)
+}
+
+// respondWith writes the envelope, with any extra fields, and logs it.
+func respondWith(w http.ResponseWriter, r *http.Request, code Code, message string, err error, level slog.Level, extra map[string]any) {
 	def, ok := catalogue[code]
 	if !ok {
 		code = CodeInternal
@@ -169,12 +182,29 @@ func respondAt(w http.ResponseWriter, r *http.Request, code Code, message string
 	}
 	slog.Log(r.Context(), level, message, attrs...)
 
-	httpjson.Write(w, def.status, APIError{
+	body := APIError{
 		Code:      code,
 		Status:    def.status,
 		Message:   message,
 		RequestID: id,
-	})
+	}
+	if len(extra) == 0 {
+		httpjson.Write(w, def.status, body)
+		return
+	}
+	fields := make(map[string]any, len(extra)+4)
+	for key, value := range extra {
+		fields[key] = value
+	}
+	fields["code"] = body.Code
+	fields["status"] = body.Status
+	fields["message"] = body.Message
+	if id != "" {
+		fields["request_id"] = id
+	} else {
+		delete(fields, "request_id")
+	}
+	httpjson.Write(w, def.status, fields)
 }
 
 // CodeFor maps an HTTP status to the code that carries it. It exists for the

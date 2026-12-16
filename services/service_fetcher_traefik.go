@@ -55,11 +55,11 @@ func (f *TraefikServiceFetcher) fetchServicesFromURL(ctx context.Context, baseUR
 	// TCP and UDP services are optional: a Traefik without them, or one that
 	// cannot answer for them, still yields its HTTP services.
 	tcpServices, err := f.fetchLayer4Services(ctx, baseURL, "tcp")
-	logOutcome(&layer4Failures, "tcp", err,
+	logOutcome(ctx, &layer4Failures, "tcp", err,
 		"TCP services could not be read from the Traefik API; HTTP services are still read",
 		"TCP services are read from the Traefik API again", slog.String("url", baseURL))
 	udpServices, err := f.fetchLayer4Services(ctx, baseURL, "udp")
-	logOutcome(&layer4Failures, "udp", err,
+	logOutcome(ctx, &layer4Failures, "udp", err,
 		"UDP services could not be read from the Traefik API; HTTP services are still read",
 		"UDP services are read from the Traefik API again", slog.String("url", baseURL))
 

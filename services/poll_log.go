@@ -14,9 +14,9 @@ import (
 // stays unreachable is reported once rather than on every pass. The first
 // pass that works after a failure is written once, at info, so the log shows
 // when the task came back. A pass that works after another that worked
-// writes nothing.
-func logOutcome(failures *logging.Failures, key string, err error, failed, recovered string, args ...any) {
-	ctx := context.Background()
+// writes nothing. ctx is the request's when a request set the pass off, so
+// the line carries its request id; a pass on a timer passes its own.
+func logOutcome(ctx context.Context, failures *logging.Failures, key string, err error, failed, recovered string, args ...any) {
 	if err != nil {
 		attrs := append(append([]any{}, args...), slog.String("error", err.Error()))
 		slog.Log(ctx, failures.Failed(key, err), failed, attrs...)

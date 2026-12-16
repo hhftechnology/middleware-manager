@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/hhftechnology/middleware-manager/database"
@@ -503,5 +504,128 @@ func TestMiddlewareSecretsAreWriteOnly(t *testing.T) {
 	handler.UpdateMiddleware(rec, c)
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("a stand-in with nothing saved under it = %d, want 400", rec.Code)
+	}
+}
+
+// TestMiddlewareCredentialsAreWriteOnly covers the other places a credential
+// sits in a middleware: request and response headers that carry one, and the
+// hashes in basicAuth and digestAuth user lists. None leaves through create,
+// list or detail; saving what was read keeps every one, also with the users
+// in another order and one added.
+func TestMiddlewareCredentialsAreWriteOnly(t *testing.T) {
+	db := testutil.NewTempDB(t)
+	handler := NewMiddlewareHandler(db.DB)
+
+	create := `{"name":"creds","type":"headers","config":{
+		"customRequestHeaders":{"Authorization":"Bearer zzbearerzz","X-Api-Key":"zzapikeyzz","X-Auth-Token":"zzauthtokenzz",
+			"X-Service-Auth":"zzserviceauthzz","Cookie":"session=zzcookiezz","Proxy-Authorization":"Basic zzproxyzz","X-Golden":"public-value"},
+		"customResponseHeaders":{"Set-Cookie":"zzsetcookiezz"},
+		"basicAuth":{"users":["alice:$apr1$zzalicehashzz","bob:$2y$05$zzbobhashzz"],"realm":"public-realm"},
+		"digestAuth":{"users":["carol:office:zzcarolhashzz"]}}}`
+	noSecret := func(what, body string) {
+		t.Helper()
+		if strings.Contains(body, "zz") {
+			t.Errorf("%s carries a credential: %s", what, body)
+		}
+	}
+
+	c, rec := testutil.NewRequest(t, http.MethodPost, "/api/middlewares", bytes.NewBufferString(create))
+	handler.CreateMiddleware(rec, c)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create = %d: %s", rec.Code, rec.Body.String())
+	}
+	noSecret("the create answer", rec.Body.String())
+	var made struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &made); err != nil || made.ID == "" {
+		t.Fatalf("create answer has no id: %v %s", err, rec.Body.String())
+	}
+
+	c, rec = testutil.NewRequest(t, http.MethodGet, "/api/middlewares", nil)
+	handler.GetMiddlewares(rec, c)
+	noSecret("the list", rec.Body.String())
+
+	c, rec = testutil.NewRequest(t, http.MethodGet, "/api/middlewares/"+made.ID, nil)
+	c.SetPathValue("id", made.ID)
+	handler.GetMiddleware(rec, c)
+	body := rec.Body.String()
+	noSecret("the detail", body)
+	for _, visible := range []string{"public-value", "public-realm", `"alice:` + SecretKept + `"`, `"carol:office:` + SecretKept + `"`} {
+		if !strings.Contains(body, visible) {
+			t.Errorf("the detail should show %s: %s", visible, body)
+		}
+	}
+
+	saved := func() string {
+		var config string
+		if err := db.QueryRow("SELECT config FROM middlewares WHERE id = ?", made.ID).Scan(&config); err != nil {
+			t.Fatalf("reading the saved config: %v", err)
+		}
+		return config
+	}
+	var read struct {
+		Name   string                 `json:"name"`
+		Type   string                 `json:"type"`
+		Config map[string]interface{} `json:"config"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &read); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	put := func() (int, string) {
+		b, _ := json.Marshal(map[string]interface{}{"name": read.Name, "type": read.Type, "config": read.Config})
+		c, rec := testutil.NewRequest(t, http.MethodPut, "/api/middlewares/"+made.ID, bytes.NewBuffer(b))
+		c.SetPathValue("id", made.ID)
+		handler.UpdateMiddleware(rec, c)
+		return rec.Code, rec.Body.String()
+	}
+
+	// The users in another order, with one added.
+	basic := read.Config["basicAuth"].(map[string]interface{})
+	users := basic["users"].([]interface{})
+	basic["users"] = []interface{}{users[1], "dave:$apr1$newdavehash", users[0]}
+	if code, answer := put(); code != http.StatusOK {
+		t.Fatalf("saving what was read = %d: %s", code, answer)
+	} else {
+		noSecret("the save answer", answer)
+	}
+	got := saved()
+	for _, want := range []string{"zzbearerzz", "zzapikeyzz", "zzauthtokenzz", "zzserviceauthzz", "zzcookiezz", "zzproxyzz", "zzsetcookiezz",
+		`bob:$2y$05$zzbobhashzz`, `alice:$apr1$zzalicehashzz`, `carol:office:zzcarolhashzz`, "dave:$apr1$newdavehash"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("saving what was read lost %s: %s", want, got)
+		}
+	}
+
+	// A user who was never saved can't keep a hash.
+	basic["users"] = []interface{}{"erin:" + SecretKept}
+	if code, _ := put(); code != http.StatusBadRequest {
+		t.Errorf("a user kept with nothing saved = %d, want 400", code)
+	}
+}
+
+func TestSecretSettingNames(t *testing.T) {
+	tests := []struct {
+		path []string
+		want bool
+	}{
+		{[]string{"plugin", "crowdsec", "crowdsecLapiKey"}, true},
+		{[]string{"plugin", "crowdsec", "captchaSiteKey"}, false},
+		{[]string{"plugin", "x", "api_key"}, true},
+		{[]string{"customRequestHeaders", "Authorization"}, true},
+		{[]string{"customRequestHeaders", "X-Forwarded-Auth"}, true},
+		{[]string{"customResponseHeaders", "Set-Cookie"}, true},
+		{[]string{"customRequestHeaders", "X-Real-Ip"}, false},
+		{[]string{"plugin", "x", "authorization"}, false},
+		{[]string{"plugin", "x", "defaultAuth"}, false},
+		{nil, false},
+	}
+	for _, tt := range tests {
+		if got := isSecretSetting(tt.path); got != tt.want {
+			t.Errorf("isSecretSetting(%v) = %v, want %v", tt.path, got, tt.want)
+		}
+	}
+	if visible, hash := splitUser("nocolon"); visible != "" || hash != "nocolon" {
+		t.Errorf("splitUser without a colon = %q %q", visible, hash)
 	}
 }

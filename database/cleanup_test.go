@@ -348,3 +348,36 @@ func TestPerformFullCleanup(t *testing.T) {
 		}
 	})
 }
+
+// TestCleanupDuplicateResourcesReadsTheRouter covers resources with ids of
+// their own. Switching the data source to Traefik and back, then starting,
+// can find a host with two active copies: the one Pangolin's router has
+// always used, with the settings, and one Traefik's redirect router made.
+// The copy kept is chosen by router, so the generated id, which sorts at
+// random, cannot hand the host to the redirect copy.
+func TestCleanupDuplicateResourcesReadsTheRouter(t *testing.T) {
+	cases := []struct {
+		name            string
+		authID, otherID string
+	}{
+		{name: "the redirect copy sorts first", authID: "f6cc1aab-0000-4000-8000-000000000001", otherID: "0e5a0000-0000-4000-8000-000000000002"},
+		{name: "the redirect copy sorts last", authID: "0e5a0000-0000-4000-8000-000000000001", otherID: "f6cc1aab-0000-4000-8000-000000000002"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			db := newTestDB(t)
+			t.Cleanup(func() { _ = db.Close() })
+			seedService(t, db, "svc")
+			for id, router := range map[string]string{tc.authID: "2-app2-router-auth", tc.otherID: "2-app2-router-redirect"} {
+				mustExec(t, db, `INSERT INTO resources (id, pangolin_router_id, host, service_id, org_id, site_id, status) VALUES (?, ?, 'app2.example.test', 'svc', 'org', 'site', 'active')`, id, router)
+			}
+			if err := db.CleanupDuplicateResources(DefaultCleanupOptions()); err != nil {
+				t.Fatalf("CleanupDuplicateResources: %v", err)
+			}
+			want := map[string]string{tc.authID: "active", tc.otherID: "disabled"}
+			if got := resourceStates(t, db); !reflect.DeepEqual(got, want) {
+				t.Errorf("resources = %v, want %v", got, want)
+			}
+		})
+	}
+}

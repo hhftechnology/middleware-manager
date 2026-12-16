@@ -85,6 +85,78 @@ func TestWriteTraefikStaticConfigOnASingleFileMount(t *testing.T) {
 	}
 }
 
+// TestSingleFileMountNeedsABackup covers the in-place rewrite, which is not
+// atomic. Without a backup of the file it is refused and the file is left as
+// it was. When the rewrite fails part way, the original is put back.
+func TestSingleFileMountNeedsABackup(t *testing.T) {
+	const before = "entryPoints: {}\n"
+	geoblock := map[string]interface{}{
+		"experimental": map[string]interface{}{"plugins": map[string]interface{}{
+			"geoblock": map[string]interface{}{"moduleName": "github.com/PascalMinder/geoblock", "version": "v0.3.3"},
+		}},
+	}
+	diskFull := errors.New("no space left on device")
+	tests := []struct {
+		name          string
+		backupFails   bool
+		rewriteFails  int // how many rewrites fail, counting the restore
+		wantErr       string
+		wantFile      string
+		wantRewritten int
+	}{
+		{name: "the backup cannot be written", backupFails: true, wantErr: "could not be backed up first, so it was left unchanged", wantFile: before},
+		{name: "the rewrite stops part way", rewriteFails: 1, wantErr: "so the original was put back", wantFile: before, wantRewritten: 2},
+		{name: "the rewrite and the restore both fail", rewriteFails: 2, wantErr: "the backup beside it holds the original", wantFile: "half", wantRewritten: 2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "traefik.yml")
+			if err := os.WriteFile(path, []byte(before), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			oldRename, oldBackup, oldRewrite := renameFile, writeBackup, rewriteInPlace
+			t.Cleanup(func() { renameFile, writeBackup, rewriteInPlace = oldRename, oldBackup, oldRewrite })
+			renameFile = func(*os.Root, string, string) error {
+				return &os.LinkError{Op: "rename", Err: syscall.EBUSY}
+			}
+			if tt.backupFails {
+				writeBackup = func(*os.Root, string, string, []byte, os.FileMode) (string, error) { return "", diskFull }
+			}
+			rewrites := 0
+			rewriteInPlace = func(root *os.Root, name string, data []byte) error {
+				rewrites++
+				if rewrites <= tt.rewriteFails {
+					// A write cut short leaves part of the file.
+					_ = writeInPlace(root, name, []byte("half"))
+					return diskFull
+				}
+				return writeInPlace(root, name, data)
+			}
+
+			err := NewPluginHandler(nil, path, nil).writeTraefikStaticConfig(path, geoblock)
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) || !errors.Is(err, diskFull) {
+				t.Fatalf("error = %v, want one containing %q", err, tt.wantErr)
+			}
+			if raw, _ := os.ReadFile(path); string(raw) != tt.wantFile {
+				t.Errorf("file = %q, want %q", raw, tt.wantFile)
+			}
+			if rewrites != tt.wantRewritten {
+				t.Errorf("rewrites = %d, want %d", rewrites, tt.wantRewritten)
+			}
+			backups, _ := filepath.Glob(path + ".bak.*")
+			if tt.backupFails == (len(backups) != 0) {
+				t.Errorf("backups = %v", backups)
+			}
+			for _, b := range backups {
+				if raw, _ := os.ReadFile(b); string(raw) != before {
+					t.Errorf("backup %s = %q, want the original", b, raw)
+				}
+			}
+		})
+	}
+}
+
 // TestWriteInPlaceReportsAFileItCannotOpen covers the fallback's own failure.
 func TestWriteInPlaceReportsAFileItCannotOpen(t *testing.T) {
 	root, err := os.OpenRoot(t.TempDir())

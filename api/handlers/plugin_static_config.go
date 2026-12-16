@@ -156,18 +156,23 @@ func (h *PluginHandler) writeTraefikStaticConfig(filePath string, config map[str
 	}
 
 	dir, base := filepath.Dir(name), filepath.Base(name)
+	// backupErr says why there is no backup of a file that exists. It stays
+	// nil when the backup was written, and when there was no file to back up.
+	var backupErr error
 	switch {
 	case readErr == nil:
 		// The backup and the temporary file get new names that must not
 		// exist yet, so nothing already there, a link included, is written
 		// through.
-		backup, err := util.WriteNew(root, dir, base+".bak."+time.Now().Format("20060102150405")+".%s", original, 0o644)
+		backup, err := writeBackup(root, dir, base+".bak."+time.Now().Format("20060102150405")+".%s", original, 0o644)
 		if err != nil {
+			backupErr = err
 			slog.Warn("the Traefik static configuration could not be backed up before it was changed; check that its folder is writable", "error", err)
 		} else {
 			slog.Info("the Traefik static configuration was backed up", "file", filepath.Join(h.staticConfigRoot, backup))
 		}
 	case !errors.Is(readErr, fs.ErrNotExist):
+		backupErr = readErr
 		slog.Warn("the Traefik static configuration could not be read for a backup before it was changed", "error", readErr)
 	}
 
@@ -184,10 +189,21 @@ func (h *PluginHandler) writeTraefikStaticConfig(filePath string, config map[str
 		}
 		// A file bind-mounted on its own (a volume such as
 		// ./traefik.yml:/etc/traefik/traefik.yml) cannot be replaced by a
-		// rename, so it is rewritten where it stands. The backup above is
-		// the way back if that write is cut short.
-		if err := writeInPlace(root, name, updatedYaml); err != nil {
-			return fmt.Errorf("failed to write configuration in place: %w", err)
+		// rename, so it is rewritten where it stands. That rewrite is not
+		// atomic, so it only goes ahead with a backup to go back to.
+		if backupErr != nil {
+			return fmt.Errorf("the Traefik static configuration is mounted as a single file, which is rewritten where it stands, and it could not be backed up first, so it was left unchanged: %w", backupErr)
+		}
+		if err := rewriteInPlace(root, name, updatedYaml); err != nil {
+			if readErr != nil {
+				return fmt.Errorf("failed to write configuration in place: %w", err)
+			}
+			// The write may have stopped part way, so the original goes
+			// back, the same way.
+			if restoreErr := rewriteInPlace(root, name, original); restoreErr != nil {
+				return fmt.Errorf("failed to write configuration in place: %w; putting the original back also failed (%w), and the backup beside it holds the original", err, restoreErr)
+			}
+			return fmt.Errorf("failed to write configuration in place, so the original was put back: %w", err)
 		}
 		slog.Debug("the Traefik static configuration is mounted as a single file, so it was rewritten in place", "file", filePath)
 	}
@@ -200,6 +216,13 @@ func (h *PluginHandler) writeTraefikStaticConfig(filePath string, config map[str
 var renameFile = func(root *os.Root, oldName, newName string) error {
 	return root.Rename(oldName, newName)
 }
+
+// writeBackup and rewriteInPlace are util.WriteNew and writeInPlace,
+// replaceable in tests to stand for a full or failing disk.
+var (
+	writeBackup    = util.WriteNew
+	rewriteInPlace = writeInPlace
+)
 
 // writeInPlace truncates and rewrites an existing file, keeping its inode,
 // so a file bind-mounted on its own stays the one the mount shows.

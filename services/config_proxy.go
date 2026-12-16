@@ -153,12 +153,12 @@ func (cp *ConfigProxy) GetMergedConfig(ctx context.Context) (*ProxiedTraefikConf
 	config, stale, err := cp.mergedConfig(ctx)
 	switch {
 	case err == nil:
-		logOutcome(&cp.builds, "build", nil, "", buildWorksAgain)
+		logOutcome(ctx, &cp.builds, "build", nil, "", buildWorksAgain)
 	case stale:
-		logOutcome(&cp.builds, "build", err, buildFailedStale, "")
+		logOutcome(ctx, &cp.builds, "build", err, buildFailedStale, "")
 		return config, nil
 	default:
-		logOutcome(&cp.builds, "build", err, buildFailedNone, "")
+		logOutcome(ctx, &cp.builds, "build", err, buildFailedNone, "")
 	}
 	return config, err
 }

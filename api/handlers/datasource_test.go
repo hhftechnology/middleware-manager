@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	apierrors "github.com/hhftechnology/middleware-manager/api/errors"
 	"github.com/hhftechnology/middleware-manager/internal/testutil"
 	"github.com/hhftechnology/middleware-manager/models"
 )
@@ -266,6 +267,8 @@ func TestDataSourceHandler_TestDataSourceConnection(t *testing.T) {
 		body        map[string]interface{}
 		wantStatus  int
 		wantSuccess bool
+		// wantCode is the shared envelope's code on a failed test.
+		wantCode string
 	}{
 		{
 			name:        "reachable source",
@@ -278,14 +281,16 @@ func TestDataSourceHandler_TestDataSourceConnection(t *testing.T) {
 			name:        "source answering with an error status",
 			sourceName:  "pangolin",
 			body:        map[string]interface{}{"type": "pangolin", "url": refusing.URL},
-			wantStatus:  http.StatusBadRequest,
+			wantStatus:  http.StatusBadGateway,
+			wantCode:    "upstream_unavailable",
 			wantSuccess: false,
 		},
 		{
 			name:        "unreachable source",
 			sourceName:  "pangolin",
 			body:        map[string]interface{}{"type": "pangolin", "url": unreachableURL},
-			wantStatus:  http.StatusBadRequest,
+			wantStatus:  http.StatusBadGateway,
+			wantCode:    "upstream_unavailable",
 			wantSuccess: false,
 		},
 		{
@@ -293,6 +298,7 @@ func TestDataSourceHandler_TestDataSourceConnection(t *testing.T) {
 			sourceName:  "pangolin",
 			body:        map[string]interface{}{"type": "nonsense", "url": reachable.URL},
 			wantStatus:  http.StatusBadRequest,
+			wantCode:    "invalid_request",
 			wantSuccess: false,
 		},
 	}
@@ -309,6 +315,7 @@ func TestDataSourceHandler_TestDataSourceConnection(t *testing.T) {
 			c, rec := testutil.NewRequest(t, http.MethodPost, "/api/datasource/"+tt.sourceName+"/test", bytes.NewReader(payload))
 			c.Header.Set("Content-Type", "application/json")
 			c.SetPathValue("name", tt.sourceName)
+			c = c.WithContext(apierrors.WithRequestID(c.Context(), "req-datasource-test"))
 
 			handler.TestDataSourceConnection(rec, c)
 
@@ -325,6 +332,15 @@ func TestDataSourceHandler_TestDataSourceConnection(t *testing.T) {
 			}
 			if got != tt.wantSuccess {
 				t.Errorf("success = %v, want %v (body %q)", got, tt.wantSuccess, rec.Body.String())
+			}
+			if tt.wantCode != "" {
+				// A failure is the shared error envelope, with the earlier
+				// fields beside it.
+				if response["code"] != tt.wantCode || response["status"] != float64(tt.wantStatus) ||
+					response["request_id"] != "req-datasource-test" || response["message"] == "" ||
+					response["message"] != response["error"] {
+					t.Errorf("failure body = %s, want the error envelope with code %s", rec.Body.String(), tt.wantCode)
+				}
 			}
 			if response["name"] != tt.sourceName {
 				t.Errorf("name = %v, want %q", response["name"], tt.sourceName)

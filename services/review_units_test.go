@@ -130,11 +130,18 @@ func TestUpstreamClientAuth(t *testing.T) {
 		"plain":         json.RawMessage(`{"minVersion":"VersionTLS12"}`),
 		"broken":        json.RawMessage(`[]`),
 		"ours":          map[string]interface{}{"clientAuth": map[string]interface{}{}},
+		"no-cert":       json.RawMessage(`{"clientAuth":{"caFiles":["/ca.pem"],"clientAuthType":"NoClientCert"}}`),
+		"if-given":      json.RawMessage(`{"clientAuth":{"clientAuthType":"VerifyClientCertIfGiven"}}`),
+		"empty":         json.RawMessage(`{"clientAuth":{}}`),
+		"typed":         map[string]interface{}{"clientAuth": map[string]interface{}{"caFiles": []string{"/ca.pem"}}},
 	}}}
 	s := &mergeState{upstream: map[string]map[string]struct{}{objectKindTLSOption: {
-		"pangolin-mtls": {}, "plain": {}, "broken": {},
+		"pangolin-mtls": {}, "plain": {}, "broken": {}, "no-cert": {}, "if-given": {}, "empty": {}, "typed": {},
 	}}}
-	for option, want := range map[string]bool{"pangolin-mtls": true, "plain": false, "broken": false, "ours": false, "missing": false} {
+	for option, want := range map[string]bool{
+		"pangolin-mtls": true, "plain": false, "broken": false, "ours": false, "missing": false,
+		"no-cert": false, "if-given": true, "empty": false, "typed": true,
+	} {
 		if got := s.upstreamClientAuth(config, option); got != want {
 			t.Errorf("upstreamClientAuth(%q) = %v, want %v", option, got, want)
 		}

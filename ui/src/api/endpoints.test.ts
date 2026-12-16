@@ -459,6 +459,25 @@ const cases: Case[] = [
     want: { success: false, error: 'Connection refused' },
   },
   {
+    name: 'an unreachable source is an answer too',
+    call: () => datasourceApi.test('pangolin'),
+    method: 'POST',
+    path: '/api/datasource/pangolin/test',
+    answer: {
+      status: 502,
+      body: {
+        code: 'upstream_unavailable',
+        status: 502,
+        message: 'Connection test failed: the data source refused the connection.',
+        request_id: 'r1',
+        success: false,
+        name: 'pangolin',
+        error: 'Connection test failed: the data source refused the connection.',
+      },
+    },
+    want: { success: false, error: 'Connection test failed: the data source refused the connection.' },
+  },
+  {
     name: 'version',
     call: () => systemApi.version(),
     method: 'GET',

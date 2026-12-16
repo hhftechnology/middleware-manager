@@ -83,6 +83,16 @@ func TestConfigProxyLeavesPangolinMTLSInPlace(t *testing.T) {
 			wantWarnings: []ProxyWarning{upstreamTLS("modern")},
 		},
 		{
+			// Traefik reads NoClientCert as asking for no certificate, even
+			// with CA files beside it, so the resource is not under
+			// Pangolin's mutual TLS and is not listed as covered.
+			name:         "a Pangolin option that names NoClientCert",
+			option:       "no-client-cert",
+			extra:        `,"no-client-cert":{"clientAuth":{"caFiles":["-----BEGIN CERTIFICATE-----placeholder"],"clientAuthType":"NoClientCert"}}`,
+			statements:   []string{globalMTLSOn, mtlsResource},
+			wantWarnings: []ProxyWarning{upstreamTLS("no-client-cert")},
+		},
+		{
 			// A router that names no option is served with the upstream's
 			// "default", so Pangolin's client certificates still apply.
 			name:         "Pangolin's default option asks for client certificates",

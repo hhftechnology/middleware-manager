@@ -43,6 +43,11 @@ func (e *ConnectionError) Error() string {
 
 func (e *ConnectionError) Unwrap() error { return e.err }
 
+// ErrUnsupportedDataSource marks a connection test that was not tried,
+// because the data source's type is not one this service reaches. It is a
+// fault in the request, not in the data source.
+var ErrUnsupportedDataSource = errors.New("unsupported data source type")
+
 // ConnectionProblem returns the reason a connection test failed, in words
 // safe to return in a response.
 func ConnectionProblem(err error) string {
@@ -90,7 +95,7 @@ func (cm *ConfigManager) testDataSourceConnection(ctx context.Context, config mo
 	case models.TraefikAPI:
 		url = config.URL + "/api/version"
 	default:
-		return &ConnectionError{Reason: fmt.Sprintf("the data source type %q is not supported", config.Type)}
+		return &ConnectionError{Reason: fmt.Sprintf("the data source type %q is not supported", config.Type), err: ErrUnsupportedDataSource}
 	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)

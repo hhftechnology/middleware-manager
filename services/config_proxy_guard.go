@@ -195,8 +195,29 @@ func (s *mergeState) upstreamClientAuth(config *ProxiedTraefikConfig, option str
 	if !ok {
 		return false
 	}
-	_, clientAuth := settings["clientAuth"]
-	return clientAuth
+	return asksForClientCert(settings["clientAuth"])
+}
+
+// asksForClientCert follows Traefik's own reading of a TLS option's
+// clientAuth: an explicit clientAuthType decides, NoClientCert meaning no
+// client certificate is asked for, and without one a list of CA files makes
+// Traefik require and verify a certificate. An empty clientAuth asks for
+// nothing.
+func asksForClientCert(raw interface{}) bool {
+	clientAuth, ok := raw.(map[string]interface{})
+	if !ok {
+		return raw != nil
+	}
+	if kind, set := clientAuth["clientAuthType"].(string); set && kind != "" {
+		return kind != "NoClientCert"
+	}
+	switch files := clientAuth["caFiles"].(type) {
+	case []interface{}:
+		return len(files) > 0
+	case []string:
+		return len(files) > 0
+	}
+	return false
 }
 
 // notePangolinMTLS records the resource when its router is served with
