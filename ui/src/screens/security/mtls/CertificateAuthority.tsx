@@ -214,7 +214,7 @@ function ExistingAuthority({ config }: { config: MTLSConfig }) {
   if (config.key_protection) {
     facts.push({ term: 'Private keys', value: keyProtectionLabel(config.key_protection) })
   }
-  if (config.revoked_count != null) {
+  if (typeof config.revoked_count === 'number') {
     facts.push({ term: 'Revoked certificates', value: String(config.revoked_count) })
   }
   return (
