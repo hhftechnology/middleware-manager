@@ -287,8 +287,8 @@ experimental:
             moduleName: github.com/PascalMinder/geoblock
             version: v0.3.9
         mtlswhitelist:
-            moduleName: github.com/smerschjohann/mtlswhitelist
-            version: v0.4.2
+            moduleName: github.com/hhftechnology/mtlswhitelist
+            version: v0.5.0
 log:
     compress: true
     filePath: /var/log/traefik/traefik.log
@@ -511,10 +511,36 @@ The menu folds into a sheet on small screens, and on a desktop the rail collapse
 
 **Protect a resource with client certificates**
 
-1. Install the `mtlswhitelist` plugin from **Plugins** and restart Traefik.
-2. In **Security**, **Mutual TLS**: set the certificate folder (inside `MTLS_CERTS_ROOT`, and mounted into Traefik at the same path), create the certificate authority, then turn mutual TLS on.
-3. Create a client certificate for each device and download its `.p12` file. Each file downloads once, and Middleware Manager then forgets its private key, so keep the file; a lost one is replaced by creating a new client certificate. Import it as shown in [Importing a client certificate](#importing-a-client-certificate).
-4. On the resource's **Security** tab, turn **Mutual TLS** on. A request without a certificate from your authority gets your refusal message instead of the site.
+1. Add the `mtlswhitelist` plugin to Traefik's static configuration with `moduleName: github.com/hhftechnology/mtlswhitelist` (see [Revoking client certificates](#revoking-client-certificates)), or install it from **Plugins**, and restart Traefik.
+2. Set `MTLS_CA_KEY_PASSPHRASE_FILE` (or `MTLS_CA_KEY_PASSPHRASE`) on the Middleware Manager container, so the authority's private keys are stored encrypted.
+3. In **Security**, **Mutual TLS**: set the certificate folder (inside `MTLS_CERTS_ROOT`, and mounted into Traefik at the same path), create the certificate authority, then turn mutual TLS on.
+4. Create a client certificate for each device and download its `.p12` file. Each file downloads once, and Middleware Manager then forgets its private key, so keep the file; a lost one is replaced by creating a new client certificate. Import it as shown in [Importing a client certificate](#importing-a-client-certificate).
+5. On the resource's **Security** tab, turn **Mutual TLS** on. A request without a certificate from your authority gets your refusal message instead of the site.
+
+### Revoking client certificates
+
+Revoking a client certificate in **Security**, **Mutual TLS**, or deleting one that has not expired, adds its serial number to a revocation list. Middleware Manager puts the list in the `mtlswhitelist` middleware's configuration as `revokedSerials`, and Traefik refuses that certificate once it loads the new configuration, usually within a few seconds. A request that sends no certificate still goes through your whitelist rules as before; a revoked certificate is refused even when a rule would let its address in.
+
+Only HHF Technology's build of the plugin, [`github.com/hhftechnology/mtlswhitelist`](https://github.com/hhftechnology/mtlswhitelist), checks the list. The original `github.com/smerschjohann/mtlswhitelist` ignores it and keeps accepting revoked certificates, and the Mutual TLS tab says so while Traefik loads that one.
+
+**Upgrading an existing install.** The plugin's settings and its name, `mtlswhitelist`, stay the same. Change only its `moduleName` and `version` in Traefik's static configuration, then restart Traefik once:
+
+```yaml
+experimental:
+    plugins:
+        mtlswhitelist:
+            moduleName: github.com/hhftechnology/mtlswhitelist
+            version: v0.5.0
+```
+
+Middleware Manager also signs a standard revocation list (CRL) with the authority and writes it next to `ca.crt` as `crl.pem`. It is re-signed whenever a certificate is revoked and at least every six hours, and `GET /api/mtls/crl` serves it, for other services that check client certificates against a CRL.
+
+### The certificate authority
+
+- **Two levels.** A new authority is a root that signs an intermediate, and the intermediate signs client certificates. Traefik is handed both in one file. An authority made before this release keeps working as it is.
+- **Encrypted keys.** With `MTLS_CA_KEY_PASSPHRASE_FILE` or `MTLS_CA_KEY_PASSPHRASE` set, the authority's private keys are stored encrypted with AES-256-GCM, under a key derived from the passphrase. Keys stored before the passphrase was set are encrypted at the next start. Without the passphrase, existing client certificates keep working, but no new ones can be signed, and the Mutual TLS tab says why. Keep the passphrase with your database backup: the keys cannot be opened without it.
+- **Replacing the authority.** **Replace certificate authority** makes a new one while the current one stays trusted for the overlap you choose (30 days by default, up to a year). Client certificates signed by the old one show **Replace soon** until you issue new ones. When the overlap ends, or when you press **Stop trusting it now**, the old authority is no longer trusted.
+- **Expiry warnings.** The dashboard warns 30 days before the authority, its intermediate or a client certificate expires, and before an overlap ends.
 
 ## How Middleware Manager works
 
@@ -583,7 +609,7 @@ The plugins the shipped templates were checked with:
 
 - **CrowdSec bouncer** (`github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin`, v1.8.4): see [CrowdSec on individual resources](#crowdsec-on-individual-resources).
 - **Geoblock** (`github.com/PascalMinder/geoblock`, v0.3.9): set `countries` to the country codes to allow, or turn on `blackListMode` to block them instead. Set `allowLocalRequests: true` if requests from your own network should pass.
-- **mtlswhitelist** (`github.com/smerschjohann/mtlswhitelist`, v0.4.2): used by Middleware Manager's mutual TLS. You do not assign it yourself; turning mutual TLS on does.
+- **mtlswhitelist** (`github.com/hhftechnology/mtlswhitelist`, v0.5.0): used by Middleware Manager's mutual TLS. You do not assign it yourself; turning mutual TLS on does. The original `github.com/smerschjohann/mtlswhitelist` still works but does not refuse revoked certificates.
 - **Badger** (`github.com/fosrl/badger`): Pangolin's own authentication. Keep the version Pangolin's installer set and do not remove it.
 
 ## CrowdSec on individual resources
@@ -680,8 +706,8 @@ Menu names differ between Android versions and makers.
 Keeping certificates safe:
 
 - Use a different, strong file password for each certificate.
-- Revoking a certificate in **Security**, **Mutual TLS** marks it and removes its download, but Traefik has no revocation list, so it keeps accepting that certificate. To lock out a lost device, delete the certificate authority, create a new one and issue new certificates to your other devices.
-- Your certificate authority lives in Middleware Manager's database. Back up `DB_PATH`; a lost authority cannot be recovered, and every certificate it issued would have to be replaced.
+- Revoke the certificate of a lost device in **Security**, **Mutual TLS**. Traefik refuses it once it loads the new configuration, as long as it runs HHF Technology's `mtlswhitelist` (see [Revoking client certificates](#revoking-client-certificates)).
+- Your certificate authority lives in Middleware Manager's database. Back up `DB_PATH`, and the passphrase if you set one; a lost authority cannot be recovered, and every certificate it issued would have to be replaced.
 - Note each certificate's expiry date and issue a new one before it lapses.
 
 </details>
@@ -700,6 +726,8 @@ Keeping certificates safe:
 | `TRAEFIK_CONF_DIR` | `/conf` | Where `resource-overrides.yml` is written when file output is on. |
 | `ENABLE_FILE_CONFIG` | `false` | Also write this service's middlewares to a file for Traefik's file provider. |
 | `MTLS_CERTS_ROOT` | `/etc/traefik` | The only folder certificate files may be written under. |
+| `MTLS_CA_KEY_PASSPHRASE_FILE` | unset | A file holding the passphrase that encrypts the mutual TLS authority's private keys, such as a Docker secret. A trailing newline is ignored. Takes precedence over `MTLS_CA_KEY_PASSPHRASE`. |
+| `MTLS_CA_KEY_PASSPHRASE` | unset | The same passphrase, given directly. |
 | `DB_PATH` | `/data/middleware.db` | The SQLite database. Back it up: it holds every setting and your certificate authority. |
 | `CONFIG_DIR` | `/app/config` | Holds `config.json` and the templates files you keep. |
 | `PORT` | `3456` | The port the API and interface listen on. |

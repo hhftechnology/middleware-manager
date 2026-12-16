@@ -17,14 +17,25 @@ import { NewClientForm } from './NewClientForm'
 
 const invalidate = [keys.mtls.all]
 
-function clientState(client: MTLSClient): { label: string; tone: 'green' | 'red' | 'neutral' } {
+function clientState(client: MTLSClient): { label: string; tone: 'green' | 'red' | 'neutral' | 'amber' } {
   if (client.revoked) return { label: 'Revoked', tone: 'red' }
   if (isPast(client.expiry)) return { label: 'Expired', tone: 'neutral' }
+  if (client.ca_status === 'retired') return { label: 'Old authority', tone: 'neutral' }
+  if (client.ca_status === 'previous') return { label: 'Replace soon', tone: 'amber' }
   return { label: 'Valid', tone: 'green' }
 }
 
-function ClientActions({ client }: { client: MTLSClient }) {
-  const revoke = useChange(() => mtlsApi.revokeClient(client.id), { invalidate, success: `${client.name} marked revoked` })
+const REVOKE_ENFORCED =
+  'Traefik refuses this certificate once it loads the new configuration, usually within a few seconds. It stops offering its download too. This cannot be undone.'
+const REVOKE_NOT_ENFORCED =
+  "Middleware Manager marks it revoked and stops offering its download. Traefik keeps accepting it until its plugin is HHF Technology's mtlswhitelist build, which checks the revocation list. This cannot be undone."
+
+function ClientActions({ client, enforced }: { client: MTLSClient; enforced: boolean }) {
+  const revoke = useChange(() => mtlsApi.revokeClient(client.id), {
+    invalidate,
+    success: (_args, result) =>
+      result?.enforced === false ? `${client.name} marked revoked, but Traefik still accepts it` : `${client.name} revoked`,
+  })
   const remove = useChange(() => mtlsApi.deleteClient(client.id), { invalidate, success: `${client.name} deleted` })
   const download = useChange(
     async () => {
@@ -57,7 +68,7 @@ function ClientActions({ client }: { client: MTLSClient }) {
             </Button>
           }
           title={`Revoke ${client.name}?`}
-          description="Middleware Manager marks it revoked and stops offering its download if it has not been downloaded yet. Traefik has no revocation list, so it keeps accepting this certificate until you replace the certificate authority and issue new certificates to your other devices. This cannot be undone."
+          description={enforced ? REVOKE_ENFORCED : REVOKE_NOT_ENFORCED}
           actionLabel="Revoke certificate"
           onConfirm={() => revoke.mutateAsync(undefined)}
         />
@@ -69,7 +80,11 @@ function ClientActions({ client }: { client: MTLSClient }) {
           </Button>
         }
         title={`Delete ${client.name}?`}
-        description="The certificate and its download are removed from Middleware Manager. Revoke it first if it may still be in use."
+        description={
+          client.revoked || isPast(client.expiry)
+            ? 'The certificate and its download are removed from Middleware Manager.'
+            : 'The certificate is revoked and then removed from Middleware Manager, so it stops working even if a copy is still in use.'
+        }
         actionLabel="Delete certificate"
         onConfirm={() => remove.mutateAsync(undefined)}
       />
@@ -77,7 +92,7 @@ function ClientActions({ client }: { client: MTLSClient }) {
   )
 }
 
-const COLUMNS: TableColumn<MTLSClient>[] = [
+const columns = (enforced: boolean): TableColumn<MTLSClient>[] => [
   { key: 'name', header: 'Name' },
   {
     key: 'state',
@@ -94,13 +109,15 @@ const COLUMNS: TableColumn<MTLSClient>[] = [
     sortable: false,
     header: <span className="sr-only">Actions</span>,
     align: 'right',
-    renderCell: (client) => <ClientActions client={client} />,
+    renderCell: (client) => <ClientActions client={client} enforced={enforced} />,
   },
 ]
 
 /** The client certificates the authority has signed, and a form to sign another. */
 export function ClientCertificates() {
   const clients = useQuery({ queryKey: keys.mtls.clients, queryFn: mtlsApi.clients })
+  const plugin = useQuery({ queryKey: keys.mtls.plugin, queryFn: mtlsApi.pluginCheck })
+  const enforced = plugin.data?.supports_revocation === true
   return (
     <ContentBlock headingLevel={2}>
       <ContentBlock.Header icon={Users}>Client certificates</ContentBlock.Header>
@@ -112,7 +129,7 @@ export function ClientCertificates() {
                 label="Client certificates"
                 sortable
                 idKey="id"
-                columns={COLUMNS}
+                columns={columns(enforced)}
                 data={list}
                 emptyState="No client certificates yet. Make one for each person or device."
               />

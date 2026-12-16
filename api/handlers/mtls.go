@@ -173,6 +173,10 @@ func (h *MTLSHandler) CreateClient(w http.ResponseWriter, r *http.Request) {
 	}
 
 	client, err := h.CertGenerator.GenerateClientCert(req)
+	if errors.Is(err, services.ErrCAKeyLocked) || errors.Is(err, services.ErrCAKeyPassphrase) {
+		ResponseWithErrorFor(w, r, http.StatusConflict, caKeyUnavailable, err)
+		return
+	}
 	if err != nil {
 		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "The client certificate could not be created.", err)
 		return
@@ -236,32 +240,115 @@ func (h *MTLSHandler) DownloadClientP12(w http.ResponseWriter, r *http.Request) 
 	_, _ = w.Write(p12Data)
 }
 
-// RevokeClient marks a client certificate revoked. Middleware Manager then
-// stops offering its download, but Traefik has no revocation list and the
-// whitelist plugin lets any certificate signed by the authority through, so
-// the certificate keeps working until the authority is replaced. The answer
-// says so, so that nobody takes the mark for a lock-out.
+// RevokeClient revokes a client certificate. Its serial number goes into the
+// mtlswhitelist middleware's revoked list and into the CRL. Only HHF
+// Technology's build of the plugin reads that list: the upstream plugin
+// ignores it and lets the certificate through. So the answer says whether
+// Traefik's static configuration loads the HHF build, and enforced is true
+// only then, so that nobody takes the mark for a lock-out when it is not one.
 func (h *MTLSHandler) RevokeClient(w http.ResponseWriter, r *http.Request) {
 	id, ok := validParam(w, r, "id", "The client id")
 	if !ok {
 		return
 	}
 
-	if err := h.CertGenerator.RevokeClient(id); err != nil {
+	err := h.CertGenerator.RevokeClient(id)
+	if errors.Is(err, services.ErrClientNotFound) {
+		ResponseWithErrorFor(w, r, http.StatusNotFound, "Client not found", err)
+		return
+	}
+	if err != nil {
 		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "The client certificate could not be revoked.", err)
 		return
 	}
 
+	enforced := h.pluginEnforcesRevocation()
+	message := RevokedEnforced
+	if !enforced {
+		message = RevokedNotEnforced
+	}
 	httpjson.Write(w, http.StatusOK, map[string]interface{}{
-		"message":  RevokedNotEnforced,
+		"message":  message,
 		"id":       id,
-		"enforced": false,
+		"enforced": enforced,
 	})
 }
 
-// RevokedNotEnforced is the answer to a revocation: what it did and what it
-// cannot do.
-const RevokedNotEnforced = "Client certificate marked revoked and its download removed. Traefik keeps accepting it until you replace the certificate authority and issue new certificates to your other devices."
+// The answers to a revocation: what it did and, when the plugin Traefik loads
+// cannot refuse the certificate, what it cannot do.
+const (
+	RevokedEnforced    = "Client certificate revoked. Traefik refuses it once it loads the new configuration, usually within a few seconds."
+	RevokedNotEnforced = "Client certificate marked revoked and its download removed, but Traefik keeps accepting it: the mtlswhitelist plugin in Traefik's static configuration is not HHF Technology's build (" + services.RevocationPluginModule + "), which is the one that refuses revoked certificates. Switch the plugin's moduleName to it and restart Traefik once."
+)
+
+// pluginEnforcesRevocation reports whether Traefik's static configuration
+// loads the build of mtlswhitelist that refuses revoked certificates.
+func (h *MTLSHandler) pluginEnforcesRevocation() bool {
+	installed, _, module := h.isPluginInstalled("mtlswhitelist")
+	return installed && strings.EqualFold(module, services.RevocationPluginModule)
+}
+
+// GetCRL serves the latest certificate revocation list, signed by the CA.
+func (h *MTLSHandler) GetCRL(w http.ResponseWriter, r *http.Request) {
+	crl, err := h.CertGenerator.CRL()
+	if err != nil {
+		ResponseWithErrorFor(w, r, http.StatusNotFound, "No certificate revocation list is available. Create a certificate authority, and check that its key can be opened.", err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/x-pem-file")
+	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": "crl.pem"}))
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(crl)
+}
+
+// RolloverCA replaces the CA that signs client certificates. The one it
+// replaces stays trusted for the overlap so its clients can be moved over.
+func (h *MTLSHandler) RolloverCA(w http.ResponseWriter, r *http.Request) {
+	var req models.RolloverCARequest
+	if err := httpjson.Decode(r, &req); err != nil {
+		ResponseWithErrorFor(w, r, http.StatusBadRequest, "The request body is not valid.", err)
+		return
+	}
+	if strings.TrimSpace(req.CommonName) == "" {
+		ResponseWithErrorFor(w, r, http.StatusBadRequest, "The new certificate authority needs a common name.", nil)
+		return
+	}
+	config, err := h.CertGenerator.RolloverCA(req)
+	switch {
+	case errors.Is(err, services.ErrRolloverInProgress):
+		ResponseWithErrorFor(w, r, http.StatusConflict, "A rollover is already running. End its overlap before starting another.", err)
+		return
+	case errors.Is(err, services.ErrOverlapTooLong):
+		ResponseWithErrorFor(w, r, http.StatusBadRequest, "The current certificate authority can stay trusted for at most 365 days.", err)
+		return
+	case errors.Is(err, services.ErrNoCA):
+		ResponseWithErrorFor(w, r, http.StatusBadRequest, "There is no certificate authority to replace. Create one first.", err)
+		return
+	case errors.Is(err, services.ErrCAKeyLocked), errors.Is(err, services.ErrCAKeyPassphrase):
+		ResponseWithErrorFor(w, r, http.StatusConflict, caKeyUnavailable, err)
+		return
+	case err != nil:
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "The certificate authority could not be rolled over.", err)
+		return
+	}
+	config.CACert = ""
+	httpjson.Write(w, http.StatusOK, config)
+}
+
+// EndCAOverlap stops trusting the CA a rollover replaced.
+func (h *MTLSHandler) EndCAOverlap(w http.ResponseWriter, r *http.Request) {
+	if err := h.CertGenerator.EndCAOverlap(); err != nil {
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "The overlap could not be ended.", err)
+		return
+	}
+	httpjson.Write(w, http.StatusOK, map[string]interface{}{
+		"message": "The previous certificate authority is no longer trusted.",
+	})
+}
+
+// caKeyUnavailable is the answer when the CA key is encrypted and cannot be
+// opened.
+const caKeyUnavailable = "The certificate authority's private key is encrypted and cannot be opened. Set MTLS_CA_KEY_PASSPHRASE or MTLS_CA_KEY_PASSPHRASE_FILE to the passphrase it was encrypted with, and restart Middleware Manager."
 
 // DeleteClient deletes a client certificate
 func (h *MTLSHandler) DeleteClient(w http.ResponseWriter, r *http.Request) {
@@ -270,7 +357,12 @@ func (h *MTLSHandler) DeleteClient(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.CertGenerator.DeleteClient(id); err != nil {
+	err := h.CertGenerator.DeleteClient(id)
+	if errors.Is(err, services.ErrClientNotFound) {
+		ResponseWithErrorFor(w, r, http.StatusNotFound, "Client not found", err)
+		return
+	}
+	if err != nil {
 		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "The client certificate could not be deleted.", err)
 		return
 	}
@@ -308,34 +400,39 @@ func (h *MTLSHandler) UpdateCertsBasePath(w http.ResponseWriter, r *http.Request
 	})
 }
 
-// CheckPlugin checks if the mtlswhitelist plugin is installed
+// CheckPlugin checks if the mtlswhitelist plugin is installed, and whether it
+// is the build that refuses revoked certificates.
 func (h *MTLSHandler) CheckPlugin(w http.ResponseWriter, r *http.Request) {
-	installed, version := h.isPluginInstalled("mtlswhitelist")
+	installed, version, module := h.isPluginInstalled("mtlswhitelist")
 
 	httpjson.Write(w, http.StatusOK, map[string]interface{}{
-		"installed":   installed,
-		"plugin_name": "mtlswhitelist",
-		"version":     version,
+		"installed":           installed,
+		"plugin_name":         "mtlswhitelist",
+		"version":             version,
+		"module":              module,
+		"revocation_module":   services.RevocationPluginModule,
+		"supports_revocation": installed && strings.EqualFold(module, services.RevocationPluginModule),
 	})
 }
 
-// isPluginInstalled checks if a specific plugin is installed in Traefik static config
-func (h *MTLSHandler) isPluginInstalled(pluginName string) (bool, string) {
+// isPluginInstalled checks if a specific plugin is installed in Traefik
+// static config, and returns its version and its module name.
+func (h *MTLSHandler) isPluginInstalled(pluginName string) (bool, string, string) {
 	if h.TraefikStaticConfigPath == "" {
-		return false, ""
+		return false, "", ""
 	}
 
 	cleanPath := filepath.Clean(h.TraefikStaticConfigPath)
 	yamlFile, err := os.ReadFile(cleanPath)
 	if err != nil {
 		slog.Warn("the traefik static configuration could not be read for the plugin check", "error", err)
-		return false, ""
+		return false, "", ""
 	}
 
 	var config map[string]interface{}
 	if err := yaml.Unmarshal(yamlFile, &config); err != nil {
 		slog.Warn("the traefik static configuration could not be parsed for the plugin check", "error", err)
-		return false, ""
+		return false, "", ""
 	}
 
 	// Check experimental.plugins, then experimental.localPlugins: a plugin
@@ -350,19 +447,22 @@ func (h *MTLSHandler) isPluginInstalled(pluginName string) (bool, string) {
 			for _, key := range slices.Sorted(maps.Keys(pluginsConfig)) {
 				pluginData := pluginsConfig[key]
 				if strings.EqualFold(key, pluginName) {
-					version := ""
+					version, module := "", ""
 					if pluginEntry, ok := pluginData.(map[string]interface{}); ok {
 						if v, ok := pluginEntry["version"].(string); ok {
 							version = v
 						}
+						if m, ok := pluginEntry["moduleName"].(string); ok {
+							module = strings.TrimSpace(m)
+						}
 					}
-					return true, version
+					return true, version, module
 				}
 			}
 		}
 	}
 
-	return false, ""
+	return false, "", ""
 }
 
 // GetMiddlewareConfig returns the mTLS middleware configuration

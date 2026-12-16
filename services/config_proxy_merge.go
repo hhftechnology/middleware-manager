@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"time"
 
 	"github.com/hhftechnology/middleware-manager/models"
 )
@@ -63,6 +64,9 @@ func (cp *ConfigProxy) mergeMiddlewareManagerConfig(config *ProxiedTraefikConfig
 			return nil, nil, fmt.Errorf("failed to load global mTLS config: %w", err)
 		}
 		mtlsCfg = cfg
+		if mtlsCfg != nil {
+			cp.addMTLSWarnings(state, time.Now())
+		}
 	}
 
 	if owned != nil {

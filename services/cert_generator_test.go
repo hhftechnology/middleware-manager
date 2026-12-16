@@ -672,9 +672,9 @@ func TestCertGeneratorRefusesAnUnreadableCA(t *testing.T) {
 		key     string
 		wantErr string
 	}{
-		{"certificate that is not PEM", "not pem", "not pem", "failed to decode CA certificate PEM"},
+		{"certificate that is not PEM", "not pem", "not pem", "failed to decode certificate PEM"},
 		{"certificate that does not parse", junk("CERTIFICATE"), "not pem", "failed to parse CA certificate"},
-		{"key that is not PEM", cert, "not pem", "failed to decode CA private key PEM"},
+		{"key that is not PEM", cert, "not pem", "the stored CA private key is not PEM"},
 		{"key that does not parse", cert, junk("RSA PRIVATE KEY"), "failed to parse CA private key"},
 	}
 	for _, tt := range tests {
@@ -711,9 +711,9 @@ func TestCertGeneratorDatabaseUnavailable(t *testing.T) {
 			_, err := cg.GenerateClientCert(models.CreateClientRequest{Name: "client", P12Password: "password123"})
 			return err
 		}, "failed to get CA from database"},
-		{"list clients", func(cg *CertGenerator) error { _, err := cg.GetClients(); return err }, "failed to query clients"},
-		{"revoke", func(cg *CertGenerator) error { return cg.RevokeClient("client") }, "failed to revoke client"},
-		{"delete client", func(cg *CertGenerator) error { return cg.DeleteClient("client") }, "failed to delete client"},
+		{"list clients", func(cg *CertGenerator) error { _, err := cg.GetClients(); return err }, "failed to read the CA"},
+		{"revoke", func(cg *CertGenerator) error { return cg.RevokeClient("client") }, "failed to begin transaction"},
+		{"delete client", func(cg *CertGenerator) error { return cg.DeleteClient("client") }, "failed to begin transaction"},
 		{"count clients", func(cg *CertGenerator) error { _, err := cg.GetClientCount(); return err }, "failed to count clients"},
 		{"move the certificates", func(cg *CertGenerator) error {
 			_, err := cg.UpdateCertsBasePath(context.Background(), "next")
@@ -793,12 +793,13 @@ func TestMovingTheCertificatesMovesTheCA(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	wantPath := filepath.Join(dir, "ca", caFileName([]byte(config.CACert)))
+	bundle := trustBundleOf(t, db)
+	wantPath := filepath.Join(dir, "ca", caFileName([]byte(bundle)))
 	if config.CertsBasePath != dir || config.CACertPath != wantPath {
 		t.Fatalf("paths = %q and %q, want %q and %q", config.CertsBasePath, config.CACertPath, dir, wantPath)
 	}
 	written, err := os.ReadFile(wantPath)
-	if err != nil || string(written) != config.CACert {
+	if err != nil || string(written) != bundle || !strings.Contains(bundle, config.CACert) {
 		t.Fatalf("the CA under the new folder = %q, %v; want the stored CA", written, err)
 	}
 
@@ -839,4 +840,14 @@ func TestCAWriteDoesNotFollowALinkOutOfTheRoot(t *testing.T) {
 	if entries, _ := os.ReadDir(outside); len(entries) != 0 {
 		t.Errorf("files were written outside the root: %v", entries)
 	}
+}
+
+// trustBundleOf is the CA bundle Traefik is given for the stored CA.
+func trustBundleOf(t *testing.T, db rowScanner) string {
+	t.Helper()
+	state, err := loadCAState(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return state.trustBundle(time.Now())
 }

@@ -64,6 +64,12 @@ func (cp *ConfigProxy) loadGlobalMTLSConfig() (*mtlsConfigData, error) {
 		cfg.RefreshInterval = fmt.Sprintf("%ds", middlewareRefreshInterval.Int64)
 	}
 
+	serials, err := ActiveRevokedSerials(cp.db)
+	if err != nil {
+		return nil, err
+	}
+	cfg.RevokedSerials = serials
+
 	return cfg, nil
 }
 

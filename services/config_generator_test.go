@@ -223,6 +223,9 @@ func TestConfigGeneratorWritesMTLSOptions(t *testing.T) {
 		wantErr    string
 		wantOn     bool
 		wantPlugin []string
+		// wantRevoked is the revoked list the middleware carries; expired
+		// certificates are left out.
+		wantRevoked []interface{}
 	}{
 		{name: "off by default"},
 		{name: "on without a CA path", statements: []string{`UPDATE mtls_config SET enabled = 1, ca_cert_path = ''`}},
@@ -242,6 +245,15 @@ func TestConfigGeneratorWritesMTLSOptions(t *testing.T) {
 				middleware_reject_message = '', middleware_refresh_interval = 0`},
 			wantOn:     true,
 			wantPlugin: []string{"caFiles"},
+		},
+		{
+			name: "on with revoked certificates",
+			statements: []string{`UPDATE mtls_config SET enabled = 1, ca_cert_path = '/certs/ca.pem'`,
+				`INSERT INTO mtls_revoked (serial, name, expiry) VALUES ('99', 'phone', '2999-01-01 00:00:00')`,
+				`INSERT INTO mtls_revoked (serial, name, expiry) VALUES ('100', 'old laptop', '2000-01-01 00:00:00')`},
+			wantOn:      true,
+			wantPlugin:  []string{"caFiles", "refreshInterval", "rejectMessage", "revokedSerials"},
+			wantRevoked: []interface{}{"99"},
 		},
 		{
 			name:       "settings table unreadable",
@@ -287,6 +299,11 @@ func TestConfigGeneratorWritesMTLSOptions(t *testing.T) {
 			keys := slices.Sorted(maps.Keys(mw.Plugin.MTLSWhitelist))
 			if !slices.Equal(keys, tt.wantPlugin) {
 				t.Errorf("plugin settings = %v, want %v:\n%s", keys, tt.wantPlugin, written)
+			}
+			if tt.wantRevoked != nil {
+				if got, _ := mw.Plugin.MTLSWhitelist["revokedSerials"].([]interface{}); !slices.Equal(got, tt.wantRevoked) {
+					t.Errorf("revokedSerials = %v, want %v", got, tt.wantRevoked)
+				}
 			}
 			if got := mw.Plugin.MTLSWhitelist["refreshInterval"]; tt.wantPlugin[len(tt.wantPlugin)-1] == "rules" && got != "60s" {
 				t.Errorf("refreshInterval = %v, want 60s", got)

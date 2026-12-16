@@ -62,8 +62,12 @@ func TestClientCertificatesCarryTheirCA(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the .p12 file does not open with its password: %v", err)
 			}
-			if key == nil || leaf.Subject.CommonName != "phone-"+tt.name+".Home CA" || len(chain) != 1 || chain[0].Subject.CommonName != "Home CA" {
-				t.Errorf(".p12 holds %v and chain %v, want the client and its CA", leaf.Subject, chain)
+			if key == nil || leaf.Subject.CommonName != "phone-"+tt.name+".Home CA" || len(chain) != 2 ||
+				chain[0].Subject.CommonName != "Home CA Intermediate" || chain[1].Subject.CommonName != "Home CA" {
+				t.Errorf(".p12 holds %v and chain %v, want the client, its intermediate CA and the root", leaf.Subject, chain)
+			}
+			if err := leaf.CheckSignatureFrom(chain[0]); err != nil {
+				t.Errorf("the client is not signed by the intermediate: %v", err)
 			}
 			if got := bytes.Contains(client.P12, pbes2); got != tt.wantPBES2 {
 				t.Errorf("modern (PBES2) encryption = %v, want %v", got, tt.wantPBES2)

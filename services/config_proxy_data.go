@@ -29,6 +29,9 @@ type mtlsConfigData struct {
 	RejectMessage   string
 	RejectCode      int
 	RefreshInterval string
+	// RevokedSerials are the serial numbers, in decimal, of the revoked
+	// client certificates the middleware refuses.
+	RevokedSerials []string
 }
 
 type resourceData struct {

@@ -38,6 +38,13 @@ export function MTLSTab() {
           Traefik.
         </Banner>
       ) : null}
+      {plugin.data?.installed && plugin.data.supports_revocation === false ? (
+        <Banner type="warning" title="Traefik does not refuse revoked certificates yet">
+          Traefik loads the mtlswhitelist plugin from {plugin.data.module || 'another module'}. Set its moduleName to{' '}
+          {plugin.data.revocation_module ?? 'github.com/hhftechnology/mtlswhitelist'} in Traefik's static configuration
+          and restart Traefik once. The plugin settings stay the same.
+        </Banner>
+      ) : null}
       <QueryState query={config} label="the mutual TLS settings" rows={4}>
         {(data) => (
           <>

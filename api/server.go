@@ -64,6 +64,9 @@ type ServerConfig struct {
 	// MTLSCertsRoot is the directory mTLS certificate files must stay inside.
 	// Empty refuses every certificate write.
 	MTLSCertsRoot string
+	// MTLSKeyPassphrase encrypts the mTLS CA private keys. Empty keeps them
+	// as plain PEM.
+	MTLSKeyPassphrase []byte
 	// PluginCatalogueURL is where the plugin catalogue is read. Empty means
 	// the public Traefik catalogue.
 	PluginCatalogueURL string
@@ -126,6 +129,12 @@ func NewServer(dbWrapper *database.DB, config ServerConfig, configManager *servi
 	mtlsHandler := handlers.NewMTLSHandler(db)
 	mtlsHandler.SetTraefikConfigPath(traefikStaticConfigPath)
 	mtlsHandler.CertGenerator.SetCertsRoot(config.MTLSCertsRoot)
+	mtlsHandler.CertGenerator.SetKeyPassphrase(config.MTLSKeyPassphrase)
+	if sealed, err := mtlsHandler.CertGenerator.SealStoredKeys(); err != nil {
+		slog.Error("the mTLS CA keys could not all be encrypted; those left are still plain in the database", "error", err, "encrypted", sealed)
+	} else if sealed > 0 {
+		slog.Info("the mTLS CA private keys were encrypted with the passphrase", "keys", sealed)
+	}
 
 	// Initialize SecurityHandler for security features (TLS hardening, secure headers, duplicate detection)
 	securityHandler := handlers.NewSecurityHandler(db, configManager)
@@ -265,6 +274,9 @@ func (s *Server) setupRoutes(uiPath, providerToken string) {
 	s.handle(http.MethodGet, "/api/mtls/clients/{id}/download", s.mtlsHandler.DownloadClientP12)
 	s.handle(http.MethodPut, "/api/mtls/clients/{id}/revoke", s.mtlsHandler.RevokeClient)
 	s.handle(http.MethodDelete, "/api/mtls/clients/{id}", s.mtlsHandler.DeleteClient)
+	s.handle(http.MethodGet, "/api/mtls/crl", s.mtlsHandler.GetCRL)
+	s.handle(http.MethodPost, "/api/mtls/ca/rollover", s.mtlsHandler.RolloverCA)
+	s.handle(http.MethodPost, "/api/mtls/ca/end-overlap", s.mtlsHandler.EndCAOverlap)
 	// Plugin detection and middleware configuration
 	s.handle(http.MethodGet, "/api/mtls/plugin/check", s.mtlsHandler.CheckPlugin)
 	s.handle(http.MethodGet, "/api/mtls/middleware/config", s.mtlsHandler.GetMiddlewareConfig)
@@ -347,6 +359,9 @@ func isAPIPath(p string) bool {
 // configured port, a test on a port of its own. It does not watch for
 // signals; the process has one owner of its shutdown, and that is app.Run.
 func (s *Server) Serve(listener net.Listener) error {
+	// The CA's upkeep runs while the server does: it signs the CRL again
+	// before it expires and ends a rollover's overlap on time.
+	s.mtlsHandler.CertGenerator.StartMaintenance()
 	slog.Info("api server listening", slog.String("address", listener.Addr().String()))
 
 	if err := s.srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -365,6 +380,7 @@ func (s *Server) Stop(ctx context.Context) error {
 		}
 		return fmt.Errorf("the server would not shut down and was closed: %w", err)
 	}
+	s.mtlsHandler.CertGenerator.StopMaintenance()
 	slog.Info("api server stopped")
 	return nil
 }

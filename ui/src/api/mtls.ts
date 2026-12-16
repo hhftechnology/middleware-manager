@@ -9,6 +9,14 @@ export const mtlsConfigSchema = z.object({
   has_ca: z.boolean(),
   client_count: z.number(),
   ca_expiry: z.string().nullish(),
+  /** "intermediate" when a root signs an issuing intermediate, "single" for a CA made before that. */
+  layout: z.string().nullish(),
+  issuer_expiry: z.string().nullish(),
+  /** "encrypted", "unencrypted", "locked" or "wrong_passphrase". */
+  key_protection: z.string().nullish(),
+  previous_ca_subject: z.string().nullish(),
+  previous_ca_until: z.string().nullish(),
+  revoked_count: z.number().nullish(),
 })
 export type MTLSConfig = z.infer<typeof mtlsConfigSchema>
 
@@ -21,10 +29,25 @@ export const clientSchema = z.object({
   revoked_at: z.string().nullish(),
   downloaded: z.boolean(),
   created_at: z.string(),
+  serial: z.string().nullish(),
+  /** "current", "previous" during a rollover, or "retired" once its CA is no longer trusted. */
+  ca_status: z.string().nullish(),
 })
 export type MTLSClient = z.infer<typeof clientSchema>
 
-export const pluginCheckSchema = z.object({ installed: z.boolean(), plugin_name: z.string(), version: z.string() })
+export const pluginCheckSchema = z.object({
+  installed: z.boolean(),
+  plugin_name: z.string(),
+  version: z.string(),
+  module: z.string().nullish(),
+  revocation_module: z.string().nullish(),
+  supports_revocation: z.boolean().nullish(),
+})
+
+export const revokeResultSchema = z
+  .object({ enforced: z.boolean().nullish(), message: z.string().nullish() })
+  .passthrough()
+  .nullish()
 
 export const whitelistDefaultsSchema = z.object({
   rules: z.string(),
@@ -41,6 +64,10 @@ export interface NewCA {
   validity_days: number
 }
 
+export interface CARollover extends NewCA {
+  overlap_days: number
+}
+
 export interface NewClient {
   name: string
   validity_days: number
@@ -53,10 +80,15 @@ export const mtlsApi = {
   setEnabled: (enabled: boolean) => request('PUT', `/api/mtls/${enabled ? 'enable' : 'disable'}`, anyBody),
   createCA: (ca: NewCA) => request('POST', '/api/mtls/ca', anyBody, { body: ca }),
   deleteCA: () => request('DELETE', '/api/mtls/ca', anyBody),
+  rolloverCA: (ca: CARollover) => request('POST', '/api/mtls/ca/rollover', anyBody, { body: ca }),
+  endCAOverlap: () => request('POST', '/api/mtls/ca/end-overlap', anyBody),
+  /** Takes the signed revocation list, for clients that check one themselves. */
+  downloadCRL: () => requestFile('/api/mtls/crl', 'crl.pem'),
   setCertsPath: (path: string) => request('PUT', '/api/mtls/config/path', anyBody, { body: { certs_base_path: path } }),
   clients: () => request('GET', '/api/mtls/clients', z.array(clientSchema).nullable()).then((r) => r ?? []),
   createClient: (client: NewClient) => request('POST', '/api/mtls/clients', clientSchema, { body: client }),
-  revokeClient: (id: string) => request('PUT', `/api/mtls/clients/${encodeURIComponent(id)}/revoke`, anyBody),
+  revokeClient: (id: string) =>
+    request('PUT', `/api/mtls/clients/${encodeURIComponent(id)}/revoke`, revokeResultSchema),
   deleteClient: (id: string) => request('DELETE', `/api/mtls/clients/${encodeURIComponent(id)}`, anyBody),
   /** Takes the client's bundle. The server hands each bundle out once and then forgets its key. */
   downloadClient: (id: string, name: string) =>

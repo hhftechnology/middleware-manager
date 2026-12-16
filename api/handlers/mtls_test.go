@@ -192,8 +192,8 @@ func TestMTLSHandler_DeleteClient_NotFound(t *testing.T) {
 	c.SetPathValue("id", "nonexistent")
 	handler.DeleteClient(rec, c)
 
-	if rec.Code != http.StatusInternalServerError {
-		t.Errorf("expected 500, got %d", rec.Code)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("expected 404, got %d", rec.Code)
 	}
 }
 
@@ -206,8 +206,8 @@ func TestMTLSHandler_RevokeClient_NotFound(t *testing.T) {
 	c.SetPathValue("id", "nonexistent")
 	handler.RevokeClient(rec, c)
 
-	if rec.Code != http.StatusInternalServerError {
-		t.Errorf("expected 500, got %d", rec.Code)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("expected 404, got %d", rec.Code)
 	}
 }
 
@@ -302,7 +302,7 @@ func TestMTLSPluginCheckTakesTheFirstMatchByName(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			for read := range 20 {
-				installed, version := handler.isPluginInstalled("mtlswhitelist")
+				installed, version, _ := handler.isPluginInstalled("mtlswhitelist")
 				if !installed || version != tt.wantVersion {
 					t.Fatalf("read %d: isPluginInstalled() = %v, %q; want true, %q", read, installed, version, tt.wantVersion)
 				}

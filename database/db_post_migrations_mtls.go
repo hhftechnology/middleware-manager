@@ -1,0 +1,118 @@
+package database
+
+import (
+	"crypto/x509"
+	"database/sql"
+	"encoding/hex"
+	"encoding/pem"
+	"fmt"
+	"log/slog"
+)
+
+// addMTLSRevocationColumns adds each client certificate's serial number and
+// fills it from the stored certificate, then records every client already
+// marked revoked in mtls_revoked, which is what Traefik is told to refuse.
+// Before this release a revocation was only a mark, so the certificates
+// revoked then start being refused once the plugin that checks them is in
+// place.
+func addMTLSRevocationColumns(db *sql.DB) error {
+	added, err := addColumns(db, "mtls_clients", []column{
+		{"serial", "TEXT DEFAULT ''"},
+	}, backfillMTLSSerials)
+	if err != nil {
+		return err
+	}
+	if added["serial"] {
+		slog.Debug("client certificates now record their serial numbers")
+	}
+	return nil
+}
+
+func backfillMTLSSerials(tx *sql.Tx, added map[string]bool) error {
+	if !added["serial"] {
+		return nil
+	}
+	rows, err := tx.Query(`SELECT id, name, cert, expiry, revoked, revoked_at FROM mtls_clients`)
+	if err != nil {
+		return fmt.Errorf("failed to read client certificates: %w", err)
+	}
+	type client struct {
+		id, name, serial, issuer string
+		expiry, revokedAt        sql.NullTime
+		revoked                  bool
+	}
+	var clients []client
+	for rows.Next() {
+		var c client
+		var cert string
+		var revoked int
+		if err := rows.Scan(&c.id, &c.name, &cert, &c.expiry, &revoked, &c.revokedAt); err != nil {
+			rows.Close()
+			return fmt.Errorf("failed to read a client certificate: %w", err)
+		}
+		c.revoked = revoked == 1
+		parsed, err := parseCertificatePEM(cert)
+		if err != nil {
+			// Kept without a serial: it cannot be listed, and the log says
+			// which client it is.
+			slog.Warn("a client certificate could not be read, so its serial number is not recorded", "client", c.name, "error", err)
+		} else {
+			c.serial = parsed.SerialNumber.String()
+			c.issuer = hex.EncodeToString(parsed.RawIssuer)
+		}
+		clients = append(clients, c)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("failed to read client certificates: %w", err)
+	}
+	if len(clients) > 0 {
+		slog.Info("database upgraded: client certificates now record their serial numbers, and revoked ones are listed for Traefik to refuse", "clients", len(clients))
+	}
+
+	for _, c := range clients {
+		if c.serial == "" {
+			continue
+		}
+		if _, err := tx.Exec(`UPDATE mtls_clients SET serial = ? WHERE id = ?`, c.serial, c.id); err != nil {
+			return fmt.Errorf("failed to record the serial of %s: %w", c.name, err)
+		}
+		if !c.revoked {
+			continue
+		}
+		if _, err := tx.Exec(`INSERT OR IGNORE INTO mtls_revoked (serial, name, issuer, expiry, revoked_at) VALUES (?, ?, ?, ?, ?)`,
+			c.serial, c.name, c.issuer, c.expiry, c.revokedAt); err != nil {
+			return fmt.Errorf("failed to list %s as revoked: %w", c.name, err)
+		}
+	}
+	return nil
+}
+
+// addMTLSCALayoutColumns adds what the root and intermediate layout, CA
+// rollover and signed CRLs keep. A CA made before this release has no root
+// row: it signs client certificates itself, and keeps working as it is.
+func addMTLSCALayoutColumns(db *sql.DB) error {
+	_, err := addColumns(db, "mtls_config", []column{
+		// The root that signed the issuing CA in ca_cert. Empty for a CA
+		// that signs client certificates itself.
+		{"ca_root_cert", "TEXT DEFAULT ''"},
+		{"ca_root_key", "TEXT DEFAULT ''"},
+		// The CA a rollover replaced, trusted next to the new one until
+		// previous_ca_until: its certificates, root first, and its issuing key,
+		// which still signs its CRL.
+		{"previous_ca_cert", "TEXT DEFAULT ''"},
+		{"previous_ca_key", "TEXT DEFAULT ''"},
+		{"previous_ca_until", "TIMESTAMP"},
+		// The number of the last CRL signed, which must only grow.
+		{"crl_number", "INTEGER DEFAULT 0"},
+	}, nil)
+	return err
+}
+
+func parseCertificatePEM(data string) (*x509.Certificate, error) {
+	block, _ := pem.Decode([]byte(data))
+	if block == nil {
+		return nil, fmt.Errorf("no PEM certificate")
+	}
+	return x509.ParseCertificate(block.Bytes)
+}

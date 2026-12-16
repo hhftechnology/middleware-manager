@@ -1,0 +1,319 @@
+package services
+
+import (
+	"crypto/x509"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log/slog"
+	"time"
+
+	"github.com/hhftechnology/middleware-manager/models"
+)
+
+// The CA that signed a client certificate, as GetClients reports it.
+const (
+	CAStatusCurrent  = "current"
+	CAStatusPrevious = "previous"
+	CAStatusRetired  = "retired"
+)
+
+// Limits on a rollover's overlap, the days the replaced CA stays trusted.
+const (
+	defaultOverlapDays = 30
+	maxOverlapDays     = 365
+)
+
+// ErrRolloverInProgress is returned for a rollover while the previous one's
+// overlap is still running: only one replaced CA is kept.
+var ErrRolloverInProgress = errors.New("a CA rollover is already in progress; end its overlap before starting another")
+
+// ErrNoCA is returned when an action needs a CA and none is configured.
+var ErrNoCA = errors.New("CA not configured - please create a CA first")
+
+// ErrOverlapTooLong is returned for a rollover overlap past maxOverlapDays.
+var ErrOverlapTooLong = fmt.Errorf("the overlap can be at most %d days", maxOverlapDays)
+
+// caState is the stored CA as one read: the CA that signs clients now, the
+// root above it, and the CA a rollover replaced.
+type caState struct {
+	issuerPEM, issuerKey string
+	rootPEM, rootKey     string
+	// prevPEM is the replaced CA's trust bundle (its root and its issuing
+	// CA, or the one certificate of a single-level CA), and prevKey the key
+	// of its issuing CA, kept to sign the CRL for its clients.
+	prevPEM, prevKey string
+	prevUntil        sql.NullTime
+	basePath         string
+	certPath         string
+	crlNumber        int64
+}
+
+type rowScanner interface {
+	QueryRow(query string, args ...any) *sql.Row
+}
+
+func loadCAState(db rowScanner) (*caState, error) {
+	var s caState
+	var certPath, basePath sql.NullString
+	err := db.QueryRow(`
+		SELECT ca_cert, ca_key, ca_root_cert, ca_root_key, previous_ca_cert, previous_ca_key,
+		       previous_ca_until, ca_cert_path, certs_base_path, crl_number
+		FROM mtls_config WHERE id = 1
+	`).Scan(&s.issuerPEM, &s.issuerKey, &s.rootPEM, &s.rootKey, &s.prevPEM, &s.prevKey,
+		&s.prevUntil, &certPath, &basePath, &s.crlNumber)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the CA: %w", err)
+	}
+	s.certPath = certPath.String
+	s.basePath = basePath.String
+	return &s, nil
+}
+
+// overlapActive reports whether the replaced CA is still trusted.
+func (s *caState) overlapActive(now time.Time) bool {
+	return s.prevPEM != "" && s.prevUntil.Valid && now.Before(s.prevUntil.Time)
+}
+
+// trustBundle is the PEM Traefik is pointed at: the root, the issuing CA and,
+// during a rollover's overlap, the CA it replaced. Go treats every
+// certificate in the file as trusted, so a client certificate signed by any
+// of them is accepted, whether or not the device sends its intermediate.
+func (s *caState) trustBundle(now time.Time) string {
+	bundle := caBundle(s.rootPEM, s.issuerPEM)
+	if s.overlapActive(now) {
+		bundle += s.prevPEM
+	}
+	return bundle
+}
+
+// previousIssuer is the issuing CA of the replaced CA: the last certificate
+// of its bundle.
+func (s *caState) previousIssuer() (*x509.Certificate, error) {
+	certs, err := parseCertsPEM(s.prevPEM)
+	if err != nil {
+		return nil, err
+	}
+	return certs[len(certs)-1], nil
+}
+
+// clientCAStatus says which CA signed a client certificate.
+func (s *caState) clientCAStatus(certPEM string, now time.Time) string {
+	cert, err := parseCertPEM(certPEM)
+	if err != nil {
+		return ""
+	}
+	if issuer, err := parseCertPEM(s.issuerPEM); err == nil && cert.CheckSignatureFrom(issuer) == nil {
+		return CAStatusCurrent
+	}
+	if s.overlapActive(now) {
+		if issuer, err := s.previousIssuer(); err == nil && cert.CheckSignatureFrom(issuer) == nil {
+			return CAStatusPrevious
+		}
+	}
+	return CAStatusRetired
+}
+
+// publishTrustLocked writes the trust bundle for Traefik and saves its path.
+// The caller holds cg.mu.
+func (cg *CertGenerator) publishTrustLocked() error {
+	state, err := loadCAState(cg.db)
+	if err != nil {
+		return err
+	}
+	if state.issuerPEM == "" {
+		return nil
+	}
+	certPath, err := cg.writeCA(state.basePath, []byte(state.trustBundle(time.Now())))
+	if err != nil {
+		return err
+	}
+	if certPath == state.certPath {
+		return nil
+	}
+	// Matched on the CA, so a CA replaced meanwhile keeps its own path.
+	if _, err := cg.db.Exec(`UPDATE mtls_config SET ca_cert_path = ?, updated_at = ? WHERE id = 1 AND ca_cert = ?`,
+		certPath, time.Now(), state.issuerPEM); err != nil {
+		return fmt.Errorf("failed to save the CA certificate's path: %w", err)
+	}
+	return nil
+}
+
+// RolloverCA makes a new CA that signs every client certificate from now on.
+// The CA it replaces stays trusted for the overlap, so its clients keep
+// working while they are given new certificates; after the overlap Traefik
+// no longer trusts it.
+func (cg *CertGenerator) RolloverCA(req models.RolloverCARequest) (*models.MTLSConfig, error) {
+	if req.OverlapDays <= 0 {
+		req.OverlapDays = defaultOverlapDays
+	}
+	if req.OverlapDays > maxOverlapDays {
+		return nil, ErrOverlapTooLong
+	}
+
+	// Checked before the slow key generation, and again after it.
+	state, err := loadCAState(cg.db)
+	if err != nil {
+		return nil, err
+	}
+	if err := checkRollover(cg, state); err != nil {
+		return nil, err
+	}
+
+	pair, err := newCAPair(req.CreateCARequest)
+	if err != nil {
+		return nil, err
+	}
+	rootKey, err := cg.sealKey(pair.rootKeyPEM)
+	if err != nil {
+		return nil, err
+	}
+	issuerKey, err := cg.sealKey(pair.issuerKeyPEM)
+	if err != nil {
+		return nil, err
+	}
+
+	cg.mu.Lock()
+	defer cg.mu.Unlock()
+
+	current, err := loadCAState(cg.db)
+	if err != nil {
+		return nil, err
+	}
+	if current.issuerPEM != state.issuerPEM {
+		return nil, errors.New("the certificate authority changed while the new one was being made; try again")
+	}
+	if err := checkRollover(cg, current); err != nil {
+		return nil, err
+	}
+
+	now := time.Now()
+	until := now.AddDate(0, 0, req.OverlapDays)
+	notAfter := pair.notAfter
+	result, err := cg.db.Exec(`
+		UPDATE mtls_config SET
+			ca_cert = ?,
+			ca_key = ?,
+			ca_root_cert = ?,
+			ca_root_key = ?,
+			previous_ca_cert = ?,
+			previous_ca_key = ?,
+			previous_ca_until = ?,
+			ca_subject = ?,
+			ca_expiry = ?,
+			updated_at = ?
+		WHERE id = 1 AND ca_cert = ?
+	`, string(pair.issuerPEM), issuerKey, string(pair.rootPEM), rootKey,
+		caBundle(current.rootPEM, current.issuerPEM), current.issuerKey, until,
+		pair.subject, notAfter, now, current.issuerPEM)
+	if err != nil {
+		return nil, fmt.Errorf("failed to save the new CA: %w", err)
+	}
+	if n, _ := result.RowsAffected(); n != 1 {
+		return nil, errors.New("the certificate authority changed while the new one was being made; try again")
+	}
+
+	if err := cg.publishTrustLocked(); err != nil {
+		slog.Warn("the mTLS CA certificates could not be written for Traefik after the rollover; check that the certificates folder is writable and save the mTLS settings again", "error", err)
+	}
+	if err := cg.refreshCRLLocked(); err != nil {
+		slog.Warn("the mTLS certificate revocation list could not be written", "error", err)
+	}
+	slog.Info("mTLS CA rolled over", "previous_trusted_until", until.Format(time.RFC3339))
+	return cg.GetConfig()
+}
+
+// checkRollover refuses a rollover with no CA, with one already running, or
+// with the current CA's key out of reach: the replaced CA's key still signs
+// the CRL for its clients.
+func checkRollover(cg *CertGenerator, s *caState) error {
+	if s.issuerPEM == "" {
+		return ErrNoCA
+	}
+	if s.overlapActive(time.Now()) {
+		return ErrRolloverInProgress
+	}
+	if _, err := cg.loadSigner(s.issuerKey); err != nil {
+		return err
+	}
+	return nil
+}
+
+// EndCAOverlap stops trusting the CA a rollover replaced, before its overlap
+// would end by itself. Its clients are refused from then on.
+func (cg *CertGenerator) EndCAOverlap() error {
+	cg.mu.Lock()
+	defer cg.mu.Unlock()
+	return cg.endOverlapLocked()
+}
+
+func (cg *CertGenerator) endOverlapLocked() error {
+	if _, err := cg.db.Exec(`
+		UPDATE mtls_config SET previous_ca_cert = '', previous_ca_key = '', previous_ca_until = NULL, updated_at = ?
+		WHERE id = 1
+	`, time.Now()); err != nil {
+		return fmt.Errorf("failed to end the CA overlap: %w", err)
+	}
+	if err := cg.publishTrustLocked(); err != nil {
+		slog.Warn("the mTLS CA certificates could not be written for Traefik; check that the certificates folder is writable and save the mTLS settings again", "error", err)
+	}
+	if err := cg.refreshCRLLocked(); err != nil {
+		slog.Warn("the mTLS certificate revocation list could not be written", "error", err)
+	}
+	slog.Info("mTLS: the CA replaced by the last rollover is no longer trusted")
+	return nil
+}
+
+// maintenanceInterval is how often the CRL is signed again and an ended
+// overlap is cleared. A CRL is valid for crlValidity, well beyond this.
+const maintenanceInterval = 6 * time.Hour
+
+// StartMaintenance runs the CA's upkeep now and then every few hours: it
+// ends a rollover's overlap once its time is up, and signs the CRL again
+// before the last one expires.
+func (cg *CertGenerator) StartMaintenance() {
+	if !cg.task.begin() {
+		return
+	}
+	go func() {
+		defer cg.task.finish()
+		cg.maintain()
+		ticker := time.NewTicker(maintenanceInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-cg.task.stopping():
+				return
+			case <-ticker.C:
+				cg.maintain()
+			}
+		}
+	}()
+}
+
+// StopMaintenance stops the loop StartMaintenance started and waits for it.
+func (cg *CertGenerator) StopMaintenance() {
+	cg.task.halt("mTLS CA maintenance")
+}
+
+func (cg *CertGenerator) maintain() {
+	cg.mu.Lock()
+	defer cg.mu.Unlock()
+	state, err := loadCAState(cg.db)
+	if err != nil {
+		slog.Warn("mTLS maintenance could not read the CA", "error", err)
+		return
+	}
+	if state.issuerPEM == "" {
+		return
+	}
+	if state.prevPEM != "" && !state.overlapActive(time.Now()) {
+		if err := cg.endOverlapLocked(); err != nil {
+			slog.Warn("mTLS maintenance could not end the CA overlap", "error", err)
+		}
+		return // endOverlapLocked signed the CRL
+	}
+	if err := cg.refreshCRLLocked(); err != nil {
+		slog.Warn("the mTLS certificate revocation list could not be signed again", "error", err)
+	}
+}

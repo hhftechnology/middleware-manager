@@ -67,6 +67,12 @@ func TestResourceMTLSMiddleware(t *testing.T) {
 				`"rejectMessage":{"code":401,"message":"go away"},"requestHeaders":{"X-Org":"[[.Cert.Subject.Organization]]"},"rules":[{"type":"ip"}]}`,
 		},
 		{
+			name:     "revoked serials go to every resource's middleware",
+			global:   &mtlsConfigData{CACertPath: "/certs/ca.crt", RevokedSerials: []string{"7", "123456789"}},
+			resource: resourceData{ID: "res-1", MTLSRules: text(`[{"type":"ip"}]`)},
+			want:     `{"caFiles":["/certs/ca.crt"],"revokedSerials":["7","123456789"],"rules":[{"type":"ip"}]}`,
+		},
+		{
 			name:     "a resource message alone takes the global code, or 403",
 			global:   &mtlsConfigData{CACertPath: "/certs/ca.crt"},
 			resource: resourceData{ID: "res-1", MTLSRejectMsg: text("denied")},

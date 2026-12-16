@@ -284,6 +284,16 @@ func (cg *ConfigGenerator) processMTLSOptions(config *TraefikConfig) error {
 		pluginConfig["refreshInterval"] = fmt.Sprintf("%ds", middlewareRefreshInterval.Int64)
 	}
 
+	// Left out while nothing is revoked, so the file of an install that
+	// never revoked anything stays as it was.
+	serials, err := ActiveRevokedSerials(cg.db)
+	if err != nil {
+		return err
+	}
+	if len(serials) > 0 {
+		pluginConfig["revokedSerials"] = serials
+	}
+
 	config.HTTP.Middlewares["mtls-auth"] = map[string]interface{}{
 		"plugin": map[string]interface{}{
 			"mtlswhitelist": pluginConfig,

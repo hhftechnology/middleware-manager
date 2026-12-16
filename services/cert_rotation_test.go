@@ -44,12 +44,12 @@ func TestANewCAGivesTraefikANewPath(t *testing.T) {
 			t.Errorf("CA path %s is not named after its content", ca.CACertPath)
 		}
 		got, err := os.ReadFile(ca.CACertPath)
-		if err != nil || string(got) != ca.CACert {
+		if err != nil || !strings.Contains(string(got), ca.CACert) {
 			t.Errorf("%s = %q, %v; want its CA", ca.CACertPath, got, err)
 		}
 	}
 	legacy, err := os.ReadFile(filepath.Join(base, "ca", "ca.crt"))
-	if err != nil || string(legacy) != second.CACert {
+	if err != nil || !strings.Contains(string(legacy), second.CACert) || strings.Contains(string(legacy), first.CACert) {
 		t.Errorf("ca/ca.crt = %q, %v; want the current CA", legacy, err)
 	}
 

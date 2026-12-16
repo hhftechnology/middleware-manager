@@ -193,14 +193,14 @@ describe('Security: mutual TLS', () => {
     const { user, server } = renderApp(PATH, {
       'GET /api/mtls/config': { body: withCA },
       'GET /api/mtls/clients': { body: [laptop] },
-      'PUT /api/mtls/clients/c1/revoke': { body: {} },
+      'PUT /api/mtls/clients/c1/revoke': { body: { enforced: true } },
       'DELETE /api/mtls/clients/c1': { body: {} },
     })
     await user.click(await screen.findByRole('button', { name: 'Revoke Laptop' }))
     let dialog = await screen.findByRole('alertdialog', { name: 'Revoke Laptop?' })
     server.set('GET /api/mtls/clients', { body: [{ ...laptop, revoked: true }] })
     await user.click(within(dialog).getByRole('button', { name: 'Revoke certificate' }))
-    expect(await screen.findByText('Laptop marked revoked')).toBeInTheDocument()
+    expect(await screen.findByText('Laptop revoked')).toBeInTheDocument()
     await user.click(await screen.findByRole('button', { name: 'Delete Laptop' }))
     dialog = await screen.findByRole('alertdialog', { name: 'Delete Laptop?' })
     server.set('GET /api/mtls/clients', { body: [] })
@@ -213,6 +213,35 @@ describe('Security: mutual TLS', () => {
       'PUT /api/mtls/clients/c1/revoke',
       'DELETE /api/mtls/clients/c1',
     ])
+  })
+
+  it('says when Traefik still accepts a revoked certificate', async () => {
+    const { user, server } = renderApp(PATH, {
+      'GET /api/mtls/config': { body: withCA },
+      'GET /api/mtls/clients': { body: [laptop] },
+      'GET /api/mtls/plugin/check': {
+        body: {
+          installed: true,
+          plugin_name: 'mtlswhitelist',
+          version: 'v0.0.4',
+          module: 'github.com/smerschjohann/mtlswhitelist',
+          revocation_module: 'github.com/hhftechnology/mtlswhitelist',
+          supports_revocation: false,
+        },
+      },
+      'PUT /api/mtls/clients/c1/revoke': { body: { enforced: false } },
+    })
+    expect(await screen.findByText('Traefik does not refuse revoked certificates yet')).toBeInTheDocument()
+    await user.click(await screen.findByRole('button', { name: 'Revoke Laptop' }))
+    const dialog = await screen.findByRole('alertdialog', { name: 'Revoke Laptop?' })
+    server.set('GET /api/mtls/clients', { body: [{ ...laptop, revoked: true }] })
+    await user.click(within(dialog).getByRole('button', { name: 'Revoke certificate' }))
+    expect(await screen.findByText('Laptop marked revoked, but Traefik still accepts it')).toBeInTheDocument()
+  })
+
+  it('warns when the private keys are not encrypted', async () => {
+    renderApp(PATH, { 'GET /api/mtls/config': { body: { ...withCA, key_protection: 'unencrypted' } } })
+    expect(await screen.findByText('The private keys are stored unencrypted')).toBeInTheDocument()
   })
 
   it('signs a client certificate and clears the password after', async () => {

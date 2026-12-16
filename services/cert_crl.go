@@ -1,0 +1,273 @@
+package services
+
+import (
+	"crypto"
+	"crypto/rand"
+	"crypto/x509"
+	"database/sql"
+	"encoding/hex"
+	"encoding/pem"
+	"errors"
+	"fmt"
+	"log/slog"
+	"math/big"
+	"os"
+	"path/filepath"
+	"sort"
+	"time"
+
+	"github.com/hhftechnology/middleware-manager/util"
+)
+
+// crlValidity is how long a signed CRL says it is good for. The maintenance
+// loop signs a new one every few hours, so a CRL only goes stale when this
+// service has been down for days.
+const crlValidity = 7 * 24 * time.Hour
+
+// crlFileName is the CRL written beside the CA file, for anything outside
+// Traefik that wants to check a certificate.
+const crlFileName = "crl.pem"
+
+// rowQuerier is what ActiveRevokedSerials needs of a database.
+type rowQuerier interface {
+	Query(query string, args ...any) (*sql.Rows, error)
+}
+
+// revokedRow is one entry of mtls_revoked.
+type revokedRow struct {
+	serial    string
+	issuer    string
+	revokedAt time.Time
+	expiry    sql.NullTime
+}
+
+// ActiveRevokedSerials lists the serial numbers, in decimal, of the revoked
+// certificates that have not expired, in a stable order. These go into the
+// mtlswhitelist middleware, which refuses them. An expired certificate is
+// left out: Traefik refuses it anyway.
+func ActiveRevokedSerials(db rowQuerier) ([]string, error) {
+	rows, err := db.Query(`SELECT serial FROM mtls_revoked WHERE expiry IS NULL OR expiry > ?`, time.Now())
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the revoked certificates: %w", err)
+	}
+	defer rows.Close()
+	var serials []string
+	for rows.Next() {
+		var serial string
+		if err := rows.Scan(&serial); err != nil {
+			return nil, fmt.Errorf("failed to read the revoked certificates: %w", err)
+		}
+		serials = append(serials, serial)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to read the revoked certificates: %w", err)
+	}
+	sortSerials(serials)
+	return serials, nil
+}
+
+// sortSerials orders decimal serial numbers by value.
+func sortSerials(serials []string) {
+	sort.Slice(serials, func(i, j int) bool {
+		if len(serials[i]) != len(serials[j]) {
+			return len(serials[i]) < len(serials[j])
+		}
+		return serials[i] < serials[j]
+	})
+}
+
+func (cg *CertGenerator) revokedRows() ([]revokedRow, error) {
+	rows, err := cg.db.Query(`SELECT serial, issuer, revoked_at, expiry FROM mtls_revoked WHERE expiry IS NULL OR expiry > ?`, time.Now())
+	if err != nil {
+		return nil, fmt.Errorf("failed to read the revoked certificates: %w", err)
+	}
+	defer rows.Close()
+	var out []revokedRow
+	for rows.Next() {
+		var r revokedRow
+		var revokedAt sql.NullTime
+		if err := rows.Scan(&r.serial, &r.issuer, &revokedAt, &r.expiry); err != nil {
+			return nil, fmt.Errorf("failed to read the revoked certificates: %w", err)
+		}
+		r.revokedAt = revokedAt.Time
+		out = append(out, r)
+	}
+	return out, rows.Err()
+}
+
+// crlIssuer is a CA that signs a CRL for the certificates it issued.
+type crlIssuer struct {
+	cert   *x509.Certificate
+	signer crypto.Signer
+}
+
+// refreshCRLLocked signs a CRL for each CA that issues trusted client
+// certificates (the current one and, during a rollover's overlap, the one
+// it replaced), and writes them together as ca/crl.pem, atomically. The
+// caller holds cg.mu.
+//
+// Traefik does not read this file: the middleware is given the revoked
+// serials directly, so a revocation takes effect whether or not the CA key
+// can be opened. The CRL is for anything else that checks these
+// certificates, and is also served at /api/mtls/crl.
+func (cg *CertGenerator) refreshCRLLocked() error {
+	state, err := loadCAState(cg.db)
+	if err != nil {
+		return err
+	}
+	if state.issuerPEM == "" {
+		cg.crlPEM = nil
+		return nil
+	}
+	now := time.Now()
+
+	issuerCert, err := parseCertPEM(state.issuerPEM)
+	if err != nil {
+		return fmt.Errorf("failed to parse CA certificate: %w", err)
+	}
+	signer, err := cg.loadSigner(state.issuerKey)
+	if err != nil {
+		return fmt.Errorf("the CRL was not signed: %w", err)
+	}
+	issuers := []crlIssuer{{issuerCert, signer}}
+	if state.overlapActive(now) && state.prevKey != "" {
+		prevCert, err := state.previousIssuer()
+		if err != nil {
+			// Its clients are still refused through the middleware's list;
+			// only the CRL file goes without them.
+			slog.Warn("the CA replaced by the last rollover cannot be read, so its CRL is left out", "error", err)
+		} else if prevSigner, err := cg.loadSigner(state.prevKey); err == nil {
+			issuers = append(issuers, crlIssuer{prevCert, prevSigner})
+		} else {
+			return fmt.Errorf("the CRL of the previous CA was not signed: %w", err)
+		}
+	}
+
+	revoked, err := cg.revokedRows()
+	if err != nil {
+		return err
+	}
+
+	number := state.crlNumber + 1
+	var out []byte
+	for _, issuer := range issuers {
+		der, err := signCRL(issuer, revoked, number, now)
+		if err != nil {
+			return err
+		}
+		out = append(out, pem.EncodeToMemory(&pem.Block{Type: "X509 CRL", Bytes: der})...)
+	}
+
+	if _, err := cg.db.Exec(`UPDATE mtls_config SET crl_number = ? WHERE id = 1`, number); err != nil {
+		return fmt.Errorf("failed to save the CRL number: %w", err)
+	}
+	cg.crlPEM = out
+	return cg.writeCRL(state.basePath, out)
+}
+
+// signCRL signs the CRL of one CA, listing the revoked certificates it
+// issued. A certificate's issuer is stored as its raw issuer name, which is
+// the CA's raw subject.
+func signCRL(issuer crlIssuer, revoked []revokedRow, number int64, now time.Time) ([]byte, error) {
+	name := hex.EncodeToString(issuer.cert.RawSubject)
+	var entries []x509.RevocationListEntry
+	for _, r := range revoked {
+		if r.issuer != "" && r.issuer != name {
+			continue
+		}
+		serial, ok := new(big.Int).SetString(r.serial, 10)
+		if !ok {
+			continue
+		}
+		at := r.revokedAt
+		if at.IsZero() {
+			at = now
+		}
+		entries = append(entries, x509.RevocationListEntry{SerialNumber: serial, RevocationTime: at.UTC()})
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].SerialNumber.Cmp(entries[j].SerialNumber) < 0 })
+	der, err := x509.CreateRevocationList(rand.Reader, &x509.RevocationList{
+		Number:                    big.NewInt(number),
+		ThisUpdate:                now.UTC(),
+		NextUpdate:                now.Add(crlValidity).UTC(),
+		RevokedCertificateEntries: entries,
+	}, issuer.cert, issuer.signer)
+	if err != nil {
+		return nil, fmt.Errorf("failed to sign the CRL: %w", err)
+	}
+	return der, nil
+}
+
+// writeCRL writes the CRL under basePath as ca/crl.pem, through the guarded
+// certificates root, the way writeCA writes the CA.
+func (cg *CertGenerator) writeCRL(basePath string, crlPEM []byte) error {
+	if basePath == "" {
+		return nil
+	}
+	basePath, err := cg.certsDir(basePath)
+	if err != nil {
+		return err
+	}
+	rel, err := util.RootRelative(cg.certsRoot, basePath)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrCertsPathRefused, err)
+	}
+	root, err := os.OpenRoot(cg.certsRoot)
+	if err != nil {
+		return fmt.Errorf("failed to open the certificates folder: %w", err)
+	}
+	defer root.Close()
+	if err := root.MkdirAll(filepath.Join(rel, "ca"), 0o755); err != nil {
+		return fmt.Errorf("failed to create the ca folder: %w", err)
+	}
+	if err := util.WriteFileAtomic(root, filepath.Join(rel, "ca", crlFileName), crlPEM, 0o644); err != nil {
+		return fmt.Errorf("failed to write the CRL: %w", err)
+	}
+	return nil
+}
+
+// ErrNoCRL is returned when no CRL could be signed, because there is no CA
+// or its key cannot be opened.
+var ErrNoCRL = errors.New("no certificate revocation list is available")
+
+// CRL returns the latest signed CRL as PEM, signing one if none was signed
+// since this service started.
+func (cg *CertGenerator) CRL() ([]byte, error) {
+	cg.mu.Lock()
+	defer cg.mu.Unlock()
+	if cg.crlPEM == nil {
+		if err := cg.refreshCRLLocked(); err != nil && cg.crlPEM == nil {
+			return nil, fmt.Errorf("%w: %w", ErrNoCRL, err)
+		}
+	}
+	if cg.crlPEM == nil {
+		return nil, ErrNoCRL
+	}
+	return append([]byte(nil), cg.crlPEM...), nil
+}
+
+// errSerialUnknown is returned for a stored certificate that cannot be read.
+var errSerialUnknown = errors.New("the certificate cannot be read, so its serial number is unknown and Traefik cannot be told to refuse it")
+
+// recordRevoked adds a client certificate to mtls_revoked, from its PEM.
+func recordRevoked(tx *sql.Tx, name, certPEM, serial string, now time.Time) error {
+	var issuer string
+	var expiry any
+	if cert, err := parseCertPEM(certPEM); err == nil {
+		serial = cert.SerialNumber.String()
+		issuer = issuerKey(cert)
+		expiry = cert.NotAfter
+	}
+	if serial == "" {
+		return errSerialUnknown
+	}
+	if _, err := tx.Exec(`INSERT OR IGNORE INTO mtls_revoked (serial, name, issuer, expiry, revoked_at) VALUES (?, ?, ?, ?, ?)`,
+		serial, name, issuer, expiry, now); err != nil {
+		return fmt.Errorf("failed to record the revoked certificate: %w", err)
+	}
+	return nil
+}
+
+// RevocationPluginModule is the module of the mtlswhitelist build that reads
+// revokedSerials and refuses those certificates: HHF Technology's.
+const RevocationPluginModule = "github.com/hhftechnology/mtlswhitelist"

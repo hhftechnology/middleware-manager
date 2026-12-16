@@ -174,6 +174,11 @@ func resourceMTLSMiddleware(resource *resourceData, mtlsCfg *mtlsConfigData, not
 	if mtlsCfg.RefreshInterval != "" {
 		pluginConfig["refreshInterval"] = mtlsCfg.RefreshInterval
 	}
+	// Left out while nothing is revoked, so the configuration of an install
+	// that never revoked anything stays as it was.
+	if len(mtlsCfg.RevokedSerials) > 0 {
+		pluginConfig["revokedSerials"] = append([]string{}, mtlsCfg.RevokedSerials...)
+	}
 
 	// Resource-level overrides
 	if resource.MTLSRules.Valid && strings.TrimSpace(resource.MTLSRules.String) != "" {
