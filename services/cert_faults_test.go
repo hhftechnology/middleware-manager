@@ -167,8 +167,10 @@ func TestCAReadsReportADatabaseThatFails(t *testing.T) {
 	if _, err := cg.SealStoredKeys(); err == nil {
 		t.Error("SealStoredKeys() read a closed database")
 	}
-	if _, err := cg.CRL(); err != nil {
-		t.Errorf("CRL() = %v, want the one already signed", err)
+	// The CRL signed before is not served: a signing has failed since, so
+	// it may miss a revocation.
+	if _, err := cg.CRL(); !errors.Is(err, ErrNoCRL) {
+		t.Errorf("CRL() = %v, want ErrNoCRL after a failed signing", err)
 	}
 	cg.maintain()
 	state = &mergeState{}

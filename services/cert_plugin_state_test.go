@@ -1,9 +1,13 @@
 package services
 
 import (
+	"errors"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hhftechnology/middleware-manager/models"
 )
@@ -74,5 +78,67 @@ func TestPublishTrustDuringAnOverlap(t *testing.T) {
 	defer cg.mu.Unlock()
 	if err := cg.publishTrustLocked(); err == nil {
 		t.Error("publishTrustLocked() wrote with a closed database")
+	}
+}
+
+// TestCRLFilesHoldOneCRLEach covers the CRL files beside the CA: one CRL a
+// file, the replaced CA's only while its overlap runs, and no CRL served once
+// a signing has failed or the last one has expired.
+func TestCRLFilesHoldOneCRLEach(t *testing.T) {
+	cg, db, _ := newCA(t, "")
+	dir := filepath.Dir(mustQuery(t, db, `SELECT ca_cert_path FROM mtls_config WHERE id = 1`))
+	read := func(name string) []byte {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		return data
+	}
+
+	if _, err := cg.RolloverCA(models.RolloverCARequest{CreateCARequest: models.CreateCARequest{CommonName: "Next", ValidityDays: 30}, OverlapDays: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(readCRLs(t, read(crlFileName))); n != 1 {
+		t.Errorf("%s holds %d CRLs, want 1", crlFileName, n)
+	}
+	if n := len(readCRLs(t, read(previousCRLFileName))); n != 1 {
+		t.Errorf("%s holds %d CRLs, want 1", previousCRLFileName, n)
+	}
+	if err := cg.EndCAOverlap(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, previousCRLFileName)); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("%s is still there after the overlap ended: %v", previousCRLFileName, err)
+	}
+
+	// An expired CRL is signed again before it is served.
+	cg.mu.Lock()
+	cg.crlUntil = time.Now().Add(-time.Minute)
+	cg.mu.Unlock()
+	served, err := cg.CRL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next := readCRLs(t, served)[0].NextUpdate; !next.After(time.Now()) {
+		t.Errorf("served a CRL that expired at %v", next)
+	}
+
+	// A failed signing withholds the CRL until one succeeds.
+	key := mustQuery(t, db, `SELECT ca_key FROM mtls_config WHERE id = 1`)
+	if _, err := db.Exec(`UPDATE mtls_config SET ca_key = 'junk' WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	if err := refreshCRL(cg); err == nil {
+		t.Fatal("RefreshCRL() signed with a key that is not one")
+	}
+	if _, err := cg.CRL(); !errors.Is(err, ErrNoCRL) {
+		t.Errorf("CRL() after a failed signing = %v, want ErrNoCRL", err)
+	}
+	if _, err := db.Exec(`UPDATE mtls_config SET ca_key = ? WHERE id = 1`, key); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cg.CRL(); err != nil {
+		t.Errorf("CRL() once the key is back = %v", err)
 	}
 }

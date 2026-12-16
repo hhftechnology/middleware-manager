@@ -535,7 +535,7 @@ experimental:
             version: v0.5.0
 ```
 
-Middleware Manager also signs a standard revocation list (CRL) with the authority and writes it next to `ca.crt` as `crl.pem`. It is re-signed whenever a certificate is revoked and at least every six hours, and `GET /api/mtls/crl` serves it, for other services that check client certificates against a CRL.
+Middleware Manager also signs a standard revocation list (CRL) with the authority and writes it next to `ca.crt` as `crl.pem`. During a rollover's overlap the authority it replaced gets its own, `crl-previous.pem`, removed when the overlap ends; each file holds one CRL. They are re-signed whenever a certificate is revoked and at least every six hours, and `GET /api/mtls/crl` serves them together, for other services that check client certificates against a CRL. When a signing fails, for example because the authority's key cannot be opened, the endpoint answers 404 until one succeeds rather than serve a list that may miss a revocation.
 
 ### The certificate authority
 

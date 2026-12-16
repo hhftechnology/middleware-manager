@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"math/big"
 	"os"
@@ -25,6 +26,10 @@ import (
 // loop signs a new one every few hours, so a CRL only goes stale when this
 // service has been down for days.
 const crlValidity = 7 * 24 * time.Hour
+
+// previousCRLFileName holds the CRL of the CA a rollover replaced, while its
+// overlap runs. Each file holds one CRL, as most readers expect.
+const previousCRLFileName = "crl-previous.pem"
 
 // crlFileName is the CRL written beside the CA file, for anything outside
 // Traefik that wants to check a certificate.
@@ -105,14 +110,22 @@ type crlIssuer struct {
 
 // refreshCRLLocked signs a CRL for each CA that issues trusted client
 // certificates (the current one and, during a rollover's overlap, the one
-// it replaced), and writes them together as ca/crl.pem, atomically. The
-// caller holds cg.mu.
+// it replaced), and writes each to its own file: ca/crl.pem for the current
+// CA and ca/crl-previous.pem for the replaced one, which is removed once its
+// overlap ends. The caller holds cg.mu.
+//
+// A signing that fails marks the CRL last signed as stale, so it is not
+// served again: it may miss the revocation that could not be signed.
 //
 // Traefik does not read this file: the middleware is given the revoked
 // serials directly, so a revocation takes effect whether or not the CA key
 // can be opened. The CRL is for anything else that checks these
 // certificates, and is also served at /api/mtls/crl.
-func (cg *CertGenerator) refreshCRLLocked() error {
+func (cg *CertGenerator) refreshCRLLocked() (err error) {
+	signed := false
+	// A file that could not be written leaves the CRL just signed good to
+	// serve; any earlier failure leaves none that is.
+	defer func() { cg.crlStale = err != nil && !signed }()
 	state, err := loadCAState(cg.db)
 	if err != nil {
 		return err
@@ -152,19 +165,28 @@ func (cg *CertGenerator) refreshCRLLocked() error {
 
 	number := state.crlNumber + 1
 	var out []byte
-	for _, issuer := range issuers {
+	files := map[string][]byte{crlFileName: nil, previousCRLFileName: nil}
+	for i, issuer := range issuers {
 		der, err := signCRL(issuer, revoked, number, now)
 		if err != nil {
 			return err
 		}
-		out = append(out, pem.EncodeToMemory(&pem.Block{Type: "X509 CRL", Bytes: der})...)
+		block := pem.EncodeToMemory(&pem.Block{Type: "X509 CRL", Bytes: der})
+		out = append(out, block...)
+		if i == 0 {
+			files[crlFileName] = block
+		} else {
+			files[previousCRLFileName] = block
+		}
 	}
 
 	if _, err := cg.db.Exec(`UPDATE mtls_config SET crl_number = ? WHERE id = 1`, number); err != nil {
 		return fmt.Errorf("failed to save the CRL number: %w", err)
 	}
 	cg.crlPEM = out
-	return cg.writeCRL(state.basePath, out)
+	cg.crlUntil = now.Add(crlValidity)
+	signed = true
+	return cg.writeCRLFiles(state.basePath, files)
 }
 
 // signCRL signs the CRL of one CA, listing the revoked certificates it
@@ -203,6 +225,12 @@ func signCRL(issuer crlIssuer, revoked []revokedRow, number int64, now time.Time
 // writeCRL writes the CRL under basePath as ca/crl.pem, through the guarded
 // certificates root, the way writeCA writes the CA.
 func (cg *CertGenerator) writeCRL(basePath string, crlPEM []byte) error {
+	return cg.writeCRLFiles(basePath, map[string][]byte{crlFileName: crlPEM})
+}
+
+// writeCRLFiles writes each named CRL file under basePath/ca, and removes
+// one given no content, through the guarded certificates root.
+func (cg *CertGenerator) writeCRLFiles(basePath string, files map[string][]byte) error {
 	if basePath == "" {
 		return nil
 	}
@@ -222,8 +250,21 @@ func (cg *CertGenerator) writeCRL(basePath string, crlPEM []byte) error {
 	if err := root.MkdirAll(filepath.Join(rel, "ca"), 0o755); err != nil {
 		return fmt.Errorf("failed to create the ca folder: %w", err)
 	}
-	if err := util.WriteFileAtomic(root, filepath.Join(rel, "ca", crlFileName), crlPEM, 0o644); err != nil {
-		return fmt.Errorf("failed to write the CRL: %w", err)
+	for _, name := range []string{crlFileName, previousCRLFileName} {
+		content, ok := files[name]
+		if !ok {
+			continue
+		}
+		path := filepath.Join(rel, "ca", name)
+		if content == nil {
+			if err := root.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return fmt.Errorf("failed to remove the CRL %s: %w", name, err)
+			}
+			continue
+		}
+		if err := util.WriteFileAtomic(root, path, content, 0o644); err != nil {
+			return fmt.Errorf("failed to write the CRL: %w", err)
+		}
 	}
 	return nil
 }
@@ -232,13 +273,15 @@ func (cg *CertGenerator) writeCRL(basePath string, crlPEM []byte) error {
 // or its key cannot be opened.
 var ErrNoCRL = errors.New("no certificate revocation list is available")
 
-// CRL returns the latest signed CRL as PEM, signing one if none was signed
-// since this service started.
+// CRL returns the latest signed CRLs as PEM, one per CA, signing them again
+// when none was signed since this service started, the last signing failed,
+// or the last ones expired. A CRL that may miss a revocation is never served.
 func (cg *CertGenerator) CRL() ([]byte, error) {
 	cg.mu.Lock()
 	defer cg.mu.Unlock()
-	if cg.crlPEM == nil {
-		if err := cg.refreshCRLLocked(); err != nil && cg.crlPEM == nil {
+	if cg.crlPEM == nil || cg.crlStale || !time.Now().Before(cg.crlUntil) {
+		// A CRL signed now but not written to its file is still served.
+		if err := cg.refreshCRLLocked(); err != nil && cg.crlStale {
 			return nil, fmt.Errorf("%w: %w", ErrNoCRL, err)
 		}
 	}

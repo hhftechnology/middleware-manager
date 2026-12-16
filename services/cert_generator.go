@@ -43,6 +43,10 @@ type CertGenerator struct {
 	task *backgroundTask
 	// crlPEM is the CRL last signed, served at /api/mtls/crl. Guarded by mu.
 	crlPEM []byte
+	// crlUntil is when crlPEM expires, and crlStale says a signing failed
+	// after it, so it may miss a revocation. Neither is served. Guarded by mu.
+	crlUntil time.Time
+	crlStale bool
 }
 
 // NewCertGenerator creates a new certificate generator

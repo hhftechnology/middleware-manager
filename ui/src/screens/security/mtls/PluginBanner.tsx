@@ -9,11 +9,11 @@ import { Button } from '@/design-system/components/Button'
 
 import { useChange } from '../../shared/useChange'
 
-export const PLUGIN_MODULE = 'github.com/hhftechnology/mtlswhitelist'
-export const PLUGIN_VERSION = 'v0.5.0'
+const PLUGIN_MODULE = 'github.com/hhftechnology/mtlswhitelist'
+const PLUGIN_VERSION = 'v0.5.0'
 
 /** Why mutual TLS supports one build of the plugin, in a sentence. */
-export const PLUGIN_WHY =
+const PLUGIN_WHY =
   "Middleware Manager supports only HHF Technology's build of mtlswhitelist. It refuses revoked certificates, checks each certificate against the chain Traefik verified, turns requests away when the revocation list has expired or cannot be read, and trusts X-Forwarded-For only from proxies you list. Other builds do none of these."
 
 /**
