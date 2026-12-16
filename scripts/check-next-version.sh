@@ -32,6 +32,10 @@ check "a major label raises the major number" "$v5" 5.0.0 '' '["release:major", 
 check "a chosen bump wins over a label" "$v5" 5.0.0 patch '["release:major"]' v5.0.1
 check "a source behind the tags is ignored" $'v5.2.0' 5.0.0 '' '[]' v5.3.0
 check "versions sort as numbers, not text" $'v5.9.0\nv5.10.0' 5.0.0 '' '[]' v5.11.0
+check "a source one step ahead gives the same release" "$v5" 5.1.0 '' '[]' v5.1.0
+check "a major label wins over a lower source" "$v5" 5.1.0 '' '["release:major"]' v6.0.0
+check "a chosen major wins over a lower source" "$v5" 5.1.0 major '[]' v6.0.0
+check "a patch label does not undercut the source" "$v5" 5.1.0 '' '["release:patch"]' v5.1.0
 check "no tags at all" '' 1.0.0 '' '[]' v1.0.0
 
 exit "$fail"
