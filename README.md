@@ -196,7 +196,7 @@ The binary serves the UI from `UI_PATH` (default `/app/ui/dist`); point it at `u
 <details>
 <summary><b>Image tags</b></summary>
 
-`latest` follows releases. Until 5.0.0 is tagged, the 5.0.0 line is published as `dev-refactor`. Back up your database before trying it.
+`latest` follows the `main` branch. Each release is also published under its own version, such as `v5.0.0`, and gets a GitHub release listing the pull requests it brought in. Until 5.0.0 is tagged, the 5.0.0 line is published as `dev-refactor`. Back up your database before trying it.
 
 </details>
 

@@ -12,12 +12,12 @@ import (
 
 // Version is the release this binary belongs to.
 //
-// It is a plain constant rather than something stamped at build time, because
-// the release number is a fact about the source: the changelog, the image tag
-// and this string have to agree, and a value injected by whoever ran the build
-// can disagree with the tree it was built from. Commit and BuildTime are the
-// opposite case.
-const Version = "5.0.0"
+// The value written here is the release the source is written for, and it is
+// what a local build reports. A release image is stamped with -ldflags -X from
+// the tag it is built for, so the image, its tag and /api/version agree. The
+// release workflow reads this line too: it never tags a number lower than the
+// one written here, which is how a new major release such as 5.0.0 is started.
+var Version = "5.0.0"
 
 // Commit and BuildTime are stamped with -ldflags -X by the Makefile, the
 // Dockerfile and CI. Left empty, they are read from the build's own VCS

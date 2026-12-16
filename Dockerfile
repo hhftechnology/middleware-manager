@@ -32,6 +32,9 @@ COPY . .
 # so Go cannot read these from the repository and they are passed in instead.
 ARG COMMIT=""
 ARG BUILD_TIME=""
+# The release number, without the leading v, for an image built from a tag.
+# Left empty, the binary reports the version written in internal/buildinfo.
+ARG VERSION=""
 
 # Build a static binary. CGO_ENABLED=0 is what keeps it static; there is no
 # external linker involved, so no -extldflags is needed. go.mod and go.sum are
@@ -41,7 +44,8 @@ RUN CGO_ENABLED=0 GOOS=linux \
     go build -trimpath \
     -ldflags="-s -w \
       -X github.com/hhftechnology/middleware-manager/internal/buildinfo.Commit=${COMMIT} \
-      -X github.com/hhftechnology/middleware-manager/internal/buildinfo.BuildTime=${BUILD_TIME}" \
+      -X github.com/hhftechnology/middleware-manager/internal/buildinfo.BuildTime=${BUILD_TIME} \
+      ${VERSION:+-X github.com/hhftechnology/middleware-manager/internal/buildinfo.Version=${VERSION}}" \
     -o middleware-manager .
 
 # Final stage - minimal runtime image

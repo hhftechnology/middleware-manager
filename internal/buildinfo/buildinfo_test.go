@@ -10,7 +10,7 @@ import (
 // the API all report the same string.
 func TestVersionIsTheReleaseNumber(t *testing.T) {
 	if Version != "5.0.0" {
-		t.Errorf("Version = %q; the changelog's top section and the image tag have to agree with it", Version)
+		t.Errorf("Version = %q; the source declares 5.0.0, and the changelog's top section has to agree with it", Version)
 	}
 }
 

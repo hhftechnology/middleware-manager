@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Starts an image and checks that /api/version reports the commit and build
-# time it was built with (WANT_COMMIT and WANT_BUILT), so a published image
-# can always be traced to its source.
+# time it was built with (WANT_COMMIT and WANT_BUILT), and the release number
+# when one was stamped (WANT_VERSION), so a published image can always be
+# traced to its source.
 set -euo pipefail
 
 IMAGE="${1:?usage: check-image-version.sh IMAGE}"
@@ -30,7 +31,12 @@ printf '/api/version: %s\n' "$answer"
 
 commit="$(printf '%s' "$answer" | jq -r .commit)"
 built="$(printf '%s' "$answer" | jq -r .built_at)"
+version="$(printf '%s' "$answer" | jq -r .version)"
 fail=0
+if [ -n "${WANT_VERSION:-}" ] && [ "$version" != "$WANT_VERSION" ]; then
+	printf 'check-image-version: version is %s, want %s\n' "$version" "$WANT_VERSION" >&2
+	fail=1
+fi
 if [ "$commit" != "$WANT_COMMIT" ]; then
 	printf 'check-image-version: commit is %s, want %s\n' "$commit" "$WANT_COMMIT" >&2
 	fail=1

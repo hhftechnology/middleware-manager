@@ -14,7 +14,7 @@ import (
 
 // Version is the release this binary belongs to, re-exported from
 // internal/buildinfo so a client of this package does not have to import it.
-const Version = buildinfo.Version
+var Version = buildinfo.Version
 
 // readyCheckTimeout bounds the readiness probe. A probe that hangs is worse
 // than one that fails: an orchestrator waiting on it cannot tell the service is

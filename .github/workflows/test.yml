@@ -120,6 +120,9 @@ jobs:
       - name: Changelog
         run: ./scripts/check-changelog.sh
 
+      - name: Release numbering
+        run: ./scripts/check-next-version.sh
+
       - name: No assistant artefacts
         run: |
           for path in .claude CLAUDE.md AGENTS.md .cursorrules .github/copilot-instructions.md; do
