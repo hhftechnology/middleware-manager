@@ -5,6 +5,7 @@ import type { ResourceStatusFilter } from './resources'
  * `keys.resources.all` refreshes every list and every single resource.
  */
 export const keys = {
+  session: ['session'] as const,
   resources: {
     all: ['resources'] as const,
     list: (status: ResourceStatusFilter) => ['resources', 'list', status] as const,

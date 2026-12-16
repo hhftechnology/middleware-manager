@@ -27,6 +27,9 @@ type route struct {
 // polls — GET /api/v1/traefik-config and GET /api/traefik-config — and must
 // not change path whatever else does.
 var wantRoutes = []route{
+	{"GET", "/api/auth/session"},
+	{"POST", "/api/auth/login"},
+	{"POST", "/api/auth/logout"},
 	{"DELETE", "/api/middlewares/{id}"},
 	{"DELETE", "/api/mtls/ca"},
 	{"DELETE", "/api/mtls/clients/{id}"},

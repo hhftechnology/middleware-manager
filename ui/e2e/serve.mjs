@@ -76,6 +76,7 @@ const manager = spawn(join(bin, 'manager'), [], {
     ALLOW_LOCAL_DATA_SOURCES: 'true',
     CHECK_INTERVAL_SECONDS: '1',
     LOG_LEVEL: 'warn',
+    ADMIN_TOKEN: process.env.E2E_ADMIN_TOKEN ?? 'e2e-admin-token-0123456789',
   },
 })
 children.push(manager)

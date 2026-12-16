@@ -38,6 +38,8 @@ type Server struct {
 	configManager           *services.ConfigManager
 	configProxy             *services.ConfigProxy
 	traefikStaticConfigPath string
+	// auth checks the admin token on every management route.
+	auth *adminAuth
 	// readiness keeps a readiness check that keeps failing from being
 	// written to the log on every probe.
 	readiness logging.Failures
@@ -79,6 +81,11 @@ type ServerConfig struct {
 	// ProviderToken, when set, is the bearer token Traefik's HTTP provider
 	// must send to read the configuration endpoints.
 	ProviderToken string
+	// AdminToken, when set, is what a client must sign in with, or send as a
+	// bearer token, to use the management API. Without it the API stays
+	// open, except that certificate authority changes and certificate
+	// downloads are refused.
+	AdminToken string
 }
 
 // NewServer creates a new API server
@@ -168,6 +175,7 @@ func NewServer(dbWrapper *database.DB, config ServerConfig, configManager *servi
 		configManager:           configManager,
 		configProxy:             configProxy,
 		traefikStaticConfigPath: traefikStaticConfigPath,
+		auth:                    newAdminAuth(config.AdminToken),
 		srv: &http.Server{
 			Addr:              ":" + config.Port,
 			Handler:           router,
@@ -196,6 +204,11 @@ func (s *Server) setupRoutes(uiPath, providerToken string) {
 
 	// API routes
 	s.handle(http.MethodGet, "/api/version", s.version)
+
+	// Signing in with the admin token
+	s.handle(http.MethodGet, "/api/auth/session", s.auth.getSession)
+	s.handle(http.MethodPost, "/api/auth/login", s.auth.login)
+	s.handle(http.MethodPost, "/api/auth/logout", s.auth.logout)
 
 	// Middleware routes
 	s.handle(http.MethodGet, "/api/middlewares", s.middlewareHandler.GetMiddlewares)
@@ -346,11 +359,12 @@ func (s *Server) setupRoutes(uiPath, providerToken string) {
 	})
 }
 
-// handle registers a route and records it in s.routes, so the route table
-// can be read back and held fixed. Paths no route claims are answered by the
-// fallback handler and are not recorded.
+// handle registers a route behind the admin token check its route needs and
+// records it in s.routes, so the route table can be read back and held fixed.
+// Paths no route claims are answered by the fallback handler and are not
+// recorded.
 func (s *Server) handle(method, path string, h http.HandlerFunc) {
-	s.mux.HandleFunc(method+" "+path, h)
+	s.mux.HandleFunc(method+" "+path, s.auth.guard(method, path, h))
 	s.routes = append(s.routes, Route{Method: method, Path: path})
 }
 

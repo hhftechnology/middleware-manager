@@ -9,6 +9,7 @@ import { createRoot } from 'react-dom/client'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { RouterProvider } from 'react-router'
 
+import { AuthGate } from '@/app/AuthGate'
 import { createQueryClient } from '@/app/queryClient'
 import { createAppRouter } from '@/app/router'
 import { Toast } from '@/design-system/components/Toast'
@@ -20,7 +21,9 @@ createRoot(root).render(
   <StrictMode>
     <QueryClientProvider client={createQueryClient()}>
       <Toast.Provider>
-        <RouterProvider router={createAppRouter()} />
+        <AuthGate>
+          <RouterProvider router={createAppRouter()} />
+        </AuthGate>
       </Toast.Provider>
     </QueryClientProvider>
   </StrictMode>,

@@ -26,6 +26,10 @@ import (
 // instead of stalling it.
 var integrationClient = &http.Client{Timeout: 30 * time.Second}
 
+// integrationAdminToken is the admin token the walk runs with. Every call
+// sends it, as a script does; the sign-in routes are walked too.
+const integrationAdminToken = "integration-admin-0123456789"
+
 // call is one request of the integration walk. route is the pattern it
 // exercises, as the route table names it; path and body may hold {name}
 // placeholders that earlier calls filled in.
@@ -97,6 +101,7 @@ func TestIntegrationEveryRoute(t *testing.T) {
 		"ALLOW_LOCAL_DATA_SOURCES":   "true",
 		"CHECK_INTERVAL_SECONDS":     "1",
 		"LOG_LEVEL":                  "error",
+		"ADMIN_TOKEN":                integrationAdminToken,
 	}
 	cfg := app.LoadConfig(func(key string) (string, bool) {
 		v, ok := settings[key]
@@ -178,6 +183,9 @@ func walk() []call {
 	return []call{
 		{route: "GET /health", path: "/health", want: ok},
 		{route: "GET /ready", path: "/ready", want: ok},
+		{route: "GET /api/auth/session", path: "/api/auth/session", want: ok},
+		{route: "POST /api/auth/login", path: "/api/auth/login", body: `{"token":"` + integrationAdminToken + `"}`, want: ok},
+		{route: "POST /api/auth/logout", path: "/api/auth/logout", want: ok},
 		{route: "GET /api/version", path: "/api/version", want: ok},
 
 		{route: "GET /api/resources/{id}", path: "/api/resources/{res}", want: ok},
@@ -380,6 +388,7 @@ func do(t *testing.T, method, url, body string) answer {
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	req.Header.Set("Authorization", "Bearer "+integrationAdminToken)
 	resp, err := integrationClient.Do(req)
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, url, err)

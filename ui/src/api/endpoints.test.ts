@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { makeCataloguePlugin, makeDataSource, makePlugin, makeResource, makeService } from '@/test/fixtures'
 import { fakeServer, type Answer } from '@/test/server'
 
+import { authApi } from './auth'
 import { datasourceApi } from './datasource'
 import { middlewaresApi } from './middlewares'
 import { mtlsApi } from './mtls'
@@ -41,7 +42,27 @@ interface Case {
   want?: unknown
 }
 
+const session = { required: true, authenticated: true }
+
 const cases: Case[] = [
+  { name: 'session', call: () => authApi.session(), method: 'GET', path: '/api/auth/session', answer: { body: session }, want: session },
+  {
+    name: 'sign in',
+    call: () => authApi.login('a-token'),
+    method: 'POST',
+    path: '/api/auth/login',
+    sent: { token: 'a-token' },
+    answer: { body: session },
+    want: session,
+  },
+  {
+    name: 'sign out',
+    call: () => authApi.logout(),
+    method: 'POST',
+    path: '/api/auth/logout',
+    answer: { body: { required: true, authenticated: false } },
+    want: { required: true, authenticated: false },
+  },
   {
     name: 'resources list',
     call: () => resourcesApi.list(),

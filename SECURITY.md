@@ -18,17 +18,29 @@ will get an acknowledgement within seven days.
 
 ## Security posture of 5.0.0
 
-**Middleware Manager 5.0.0 has no authentication.** The admin API and the web UI
-are both unauthenticated, and anyone who can reach the port can read and change
-every middleware, service, router override and certificate the instance manages.
-Optional authentication is tracked in issue #115 and is deliberately out of
-scope for this release.
+**Set `ADMIN_TOKEN`.** With it, the web UI asks for the token and the API
+answers only a request that carries it as `Authorization: Bearer <token>` or
+brings the session cookie a sign-in sets. The cookie is HttpOnly and
+SameSite=Strict, is signed with a key that lives only in the running process,
+and lasts 12 hours. The token must be at least 16 characters and differ from
+`PROVIDER_TOKEN`, which only opens the configuration endpoint Traefik reads.
+
+**Without `ADMIN_TOKEN` the admin API and the web UI are unauthenticated**, and
+anyone who can reach the port can read and change every middleware, service and
+router override the instance manages. Creating, renewing or revoking
+certificates, and downloading a client certificate, are then refused, so an
+open port cannot hand out a certificate Traefik accepts.
+
+There is one admin role: the token opens everything. Per-user accounts are
+tracked in issue #115.
 
 Deploy accordingly:
 
-- Bind the service to a private interface. Do not publish port `3456` to the
-  public internet, and do not expose it through a Traefik router without putting
-  an authentication middleware in front of it.
+- Publish port `3456` on `127.0.0.1` only, as the shipped `docker-compose.yml`
+  does, and reach it through an SSH tunnel or a VPN. Traefik reads its
+  configuration over the Docker network and does not need the published port.
+  Do not publish the port to the public internet, and do not expose it through
+  a Traefik router without putting an authentication middleware in front of it.
 - Keep it on a trusted network segment, or behind a VPN, an identity-aware proxy
   or an SSO forward-auth middleware.
 - Treat anyone with network access to the port as an administrator of your

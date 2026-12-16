@@ -31,6 +31,9 @@ const (
 	// CodeUnauthorized covers a request without the credential its route
 	// asks for, such as the provider token on the Traefik provider endpoint.
 	CodeUnauthorized Code = "unauthorized"
+	// CodeForbidden covers a request this deployment refuses whoever sends
+	// it, such as a certificate authority change while no admin token is set.
+	CodeForbidden Code = "forbidden"
 	// CodeNotFound covers an addressed object that does not exist.
 	CodeNotFound Code = "not_found"
 	// CodeConflict covers a request that contradicts the stored state, such
@@ -69,6 +72,7 @@ type definition struct {
 var catalogue = map[Code]definition{
 	CodeInvalidRequest:      {http.StatusBadRequest, "The request is not valid."},
 	CodeUnauthorized:        {http.StatusUnauthorized, "This request needs a credential."},
+	CodeForbidden:           {http.StatusForbidden, "This request is not allowed here."},
 	CodeNotFound:            {http.StatusNotFound, "The requested object does not exist."},
 	CodeConflict:            {http.StatusConflict, "The request conflicts with the current state."},
 	CodeUnprocessable:       {http.StatusUnprocessableEntity, "The request could not be processed."},

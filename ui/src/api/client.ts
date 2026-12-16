@@ -50,7 +50,14 @@ async function readBody(response: Response): Promise<unknown> {
   }
 }
 
+/**
+ * The event the page hears when the server asks for a sign-in: a session that
+ * ran out, or one that was never made. The sign-in gate listens for it.
+ */
+export const SIGNED_OUT_EVENT = 'mm:signed-out'
+
 function toError(status: number, body: unknown): ApiError {
+  if (status === 401 && typeof window !== 'undefined') window.dispatchEvent(new Event(SIGNED_OUT_EVENT))
   const parsed = errorBody.safeParse(body)
   if (parsed.success) {
     const message = parsed.data.message ?? parsed.data.error

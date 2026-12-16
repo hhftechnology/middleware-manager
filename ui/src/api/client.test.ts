@@ -3,7 +3,7 @@ import { z } from 'zod'
 
 import { fakeServer } from '@/test/server'
 
-import { ApiError, filenameFrom, request, requestFile } from './client'
+import { ApiError, filenameFrom, request, requestFile, SIGNED_OUT_EVENT } from './client'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -23,6 +23,23 @@ async function failure(promise: Promise<unknown>): Promise<ApiError> {
 }
 
 describe('request', () => {
+  it('tells the page when the server asks for a sign-in, and only then', async () => {
+    fakeServer({
+      'GET /api/locked': { status: 401, body: { code: 'unauthorized', message: 'Sign in with the admin token.' } },
+      'GET /api/missing': { status: 404, body: { message: 'Not found' } },
+    })
+    const heard = vi.fn()
+    window.addEventListener(SIGNED_OUT_EVENT, heard)
+    try {
+      expect((await failure(request('GET', '/api/locked', thing))).status).toBe(401)
+      expect(heard).toHaveBeenCalledTimes(1)
+      await failure(request('GET', '/api/missing', thing))
+      expect(heard).toHaveBeenCalledTimes(1)
+    } finally {
+      window.removeEventListener(SIGNED_OUT_EVENT, heard)
+    }
+  })
+
   it('sends JSON and reads the answer with the schema', async () => {
     const server = fakeServer({ 'POST /api/things': { body: { id: 'a' } } })
     await expect(request('POST', '/api/things', thing, { body: { name: 'x' } })).resolves.toEqual({ id: 'a' })

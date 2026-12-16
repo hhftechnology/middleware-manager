@@ -68,9 +68,12 @@ middleware-manager:
     - TRAEFIK_STATIC_CONFIG_PATH=/etc/traefik/traefik_config.yml
     - DB_PATH=/data/middleware.db
     - PORT=3456
+    - ADMIN_TOKEN=<a long random value>      # what you sign in with
   ports:
     - "127.0.0.1:3456:3456"
 ```
+
+`ADMIN_TOKEN` protects the web UI and the API: the UI asks for it, and a script sends it as `Authorization: Bearer <token>`. Make it at least 16 characters, for example with `openssl rand -hex 24`, and different from `PROVIDER_TOKEN`. To keep it out of the environment, put it in a file such as a Docker secret and set `ADMIN_TOKEN_FILE` to its path. Without an admin token the UI needs no sign-in, and creating, renewing or revoking certificates and downloading a client certificate are refused.
 
 `TRAEFIK_API_URL` feeds the Traefik live view and plugin status. In the installer's layout Traefik shares Gerbil's network, so its API answers as `gerbil:8080`; if your Traefik runs as its own service, use `http://traefik:8080`. Traefik's API must be on (`api.insecure: true`, as in the [full example](#a-full-example-of-traefiks-static-configuration) further down).
 
@@ -117,7 +120,7 @@ docker compose restart traefik
 
 Open `http://<host>:3456`. Your Pangolin resources appear under **Resources** within 30 seconds. Choose one, add **Rate Limit** on its **Middlewares** tab, and Traefik applies it within five seconds.
 
-> **Keep port 3456 private.** Middleware Manager has no login in 5.0.0. Anyone who can reach its port can change what Traefik serves. Put it on the same Docker network as Traefik, do not route it through Traefik to the internet, and if you publish the port, publish it only on an address you trust, for example `127.0.0.1:3456:3456` behind an SSH tunnel or a VPN.
+> **Keep port 3456 private.** Set `ADMIN_TOKEN`, so the UI and the API ask for it. Without it anyone who can reach the port can change what Traefik serves. Either way, put the service on the same Docker network as Traefik, publish the port only on `127.0.0.1` as the examples do, and reach it through an SSH tunnel or a VPN. Traefik reads its configuration over the Docker network, so publishing the port on `127.0.0.1` does not affect it. If you route the UI through Traefik, put an authentication middleware in front of it too.
 
 <details>
 <summary><b>Before you start: what you need</b></summary>
@@ -149,11 +152,14 @@ middleware-manager:
     - TRAEFIK_STATIC_CONFIG_PATH=/etc/traefik/traefik.yml
     - DB_PATH=/data/middleware.db
     - PORT=3456
+    - ADMIN_TOKEN=<a long random value>
   ports:
     - "127.0.0.1:3456:3456"
 ```
 
 In this mode Middleware Manager reads the routers Traefik runs from `TRAEFIK_API_URL` and never contacts Pangolin. For each resource you give a middleware, a custom service, headers or a TLS setting, it serves a copy of that resource's router named `<router>-auth`, with the original's own middlewares kept and your additions applied, at one priority step above the original so it takes the traffic. Every middleware and service you create is also served on its own, so a router in your Docker labels or files can use it as `name@http`.
+
+Mutual TLS and hardened TLS need one more step in this mode. Traefik picks a host's TLS options during the handshake, before router priority counts, so the copy and the original router must name the same option, or Traefik falls back to its defaults and asks for no client certificate. Set `tls.options` on the original router to `mm-mtls-verify@http` (or `mm-tls-hardened@http` for hardening alone), for example with the label `traefik.http.routers.<router>.tls.options=mm-mtls-verify@http`. Until it does, the setting is not applied and `/api/traefik-config/status` explains why with `standalone_tls_option`.
 
 Standalone mode is partial in 5.0.0 and will be completed in 5.1.
 
@@ -172,6 +178,7 @@ docker run -d --name middleware-manager --restart unless-stopped \
   -e ACTIVE_DATA_SOURCE=pangolin \
   -e PANGOLIN_API_URL=http://pangolin:3001/api/v1 \
   -e TRAEFIK_STATIC_CONFIG_PATH=/etc/traefik/traefik_config.yml \
+  -e ADMIN_TOKEN="$(openssl rand -hex 24)" \
   hhftechnology/middleware-manager:latest
 ```
 
@@ -736,6 +743,8 @@ Keeping certificates safe:
 | `CONFIG_DIR` | `/app/config` | Holds `config.json` and the templates files you keep. |
 | `PORT` | `3456` | The port the API and interface listen on. |
 | `UI_PATH` | `/app/ui/dist` | The built interface. |
+| `ADMIN_TOKEN` | empty | Protects the web UI and the API. The UI asks for it once per browser session, and a script sends it as `Authorization: Bearer <token>`. At least 16 characters and different from `PROVIDER_TOKEN`, or the service does not start. Without it the API is open, and certificate authority changes and certificate downloads are refused. |
+| `ADMIN_TOKEN_FILE` | unset | A file holding the admin token, such as a Docker secret. Takes precedence over `ADMIN_TOKEN`. A file that cannot be read stops the service from starting. |
 | `PROVIDER_TOKEN` | empty | When set, `/api/v1/traefik-config` is served only to requests with `Authorization: Bearer <token>`. Set the same header in Traefik's HTTP provider. |
 | `PLUGIN_CATALOGUE_URL` | Traefik's public catalogue | A mirror of the plugin catalogue, for installs without internet access. |
 | `CHECK_INTERVAL_SECONDS` | `30` | How often resources are read from the data source. |

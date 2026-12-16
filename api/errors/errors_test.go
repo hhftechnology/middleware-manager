@@ -33,6 +33,7 @@ func parseResponse(t *testing.T, w *httptest.ResponseRecorder) APIError {
 var allCodes = []Code{
 	CodeInvalidRequest,
 	CodeUnauthorized,
+	CodeForbidden,
 	CodeNotFound,
 	CodeConflict,
 	CodeUnprocessable,
