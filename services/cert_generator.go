@@ -1,27 +1,34 @@
 package services
 
 import (
-	"crypto/rand"
-	"crypto/rsa"
-	"crypto/x509"
-	"crypto/x509/pkix"
+	"context"
+	"crypto/sha256"
 	"database/sql"
-	"encoding/pem"
+	"encoding/hex"
+	"errors"
 	"fmt"
-	"log"
-	"math/big"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/hhftechnology/middleware-manager/models"
-	"software.sslmate.com/src/go-pkcs12"
+	"github.com/hhftechnology/middleware-manager/util"
 )
+
+// ErrCertsPathRefused reports that a certificates path resolves outside the
+// directory the operator permitted for certificates.
+var ErrCertsPathRefused = errors.New("the certificates path is outside the permitted directory")
 
 // CertGenerator handles certificate generation and management
 type CertGenerator struct {
 	db *sql.DB
+	// certsRoot is the only directory certificate files may be written under.
+	// The certificates path arrives in an unauthenticated request body, so
+	// without a root any caller could have this process create directories
+	// and write files anywhere it has permission to. Empty refuses every
+	// write.
+	certsRoot string
 }
 
 // NewCertGenerator creates a new certificate generator
@@ -29,274 +36,19 @@ func NewCertGenerator(db *sql.DB) *CertGenerator {
 	return &CertGenerator{db: db}
 }
 
-// GenerateCA creates a new Certificate Authority
-func (cg *CertGenerator) GenerateCA(req models.CreateCARequest, basePath string) (*models.MTLSConfig, error) {
-	// Set defaults
-	if req.ValidityDays <= 0 {
-		req.ValidityDays = 1825 // 5 years
-	}
-
-	// Generate RSA 4096-bit private key
-	privateKey, err := rsa.GenerateKey(rand.Reader, 4096)
-	if err != nil {
-		return nil, fmt.Errorf("failed to generate private key: %w", err)
-	}
-
-	// Generate serial number
-	serialNumber, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
-	if err != nil {
-		return nil, fmt.Errorf("failed to generate serial number: %w", err)
-	}
-
-	// Build subject
-	subject := pkix.Name{
-		CommonName: req.CommonName,
-	}
-	if req.Organization != "" {
-		subject.Organization = []string{req.Organization}
-	}
-	if req.Country != "" {
-		subject.Country = []string{req.Country}
-	}
-
-	notBefore := time.Now()
-	notAfter := notBefore.AddDate(0, 0, req.ValidityDays)
-
-	// Create CA certificate template
-	caTemplate := x509.Certificate{
-		SerialNumber:          serialNumber,
-		Subject:               subject,
-		NotBefore:             notBefore,
-		NotAfter:              notAfter,
-		IsCA:                  true,
-		KeyUsage:              x509.KeyUsageCertSign | x509.KeyUsageCRLSign,
-		BasicConstraintsValid: true,
-		MaxPathLen:            0,
-		MaxPathLenZero:        true,
-	}
-
-	// Self-sign the CA certificate
-	caCertDER, err := x509.CreateCertificate(rand.Reader, &caTemplate, &caTemplate, &privateKey.PublicKey, privateKey)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create CA certificate: %w", err)
-	}
-
-	// Encode certificate to PEM
-	caCertPEM := pem.EncodeToMemory(&pem.Block{
-		Type:  "CERTIFICATE",
-		Bytes: caCertDER,
-	})
-
-	// Encode private key to PEM
-	caKeyPEM := pem.EncodeToMemory(&pem.Block{
-		Type:  "RSA PRIVATE KEY",
-		Bytes: x509.MarshalPKCS1PrivateKey(privateKey),
-	})
-
-	// Build subject string for display
-	subjectStr := fmt.Sprintf("CN=%s", req.CommonName)
-	if req.Organization != "" {
-		subjectStr += fmt.Sprintf(", O=%s", req.Organization)
-	}
-	if req.Country != "" {
-		subjectStr += fmt.Sprintf(", C=%s", req.Country)
-	}
-
-	// Prepare certificate path
-	certPath := filepath.Join(basePath, "ca", "ca.crt")
-
-	// Create mTLS config
-	config := &models.MTLSConfig{
-		ID:            1,
-		Enabled:       false,
-		CACert:        string(caCertPEM),
-		CAKey:         string(caKeyPEM),
-		CACertPath:    certPath,
-		CASubject:     subjectStr,
-		CAExpiry:      &notAfter,
-		CertsBasePath: basePath,
-		HasCA:         true,
-		CreatedAt:     time.Now(),
-		UpdatedAt:     time.Now(),
-	}
-
-	// Save to database
-	_, err = cg.db.Exec(`
-		UPDATE mtls_config SET
-			ca_cert = ?,
-			ca_key = ?,
-			ca_cert_path = ?,
-			ca_subject = ?,
-			ca_expiry = ?,
-			certs_base_path = ?,
-			updated_at = ?
-		WHERE id = 1
-	`, config.CACert, config.CAKey, config.CACertPath, config.CASubject, config.CAExpiry, config.CertsBasePath, config.UpdatedAt)
-	if err != nil {
-		return nil, fmt.Errorf("failed to save CA to database: %w", err)
-	}
-
-	// Write CA certificate to filesystem for Traefik
-	if err := cg.WriteCACertToFilesystem(basePath, caCertPEM); err != nil {
-		log.Printf("Warning: Failed to write CA cert to filesystem: %v", err)
-		// Don't fail - cert is in database, user can manually extract
-	}
-
-	return config, nil
+// SetCertsRoot sets the directory certificate files must stay inside.
+func (cg *CertGenerator) SetCertsRoot(root string) {
+	cg.certsRoot = root
 }
 
-// GenerateClientCert creates a new client certificate signed by the CA
-func (cg *CertGenerator) GenerateClientCert(req models.CreateClientRequest) (*models.MTLSClient, error) {
-	// Set defaults
-	if req.ValidityDays <= 0 {
-		req.ValidityDays = 730 // 2 years
-	}
-
-	// Get CA from database
-	var caCertPEM, caKeyPEM, caSubject string
-	err := cg.db.QueryRow(`
-		SELECT ca_cert, ca_key, ca_subject FROM mtls_config WHERE id = 1
-	`).Scan(&caCertPEM, &caKeyPEM, &caSubject)
+// certsDir resolves basePath inside the permitted root, so that every path
+// stored or written is one the guard has already accepted.
+func (cg *CertGenerator) certsDir(basePath string) (string, error) {
+	dir, err := util.ContainedPath(cg.certsRoot, basePath)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get CA from database: %w", err)
+		return "", fmt.Errorf("%w: %w", ErrCertsPathRefused, err)
 	}
-
-	if caCertPEM == "" || caKeyPEM == "" {
-		return nil, fmt.Errorf("CA not configured - please create a CA first")
-	}
-
-	// Parse CA certificate
-	caCertBlock, _ := pem.Decode([]byte(caCertPEM))
-	if caCertBlock == nil {
-		return nil, fmt.Errorf("failed to decode CA certificate PEM")
-	}
-	caCert, err := x509.ParseCertificate(caCertBlock.Bytes)
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse CA certificate: %w", err)
-	}
-
-	// Parse CA private key
-	caKeyBlock, _ := pem.Decode([]byte(caKeyPEM))
-	if caKeyBlock == nil {
-		return nil, fmt.Errorf("failed to decode CA private key PEM")
-	}
-	caKey, err := x509.ParsePKCS1PrivateKey(caKeyBlock.Bytes)
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse CA private key: %w", err)
-	}
-
-	// Generate client private key
-	clientKey, err := rsa.GenerateKey(rand.Reader, 4096)
-	if err != nil {
-		return nil, fmt.Errorf("failed to generate client private key: %w", err)
-	}
-
-	// Generate serial number
-	serialNumber, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
-	if err != nil {
-		return nil, fmt.Errorf("failed to generate serial number: %w", err)
-	}
-
-	// Build client subject based on CA subject but with client name
-	clientSubject := pkix.Name{
-		CommonName: req.Name + "." + caCert.Subject.CommonName,
-	}
-	if len(caCert.Subject.Organization) > 0 {
-		clientSubject.Organization = caCert.Subject.Organization
-	}
-	if len(caCert.Subject.Country) > 0 {
-		clientSubject.Country = caCert.Subject.Country
-	}
-
-	notBefore := time.Now()
-	notAfter := notBefore.AddDate(0, 0, req.ValidityDays)
-
-	// Create client certificate template
-	clientTemplate := x509.Certificate{
-		SerialNumber: serialNumber,
-		Subject:      clientSubject,
-		NotBefore:    notBefore,
-		NotAfter:     notAfter,
-		KeyUsage:     x509.KeyUsageDigitalSignature | x509.KeyUsageKeyEncipherment,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth},
-	}
-
-	// Sign client certificate with CA
-	clientCertDER, err := x509.CreateCertificate(rand.Reader, &clientTemplate, caCert, &clientKey.PublicKey, caKey)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create client certificate: %w", err)
-	}
-
-	// Encode client certificate to PEM
-	clientCertPEM := pem.EncodeToMemory(&pem.Block{
-		Type:  "CERTIFICATE",
-		Bytes: clientCertDER,
-	})
-
-	// Encode client private key to PEM
-	clientKeyPEM := pem.EncodeToMemory(&pem.Block{
-		Type:  "RSA PRIVATE KEY",
-		Bytes: x509.MarshalPKCS1PrivateKey(clientKey),
-	})
-
-	// Parse the client certificate for PKCS#12
-	clientCert, err := x509.ParseCertificate(clientCertDER)
-	if err != nil {
-		return nil, fmt.Errorf("failed to parse client certificate: %w", err)
-	}
-
-	// Generate PKCS#12 (.p12) file
-	encoder := pkcs12.Modern
-	if req.LegacyP12 {
-		encoder = pkcs12.Legacy
-	}
-	p12Data, err := encoder.Encode(clientKey, clientCert, []*x509.Certificate{caCert}, req.P12Password)
-	if err != nil {
-		return nil, fmt.Errorf("failed to generate PKCS#12: %w", err)
-	}
-
-	// Build subject string for display
-	subjectStr := fmt.Sprintf("CN=%s", clientSubject.CommonName)
-	if len(clientSubject.Organization) > 0 {
-		subjectStr += fmt.Sprintf(", O=%s", clientSubject.Organization[0])
-	}
-	if len(clientSubject.Country) > 0 {
-		subjectStr += fmt.Sprintf(", C=%s", clientSubject.Country[0])
-	}
-
-	// Generate unique ID
-	clientID := uuid.New().String()
-
-	// Create password hint (first and last character)
-	passwordHint := ""
-	if len(req.P12Password) >= 2 {
-		passwordHint = string(req.P12Password[0]) + "***" + string(req.P12Password[len(req.P12Password)-1])
-	}
-
-	// Create client record
-	client := &models.MTLSClient{
-		ID:              clientID,
-		Name:            req.Name,
-		Cert:            string(clientCertPEM),
-		Key:             string(clientKeyPEM),
-		P12:             p12Data,
-		P12PasswordHint: passwordHint,
-		Subject:         subjectStr,
-		Expiry:          &notAfter,
-		Revoked:         false,
-		CreatedAt:       time.Now(),
-	}
-
-	// Save to database
-	_, err = cg.db.Exec(`
-		INSERT INTO mtls_clients (id, name, cert, key, p12, p12_password_hint, subject, expiry, revoked, created_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-	`, client.ID, client.Name, client.Cert, client.Key, client.P12, client.P12PasswordHint, client.Subject, client.Expiry, 0, client.CreatedAt)
-	if err != nil {
-		return nil, fmt.Errorf("failed to save client to database: %w", err)
-	}
-
-	return client, nil
+	return dir, nil
 }
 
 // GetConfig retrieves the current mTLS configuration
@@ -338,11 +90,20 @@ func (cg *CertGenerator) EnableMTLS() error {
 		return fmt.Errorf("failed to enable mTLS: %w", err)
 	}
 
-	// Ensure CA cert is written to filesystem
-	if err := cg.WriteCACertToFilesystem(config.CertsBasePath, []byte(config.CACert)); err != nil {
-		log.Printf("Warning: Failed to write CA cert to filesystem: %v", err)
+	// Ensure CA cert is written to filesystem. A CA saved by an earlier
+	// release points at ca/ca.crt; it is moved to the file named after its
+	// content, matched on the CA so one replaced meanwhile keeps its own path.
+	certPath, err := cg.writeCA(config.CertsBasePath, []byte(config.CACert))
+	if err != nil {
+		slog.Warn("the mTLS CA certificate could not be written for Traefik; it is kept in the database, so check that the certificates folder is writable and save the mTLS settings again", "error", err)
+		return nil
 	}
-
+	if certPath != config.CACertPath {
+		if _, err := cg.db.Exec(`UPDATE mtls_config SET ca_cert_path = ?, updated_at = ? WHERE id = 1 AND ca_cert = ?`,
+			certPath, time.Now(), config.CACert); err != nil {
+			return fmt.Errorf("failed to save the CA certificate's path: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -395,7 +156,7 @@ func (cg *CertGenerator) DeleteCA() error {
 // GetClients retrieves all client certificates
 func (cg *CertGenerator) GetClients() ([]models.MTLSClient, error) {
 	rows, err := cg.db.Query(`
-		SELECT id, name, cert, p12_password_hint, subject, expiry, revoked, revoked_at, created_at
+		SELECT id, name, cert, p12_password_hint, subject, expiry, revoked, revoked_at, created_at, p12 IS NULL
 		FROM mtls_clients
 		ORDER BY created_at DESC
 	`)
@@ -410,7 +171,7 @@ func (cg *CertGenerator) GetClients() ([]models.MTLSClient, error) {
 		var expiry, revokedAt sql.NullTime
 		var revoked int
 
-		err := rows.Scan(&client.ID, &client.Name, &client.Cert, &client.P12PasswordHint, &client.Subject, &expiry, &revoked, &revokedAt, &client.CreatedAt)
+		err := rows.Scan(&client.ID, &client.Name, &client.Cert, &client.P12PasswordHint, &client.Subject, &expiry, &revoked, &revokedAt, &client.CreatedAt, &client.Downloaded)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan client row: %w", err)
 		}
@@ -425,6 +186,9 @@ func (cg *CertGenerator) GetClients() ([]models.MTLSClient, error) {
 
 		clients = append(clients, client)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("failed to read client rows: %w", err)
+	}
 
 	return clients, nil
 }
@@ -436,9 +200,9 @@ func (cg *CertGenerator) GetClient(id string) (*models.MTLSClient, error) {
 	var revoked int
 
 	err := cg.db.QueryRow(`
-		SELECT id, name, cert, p12_password_hint, subject, expiry, revoked, revoked_at, created_at
+		SELECT id, name, cert, p12_password_hint, subject, expiry, revoked, revoked_at, created_at, p12 IS NULL
 		FROM mtls_clients WHERE id = ?
-	`, id).Scan(&client.ID, &client.Name, &client.Cert, &client.P12PasswordHint, &client.Subject, &expiry, &revoked, &revokedAt, &client.CreatedAt)
+	`, id).Scan(&client.ID, &client.Name, &client.Cert, &client.P12PasswordHint, &client.Subject, &expiry, &revoked, &revokedAt, &client.CreatedAt, &client.Downloaded)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get client: %w", err)
 	}
@@ -454,18 +218,50 @@ func (cg *CertGenerator) GetClient(id string) (*models.MTLSClient, error) {
 	return &client, nil
 }
 
-// GetClientP12 retrieves the PKCS#12 data for a client
-func (cg *CertGenerator) GetClientP12(id string) ([]byte, string, error) {
+// TakeClientP12 hands out a client's PKCS#12 bundle once. The bundle holds
+// the client's private key, and nothing here asks who is downloading it, so
+// the bundle and the stored key are removed in the same transaction that
+// reads them: a second request, or one racing the first, gets
+// ErrClientDownloaded and a new client certificate has to be issued.
+func (cg *CertGenerator) TakeClientP12(id string) ([]byte, string, error) {
+	tx, err := cg.db.Begin()
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	var p12Data []byte
 	var name string
-
-	err := cg.db.QueryRow(`SELECT p12, name FROM mtls_clients WHERE id = ?`, id).Scan(&p12Data, &name)
+	var revoked int
+	err = tx.QueryRow(`SELECT p12, name, revoked FROM mtls_clients WHERE id = ?`, id).Scan(&p12Data, &name, &revoked)
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to get client P12: %w", err)
 	}
+	if revoked == 1 {
+		return nil, name, ErrClientRevoked
+	}
+	if len(p12Data) == 0 {
+		return nil, name, ErrClientDownloaded
+	}
 
+	result, err := tx.Exec(`UPDATE mtls_clients SET p12 = NULL, key = '' WHERE id = ? AND p12 IS NOT NULL`, id)
+	if err != nil {
+		return nil, name, fmt.Errorf("failed to remove the client bundle: %w", err)
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return nil, name, ErrClientDownloaded
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, name, fmt.Errorf("failed to commit transaction: %w", err)
+	}
 	return p12Data, name, nil
 }
+
+// ErrClientDownloaded is returned for a bundle that was already downloaded.
+var ErrClientDownloaded = errors.New("the client bundle was already downloaded")
+
+// ErrClientRevoked is returned for the download of a revoked certificate.
+var ErrClientRevoked = errors.New("the client certificate is revoked")
 
 // RevokeClient marks a client certificate as revoked
 func (cg *CertGenerator) RevokeClient(id string) error {
@@ -501,25 +297,58 @@ func (cg *CertGenerator) DeleteClient(id string) error {
 
 // WriteCACertToFilesystem writes the CA certificate to the filesystem for Traefik
 func (cg *CertGenerator) WriteCACertToFilesystem(basePath string, caCertPEM []byte) error {
-	// Create directories
-	caDir := filepath.Join(basePath, "ca")
-	if err := os.MkdirAll(caDir, 0755); err != nil {
-		return fmt.Errorf("failed to create CA directory: %w", err)
+	_, err := cg.writeCA(basePath, caCertPEM)
+	return err
+}
+
+// caFileName names the CA file after its content. Traefik skips a provider
+// configuration equal to the one it has, so a new CA written over the same
+// path would not be loaded by a running Traefik: it would keep trusting the
+// old CA until restarted. A name that changes with the certificate makes the
+// configuration change with it.
+func caFileName(caCertPEM []byte) string {
+	sum := sha256.Sum256(caCertPEM)
+	return "ca-" + hex.EncodeToString(sum[:8]) + ".crt"
+}
+
+// writeCA writes the CA certificate under basePath as ca/ca-<hash>.crt, the
+// file Traefik is pointed at, and as ca/ca.crt, the fixed name earlier
+// releases used and that a hand-written Traefik file may still name. It
+// returns the path of the first. A stored path is checked again here, because
+// one saved before the guard existed, or under a different root, must not be
+// written to either. Every directory and file is then made through an os.Root
+// opened at the certificates root, so a link under it, even one planted after
+// the check, cannot carry the write outside.
+func (cg *CertGenerator) writeCA(basePath string, caCertPEM []byte) (string, error) {
+	basePath, err := cg.certsDir(basePath)
+	if err != nil {
+		return "", err
+	}
+	rel, err := util.RootRelative(cg.certsRoot, basePath)
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrCertsPathRefused, err)
+	}
+	root, err := os.OpenRoot(cg.certsRoot)
+	if err != nil {
+		return "", fmt.Errorf("failed to open the certificates folder: %w", err)
+	}
+	defer root.Close()
+
+	for _, dir := range []string{"ca", "clients"} {
+		if err := root.MkdirAll(filepath.Join(rel, dir), 0o755); err != nil {
+			return "", fmt.Errorf("failed to create the %s folder: %w", dir, err)
+		}
+	}
+	name := caFileName(caCertPEM)
+	for _, file := range []string{name, "ca.crt"} {
+		if err := util.WriteFileAtomic(root, filepath.Join(rel, "ca", file), caCertPEM, 0o644); err != nil {
+			return "", fmt.Errorf("failed to write CA certificate: %w", err)
+		}
 	}
 
-	clientsDir := filepath.Join(basePath, "clients")
-	if err := os.MkdirAll(clientsDir, 0755); err != nil {
-		return fmt.Errorf("failed to create clients directory: %w", err)
-	}
-
-	// Write CA certificate
-	certPath := filepath.Join(caDir, "ca.crt")
-	if err := os.WriteFile(certPath, caCertPEM, 0644); err != nil {
-		return fmt.Errorf("failed to write CA certificate: %w", err)
-	}
-
-	log.Printf("CA certificate written to %s", certPath)
-	return nil
+	certPath := filepath.Join(basePath, "ca", name)
+	slog.Info("mTLS CA certificate written", "file", certPath)
+	return certPath, nil
 }
 
 // GetClientCount returns the number of client certificates
@@ -533,14 +362,47 @@ func (cg *CertGenerator) GetClientCount() (int, error) {
 }
 
 // UpdateCertsBasePath updates the base path for certificates
-func (cg *CertGenerator) UpdateCertsBasePath(basePath string) error {
-	_, err := cg.db.Exec(`
-		UPDATE mtls_config SET certs_base_path = ?, updated_at = ? WHERE id = 1
-	`, basePath, time.Now())
+// and returns the path as stored: cleaned and resolved inside the permitted
+// root. A path outside it is refused with ErrCertsPathRefused.
+//
+// With a CA in place, its certificate is written under the new folder first,
+// and the folder and the certificate's path, which Traefik reads, are then
+// saved together. If the write fails nothing is saved, so Traefik keeps
+// reading the file it has.
+func (cg *CertGenerator) UpdateCertsBasePath(ctx context.Context, basePath string) (string, error) {
+	dir, err := cg.certsDir(basePath)
 	if err != nil {
-		return fmt.Errorf("failed to update certs base path: %w", err)
+		return "", err
 	}
-	return nil
+	config, err := cg.GetConfig()
+	if err != nil {
+		return "", err
+	}
+	if !config.HasCA {
+		if _, err := cg.db.ExecContext(ctx, `
+			UPDATE mtls_config SET certs_base_path = ?, updated_at = ? WHERE id = 1
+		`, dir, time.Now()); err != nil {
+			return "", fmt.Errorf("failed to update certs base path: %w", err)
+		}
+		return dir, nil
+	}
+
+	certPath, err := cg.writeCA(dir, []byte(config.CACert))
+	if err != nil {
+		return "", fmt.Errorf("the CA certificate could not be written under the new folder, so the folder was not changed: %w", err)
+	}
+	// The CA is matched as well, so a CA made or removed in the meantime is
+	// not given a path written for the one before it.
+	result, err := cg.db.ExecContext(ctx, `
+		UPDATE mtls_config SET certs_base_path = ?, ca_cert_path = ?, updated_at = ? WHERE id = 1 AND ca_cert = ?
+	`, dir, certPath, time.Now(), config.CACert)
+	if err != nil {
+		return "", fmt.Errorf("failed to update certs base path: %w", err)
+	}
+	if n, _ := result.RowsAffected(); n == 0 {
+		return "", errors.New("the certificate authority changed while the folder was being moved; try again")
+	}
+	return dir, nil
 }
 
 // GetMiddlewareConfig retrieves the mTLS middleware plugin configuration

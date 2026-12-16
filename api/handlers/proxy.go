@@ -1,9 +1,11 @@
 package handlers
 
 import (
+	"log/slog"
 	"net/http"
 
-	"github.com/gin-gonic/gin"
+	apierrors "github.com/hhftechnology/middleware-manager/api/errors"
+	"github.com/hhftechnology/middleware-manager/internal/httpjson"
 	"github.com/hhftechnology/middleware-manager/services"
 )
 
@@ -22,51 +24,90 @@ func NewProxyHandler(configProxy *services.ConfigProxy) *ProxyHandler {
 // GetTraefikConfig returns merged Pangolin + MW-manager configuration
 // This endpoint is designed to be used by Traefik's HTTP provider
 // GET /api/traefik-config
-func (h *ProxyHandler) GetTraefikConfig(c *gin.Context) {
-	config, err := h.ConfigProxy.GetMergedConfig()
+func (h *ProxyHandler) GetTraefikConfig(w http.ResponseWriter, r *http.Request) {
+	config, err := h.ConfigProxy.GetMergedConfig(r.Context())
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{
-			"error":   "Failed to get Traefik configuration",
-			"details": err.Error(),
-		})
+		// The reason is logged, not answered with. Traefik polls this
+		// endpoint, and so can anything else that reaches the port: the error
+		// behind a failure here names the upstream's address and, when the
+		// upstream refused, what it said. The config proxy already logged the
+		// failure once, so this request's own line is debug.
+		apierrors.RespondLogged(w, r, apierrors.CodeUpstreamUnavailable,
+			"The Traefik configuration could not be assembled.", err)
 		return
 	}
 
-	// Return the merged configuration
-	// Traefik expects a JSON response with http, tcp, udp, tls sections
-	c.JSON(http.StatusOK, config)
+	// Traefik expects a JSON response with http, tcp, udp, tls sections.
+	writeTraefikConfig(w, config)
+}
+
+// writeTraefikConfig sends the configuration Traefik reads. When nothing was
+// changed it is Pangolin's response byte for byte. Otherwise it is encoded
+// without HTML escaping, so a rule's && reaches Traefik as written.
+func writeTraefikConfig(w http.ResponseWriter, config *services.ProxiedTraefikConfig) {
+	body, ok := config.Verbatim()
+	if !ok {
+		// MarshalJSON is called directly: encoding/json would compact the
+		// upstream's own values, which go out as Pangolin wrote them.
+		encoded, err := config.MarshalJSON()
+		if err != nil {
+			slog.Error("the Traefik configuration could not be encoded", "error", err)
+			httpjson.Write(w, http.StatusInternalServerError, map[string]string{
+				"message": "The Traefik configuration could not be encoded. See the service log for the reason."})
+			return
+		}
+		body = encoded
+	}
+	w.Header().Set("Content-Type", httpjson.ContentType)
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(body)
 }
 
 // InvalidateCache forces the proxy to fetch fresh configuration
 // POST /api/traefik-config/invalidate
-func (h *ProxyHandler) InvalidateCache(c *gin.Context) {
+func (h *ProxyHandler) InvalidateCache(w http.ResponseWriter, r *http.Request) {
 	h.ConfigProxy.InvalidateCache()
-	c.JSON(http.StatusOK, gin.H{
+	httpjson.Write(w, http.StatusOK, map[string]interface{}{
 		"message": "Cache invalidated successfully",
 	})
 }
 
 // GetProxyStatus returns the current status of the config proxy
 // GET /api/traefik-config/status
-func (h *ProxyHandler) GetProxyStatus(c *gin.Context) {
+func (h *ProxyHandler) GetProxyStatus(w http.ResponseWriter, r *http.Request) {
 	// Try to get config to check if everything is working
-	_, err := h.ConfigProxy.GetMergedConfig()
+	_, err := h.ConfigProxy.GetMergedConfig(r.Context())
 
-	status := "healthy"
-	var errorMsg string
 	if err != nil {
-		status = "unhealthy"
-		errorMsg = err.Error()
+		// Unhealthy is reported as a 200 with a status field, because this
+		// endpoint answers "how is the proxy" rather than "did this request
+		// work", and a monitor reading it needs the answer either way. The
+		// reason stays out of the answer because it names the upstream; the
+		// config proxy logged it once when the failure began.
+		httpjson.Write(w, http.StatusOK, map[string]interface{}{
+			"status":  "unhealthy",
+			"message": "The configuration could not be assembled. See the service log for the reason.",
+		})
+		return
 	}
 
-	response := gin.H{
-		"status":  status,
-		"message": "Config proxy is operational",
+	// warnings lists the overrides the merge left out and why, such as a
+	// resource whose TLS Pangolin already set. It is always a list, so a
+	// client can show it without checking for null.
+	warnings := h.ConfigProxy.Warnings()
+	if warnings == nil {
+		warnings = []services.ProxyWarning{}
 	}
-
-	if errorMsg != "" {
-		response["error"] = errorMsg
+	// pangolin_mtls names the resources Pangolin's own mutual TLS covers,
+	// whose TLS settings this service never changes. It is always a list.
+	pangolinMTLS := h.ConfigProxy.PangolinMTLSResources()
+	if pangolinMTLS == nil {
+		pangolinMTLS = []string{}
 	}
-
-	c.JSON(http.StatusOK, response)
+	httpjson.Write(w, http.StatusOK, map[string]interface{}{
+		"status":        "healthy",
+		"message":       "Config proxy is operational",
+		"warnings":      warnings,
+		"pangolin_mtls": pangolinMTLS,
+	})
 }

@@ -1,0 +1,60 @@
+name: Release
+
+# When a pull request from dev or dev-refactor is merged into main, tag the
+# next version on the merge commit and build the image on that tag. The image
+# build publishes the versioned image and then creates the GitHub release, with
+# notes listing the merged pull requests. A tag created with GITHUB_TOKEN does
+# not start other workflows, so the build is started on the tag directly.
+#
+# The minor number goes up by one (5.0.0 -> 5.1.0) unless the pull request
+# carries a release:major or release:patch label. The version written in
+# internal/buildinfo/buildinfo.go is never undercut, so the first 5.x release
+# is 5.0.0 whatever the label.
+
+on:
+  pull_request:
+    types: [closed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Which part of the version to raise
+        type: choice
+        options: [minor, patch, major]
+        default: minor
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  tag:
+    name: Tag the next version
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event.pull_request.merged == true &&
+       contains(fromJSON('["dev", "dev-refactor"]'), github.event.pull_request.head.ref) &&
+       github.event.pull_request.head.repo.full_name == github.repository)
+    permissions:
+      contents: write
+      actions: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check the numbering
+        run: ./scripts/check-next-version.sh
+      - name: Work out the next version, tag it and build the image on the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.event.pull_request.merge_commit_sha || github.sha }}
+          BUMP: ${{ inputs.bump }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: .github/scripts/next-version.sh

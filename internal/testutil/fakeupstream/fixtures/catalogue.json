@@ -1,0 +1,37 @@
+[
+  {
+    "id": "plugin-rewritebody",
+    "name": "rewritebody",
+    "displayName": "Rewrite Body",
+    "author": "example",
+    "type": "middleware",
+    "import": "github.com/example/rewritebody",
+    "summary": "Rewrites the body of a response.",
+    "latestVersion": "v1.2.0",
+    "versions": ["v1.2.0", "v1.1.0"],
+    "stars": 42
+  },
+  {
+    "id": "plugin-geoblock",
+    "name": "geoblock",
+    "displayName": "Geo Block",
+    "author": "example",
+    "type": "middleware",
+    "import": "github.com/example/geoblock",
+    "summary": "Blocks requests by country.",
+    "latestVersion": "v0.3.1",
+    "versions": ["v0.3.1"],
+    "stars": 17
+  },
+  {
+    "id": "plugin-fileprovider",
+    "name": "fileprovider",
+    "displayName": "File Provider",
+    "author": "example",
+    "type": "provider",
+    "import": "github.com/example/fileprovider",
+    "summary": "Reads configuration from a file.",
+    "latestVersion": "v0.1.0",
+    "stars": 3
+  }
+]

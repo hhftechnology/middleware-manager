@@ -50,3 +50,8 @@ ui/vite.config.d.ts
 
 # Data directories
 /data/
+
+# Browser test output
+ui/test-results/
+ui/playwright-report/
+ui/coverage/

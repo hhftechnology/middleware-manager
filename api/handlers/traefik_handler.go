@@ -3,11 +3,11 @@ package handlers
 import (
 	"context"
 	"database/sql"
-	"log"
 	"net/http"
 	"time"
 
-	"github.com/gin-gonic/gin"
+	"github.com/hhftechnology/middleware-manager/internal/httpjson"
+
 	"github.com/hhftechnology/middleware-manager/models"
 	"github.com/hhftechnology/middleware-manager/services"
 )
@@ -47,156 +47,145 @@ func (h *TraefikHandler) getFetcher() (*services.TraefikFetcher, error) {
 }
 
 // GetOverview returns the Traefik overview
-func (h *TraefikHandler) GetOverview(c *gin.Context) {
+func (h *TraefikHandler) GetOverview(w http.ResponseWriter, r *http.Request) {
 	fetcher, err := h.getFetcher()
 	if err != nil {
-		log.Printf("Error getting fetcher: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to get data source configuration")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to get data source configuration", err)
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
 	overview, err := fetcher.GetOverview(ctx)
 	if err != nil {
-		log.Printf("Error fetching Traefik overview: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to fetch Traefik overview")
+		ResponseWithErrorFor(w, r, http.StatusBadGateway, "Failed to fetch Traefik overview", err)
 		return
 	}
 
 	if overview == nil {
-		c.JSON(http.StatusOK, gin.H{
-			"http": gin.H{
-				"routers":     gin.H{"total": 0, "warnings": 0, "errors": 0},
-				"services":    gin.H{"total": 0, "warnings": 0, "errors": 0},
-				"middlewares": gin.H{"total": 0, "warnings": 0, "errors": 0},
+		httpjson.Write(w, http.StatusOK, map[string]interface{}{
+			"http": map[string]interface{}{
+				"routers":     map[string]interface{}{"total": 0, "warnings": 0, "errors": 0},
+				"services":    map[string]interface{}{"total": 0, "warnings": 0, "errors": 0},
+				"middlewares": map[string]interface{}{"total": 0, "warnings": 0, "errors": 0},
 			},
-			"tcp": gin.H{
-				"routers":     gin.H{"total": 0, "warnings": 0, "errors": 0},
-				"services":    gin.H{"total": 0, "warnings": 0, "errors": 0},
-				"middlewares": gin.H{"total": 0, "warnings": 0, "errors": 0},
+			"tcp": map[string]interface{}{
+				"routers":     map[string]interface{}{"total": 0, "warnings": 0, "errors": 0},
+				"services":    map[string]interface{}{"total": 0, "warnings": 0, "errors": 0},
+				"middlewares": map[string]interface{}{"total": 0, "warnings": 0, "errors": 0},
 			},
-			"udp": gin.H{
-				"routers":     gin.H{"total": 0, "warnings": 0, "errors": 0},
-				"services":    gin.H{"total": 0, "warnings": 0, "errors": 0},
-				"middlewares": gin.H{"total": 0, "warnings": 0, "errors": 0},
+			"udp": map[string]interface{}{
+				"routers":     map[string]interface{}{"total": 0, "warnings": 0, "errors": 0},
+				"services":    map[string]interface{}{"total": 0, "warnings": 0, "errors": 0},
+				"middlewares": map[string]interface{}{"total": 0, "warnings": 0, "errors": 0},
 			},
-			"features":  gin.H{},
+			"features":  map[string]interface{}{},
 			"providers": []string{},
 		})
 		return
 	}
 
-	c.JSON(http.StatusOK, overview)
+	httpjson.Write(w, http.StatusOK, overview)
 }
 
 // GetVersion returns the Traefik version
-func (h *TraefikHandler) GetVersion(c *gin.Context) {
+func (h *TraefikHandler) GetVersion(w http.ResponseWriter, r *http.Request) {
 	fetcher, err := h.getFetcher()
 	if err != nil {
-		log.Printf("Error getting fetcher: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to get data source configuration")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to get data source configuration", err)
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
 	version, err := fetcher.GetVersion(ctx)
 	if err != nil {
-		log.Printf("Error fetching Traefik version: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to fetch Traefik version")
+		ResponseWithErrorFor(w, r, http.StatusBadGateway, "Failed to fetch Traefik version", err)
 		return
 	}
 
 	if version == nil {
-		c.JSON(http.StatusOK, gin.H{
+		httpjson.Write(w, http.StatusOK, map[string]interface{}{
 			"version":  "unknown",
 			"codename": "unknown",
 		})
 		return
 	}
 
-	c.JSON(http.StatusOK, version)
+	httpjson.Write(w, http.StatusOK, version)
 }
 
 // GetEntrypoints returns Traefik entrypoints
-func (h *TraefikHandler) GetEntrypoints(c *gin.Context) {
+func (h *TraefikHandler) GetEntrypoints(w http.ResponseWriter, r *http.Request) {
 	fetcher, err := h.getFetcher()
 	if err != nil {
-		log.Printf("Error getting fetcher: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to get data source configuration")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to get data source configuration", err)
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
 	entrypoints, err := fetcher.GetEntrypoints(ctx)
 	if err != nil {
-		log.Printf("Error fetching Traefik entrypoints: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to fetch Traefik entrypoints")
+		ResponseWithErrorFor(w, r, http.StatusBadGateway, "Failed to fetch Traefik entrypoints", err)
 		return
 	}
 
-	c.JSON(http.StatusOK, entrypoints)
+	httpjson.Write(w, http.StatusOK, entrypoints)
 }
 
 // GetRouters returns Traefik routers with optional protocol filter
-func (h *TraefikHandler) GetRouters(c *gin.Context) {
+func (h *TraefikHandler) GetRouters(w http.ResponseWriter, r *http.Request) {
 	fetcher, err := h.getFetcher()
 	if err != nil {
-		log.Printf("Error getting fetcher: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to get data source configuration")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to get data source configuration", err)
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
-	protocolType := c.Query("type")
+	protocolType := r.URL.Query().Get("type")
 
 	switch protocolType {
 	case "http", "":
 		routers, err := fetcher.GetTraefikRouters(ctx)
 		if err != nil {
-			log.Printf("Error fetching HTTP routers: %v", err)
-			ResponseWithError(c, http.StatusInternalServerError, "Failed to fetch HTTP routers")
+			ResponseWithErrorFor(w, r, http.StatusBadGateway, "Failed to fetch HTTP routers", err)
 			return
 		}
-		c.JSON(http.StatusOK, routers)
+		httpjson.Write(w, http.StatusOK, routers)
 
 	case "tcp":
 		routers, err := fetcher.GetTCPRouters(ctx)
 		if err != nil {
-			log.Printf("Error fetching TCP routers: %v", err)
-			ResponseWithError(c, http.StatusInternalServerError, "Failed to fetch TCP routers")
+			ResponseWithErrorFor(w, r, http.StatusBadGateway, "Failed to fetch TCP routers", err)
 			return
 		}
-		c.JSON(http.StatusOK, routers)
+		httpjson.Write(w, http.StatusOK, routers)
 
 	case "udp":
 		routers, err := fetcher.GetUDPRouters(ctx)
 		if err != nil {
-			log.Printf("Error fetching UDP routers: %v", err)
-			ResponseWithError(c, http.StatusInternalServerError, "Failed to fetch UDP routers")
+			ResponseWithErrorFor(w, r, http.StatusBadGateway, "Failed to fetch UDP routers", err)
 			return
 		}
-		c.JSON(http.StatusOK, routers)
+		httpjson.Write(w, http.StatusOK, routers)
 
 	case "all":
 		data, err := fetcher.FetchFullData(ctx)
 		if err != nil {
-			log.Printf("Error fetching all routers: %v", err)
-			ResponseWithError(c, http.StatusInternalServerError, "Failed to fetch routers")
+			ResponseWithErrorFor(w, r, http.StatusBadGateway, "Failed to fetch routers", err)
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{
+		httpjson.Write(w, http.StatusOK, map[string]interface{}{
 			"http": data.HTTPRouters,
 			"tcp":  data.TCPRouters,
 			"udp":  data.UDPRouters,
-			"total": gin.H{
+			"total": map[string]interface{}{
 				"http": len(data.HTTPRouters),
 				"tcp":  len(data.TCPRouters),
 				"udp":  len(data.UDPRouters),
@@ -204,64 +193,59 @@ func (h *TraefikHandler) GetRouters(c *gin.Context) {
 		})
 
 	default:
-		ResponseWithError(c, http.StatusBadRequest, "Invalid protocol type. Use: http, tcp, udp, or all")
+		ResponseWithError(w, r, http.StatusBadRequest, "Invalid protocol type. Use: http, tcp, udp, or all")
 	}
 }
 
 // GetServices returns Traefik services with optional protocol filter
-func (h *TraefikHandler) GetServices(c *gin.Context) {
+func (h *TraefikHandler) GetServices(w http.ResponseWriter, r *http.Request) {
 	fetcher, err := h.getFetcher()
 	if err != nil {
-		log.Printf("Error getting fetcher: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to get data source configuration")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to get data source configuration", err)
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
-	protocolType := c.Query("type")
+	protocolType := r.URL.Query().Get("type")
 
 	switch protocolType {
 	case "http", "":
 		services, err := fetcher.GetTraefikServices(ctx)
 		if err != nil {
-			log.Printf("Error fetching HTTP services: %v", err)
-			ResponseWithError(c, http.StatusInternalServerError, "Failed to fetch HTTP services")
+			ResponseWithErrorFor(w, r, http.StatusBadGateway, "Failed to fetch HTTP services", err)
 			return
 		}
-		c.JSON(http.StatusOK, services)
+		httpjson.Write(w, http.StatusOK, services)
 
 	case "tcp":
 		services, err := fetcher.GetTCPServices(ctx)
 		if err != nil {
-			log.Printf("Error fetching TCP services: %v", err)
-			ResponseWithError(c, http.StatusInternalServerError, "Failed to fetch TCP services")
+			ResponseWithErrorFor(w, r, http.StatusBadGateway, "Failed to fetch TCP services", err)
 			return
 		}
-		c.JSON(http.StatusOK, services)
+		httpjson.Write(w, http.StatusOK, services)
 
 	case "udp":
 		services, err := fetcher.GetUDPServices(ctx)
 		if err != nil {
-			log.Printf("Error fetching UDP services: %v", err)
-			ResponseWithError(c, http.StatusInternalServerError, "Failed to fetch UDP services")
+			ResponseWithErrorFor(w, r, http.StatusBadGateway, "Failed to fetch UDP services", err)
 			return
 		}
-		c.JSON(http.StatusOK, services)
+		httpjson.Write(w, http.StatusOK, services)
 
 	case "all":
 		data, err := fetcher.FetchFullData(ctx)
 		if err != nil {
-			log.Printf("Error fetching all services: %v", err)
-			ResponseWithError(c, http.StatusInternalServerError, "Failed to fetch services")
+			ResponseWithErrorFor(w, r, http.StatusBadGateway, "Failed to fetch services", err)
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{
+		httpjson.Write(w, http.StatusOK, map[string]interface{}{
 			"http": data.HTTPServices,
 			"tcp":  data.TCPServices,
 			"udp":  data.UDPServices,
-			"total": gin.H{
+			"total": map[string]interface{}{
 				"http": len(data.HTTPServices),
 				"tcp":  len(data.TCPServices),
 				"udp":  len(data.UDPServices),
@@ -269,82 +253,76 @@ func (h *TraefikHandler) GetServices(c *gin.Context) {
 		})
 
 	default:
-		ResponseWithError(c, http.StatusBadRequest, "Invalid protocol type. Use: http, tcp, udp, or all")
+		ResponseWithError(w, r, http.StatusBadRequest, "Invalid protocol type. Use: http, tcp, udp, or all")
 	}
 }
 
 // GetMiddlewares returns Traefik middlewares with optional protocol filter
-func (h *TraefikHandler) GetMiddlewares(c *gin.Context) {
+func (h *TraefikHandler) GetMiddlewares(w http.ResponseWriter, r *http.Request) {
 	fetcher, err := h.getFetcher()
 	if err != nil {
-		log.Printf("Error getting fetcher: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to get data source configuration")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to get data source configuration", err)
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
 
-	protocolType := c.Query("type")
+	protocolType := r.URL.Query().Get("type")
 
 	switch protocolType {
 	case "http", "":
 		middlewares, err := fetcher.GetTraefikMiddlewares(ctx)
 		if err != nil {
-			log.Printf("Error fetching HTTP middlewares: %v", err)
-			ResponseWithError(c, http.StatusInternalServerError, "Failed to fetch HTTP middlewares")
+			ResponseWithErrorFor(w, r, http.StatusBadGateway, "Failed to fetch HTTP middlewares", err)
 			return
 		}
-		c.JSON(http.StatusOK, middlewares)
+		httpjson.Write(w, http.StatusOK, middlewares)
 
 	case "tcp":
 		middlewares, err := fetcher.GetTCPMiddlewares(ctx)
 		if err != nil {
-			log.Printf("Error fetching TCP middlewares: %v", err)
-			ResponseWithError(c, http.StatusInternalServerError, "Failed to fetch TCP middlewares")
+			ResponseWithErrorFor(w, r, http.StatusBadGateway, "Failed to fetch TCP middlewares", err)
 			return
 		}
-		c.JSON(http.StatusOK, middlewares)
+		httpjson.Write(w, http.StatusOK, middlewares)
 
 	case "all":
 		data, err := fetcher.FetchFullData(ctx)
 		if err != nil {
-			log.Printf("Error fetching all middlewares: %v", err)
-			ResponseWithError(c, http.StatusInternalServerError, "Failed to fetch middlewares")
+			ResponseWithErrorFor(w, r, http.StatusBadGateway, "Failed to fetch middlewares", err)
 			return
 		}
-		c.JSON(http.StatusOK, gin.H{
+		httpjson.Write(w, http.StatusOK, map[string]interface{}{
 			"http": data.HTTPMiddlewares,
 			"tcp":  data.TCPMiddlewares,
-			"total": gin.H{
+			"total": map[string]interface{}{
 				"http": len(data.HTTPMiddlewares),
 				"tcp":  len(data.TCPMiddlewares),
 			},
 		})
 
 	default:
-		ResponseWithError(c, http.StatusBadRequest, "Invalid protocol type. Use: http, tcp, or all")
+		ResponseWithError(w, r, http.StatusBadRequest, "Invalid protocol type. Use: http, tcp, or all")
 	}
 }
 
 // GetFullData returns all Traefik data in one request
-func (h *TraefikHandler) GetFullData(c *gin.Context) {
+func (h *TraefikHandler) GetFullData(w http.ResponseWriter, r *http.Request) {
 	fetcher, err := h.getFetcher()
 	if err != nil {
-		log.Printf("Error getting fetcher: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to get data source configuration")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to get data source configuration", err)
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 15*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
 
 	data, err := fetcher.FetchFullData(ctx)
 	if err != nil {
-		log.Printf("Error fetching full Traefik data: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to fetch Traefik data")
+		ResponseWithErrorFor(w, r, http.StatusBadGateway, "Failed to fetch Traefik data", err)
 		return
 	}
 
-	c.JSON(http.StatusOK, data)
+	httpjson.Write(w, http.StatusOK, data)
 }

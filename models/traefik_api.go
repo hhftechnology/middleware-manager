@@ -48,8 +48,8 @@ type TraefikEntrypoint struct {
 
 // TraefikTransportConfig represents transport configuration
 type TraefikTransportConfig struct {
-	LifeCycle          *LifeCycleConfig  `json:"lifeCycle,omitempty"`
-	RespondingTimeouts *TimeoutsConfig   `json:"respondingTimeouts,omitempty"`
+	LifeCycle          *LifeCycleConfig     `json:"lifeCycle,omitempty"`
+	RespondingTimeouts *TimeoutsConfig      `json:"respondingTimeouts,omitempty"`
 	ProxyProtocol      *ProxyProtocolConfig `json:"proxyProtocol,omitempty"`
 }
 
@@ -91,9 +91,9 @@ type EntrypointRedirections struct {
 
 // EntrypointTLSConfig represents TLS configuration for entrypoints
 type EntrypointTLSConfig struct {
-	Options      string        `json:"options,omitempty"`
-	CertResolver string        `json:"certResolver,omitempty"`
-	Domains      []TLSDomain   `json:"domains,omitempty"`
+	Options      string      `json:"options,omitempty"`
+	CertResolver string      `json:"certResolver,omitempty"`
+	Domains      []TLSDomain `json:"domains,omitempty"`
 }
 
 // TLSDomain represents a TLS domain configuration
@@ -149,11 +149,11 @@ type RawRouterInfo struct {
 
 // RawMiddlewareInfo represents middleware info from raw config
 type RawMiddlewareInfo struct {
-	Status   string `json:"status"`
+	Status   string   `json:"status"`
 	Using    []string `json:"using,omitempty"`
-	Name     string `json:"name"`
-	Provider string `json:"provider"`
-	Type     string `json:"type,omitempty"`
+	Name     string   `json:"name"`
+	Provider string   `json:"provider"`
+	Type     string   `json:"type,omitempty"`
 }
 
 // RawServiceInfo represents service info from raw config

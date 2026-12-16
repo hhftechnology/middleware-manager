@@ -5,24 +5,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/hhftechnology/middleware-manager/models"
 )
-
-// mockResourceFetcher implements ResourceFetcher for testing
-type mockResourceFetcher struct {
-	resources *models.ResourceCollection
-	err       error
-}
-
-func (m *mockResourceFetcher) FetchResources(ctx context.Context) (*models.ResourceCollection, error) {
-	if m.err != nil {
-		return nil, m.err
-	}
-	return m.resources, nil
-}
 
 // setActiveDataSource updates the config manager to point to a test data source
 func setActiveDataSource(t *testing.T, cm *ConfigManager, name string, url string, username string, password string) {
@@ -72,8 +62,8 @@ func TestNewResourceWatcher(t *testing.T) {
 	if watcher.configManager == nil {
 		t.Error("watcher.configManager is nil")
 	}
-	if watcher.isRunning {
-		t.Error("watcher.isRunning should be false initially")
+	if taskRunning(watcher.task) {
+		t.Error("the watcher should be false initially")
 	}
 	if watcher.httpClient == nil {
 		t.Error("watcher.httpClient is nil")
@@ -100,8 +90,8 @@ func TestResourceWatcher_Stop(t *testing.T) {
 	// Should not panic when stopping a non-running watcher
 	watcher.Stop()
 
-	if watcher.isRunning {
-		t.Error("watcher.isRunning should be false after Stop()")
+	if taskRunning(watcher.task) {
+		t.Error("the watcher should be false after Stop()")
 	}
 }
 
@@ -134,7 +124,19 @@ func TestResourceWatcher_StartStop(t *testing.T) {
 	db := newTestDB(t)
 	cm := newTestConfigManager(t)
 
+	// fetched is closed by the first upstream request made after armed is set,
+	// which is Start's initial checkResources call — strictly after the
+	// begin() that claims the task. Arming matters because constructing
+	// the watcher also talks to the data source, and that earlier request must
+	// not be mistaken for the one Start makes. Synchronising on this instead of
+	// on a sleep means the assertions below cannot race the goroutine.
+	var armed atomic.Bool
+	fetched := make(chan struct{})
+	var fetchOnce sync.Once
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if armed.Load() {
+			fetchOnce.Do(func() { close(fetched) })
+		}
 		json.NewEncoder(w).Encode(models.PangolinTraefikConfig{})
 	}))
 	defer server.Close()
@@ -146,23 +148,34 @@ func TestResourceWatcher_StartStop(t *testing.T) {
 		t.Fatalf("NewResourceWatcher() error = %v", err)
 	}
 
-	// Start in goroutine
-	go watcher.Start(100 * time.Millisecond)
+	// An interval long enough that the ticker never fires during the test, so
+	// the only armed request is the initial one and the test stays deterministic.
+	returned := make(chan struct{})
+	armed.Store(true)
+	go func() {
+		defer close(returned)
+		watcher.Start(time.Hour)
+	}()
 
-	// Wait a bit for it to start
-	time.Sleep(50 * time.Millisecond)
+	select {
+	case <-fetched:
+	case <-time.After(30 * time.Second):
+		t.Fatal("Start() did not reach its initial resource check")
+	}
 
-	if !watcher.isRunning {
+	if !taskRunning(watcher.task) {
 		t.Error("watcher should be running after Start()")
 	}
 
-	// Stop it
 	watcher.Stop()
 
-	// Wait for stop to complete
-	time.Sleep(50 * time.Millisecond)
+	select {
+	case <-returned:
+	case <-time.After(30 * time.Second):
+		t.Fatal("Start() did not return after Stop()")
+	}
 
-	if watcher.isRunning {
+	if taskRunning(watcher.task) {
 		t.Error("watcher should not be running after Stop()")
 	}
 }
@@ -222,14 +235,13 @@ func TestResourceWatcher_CheckResources(t *testing.T) {
 
 // TestResourceWatcher_CheckResources_EmptyResult tests handling empty results
 func TestResourceWatcher_CheckResources_EmptyResult(t *testing.T) {
-	t.Skip("skipping pending resource watcher updates")
 	db := newTestDB(t)
 	cm := newTestConfigManager(t)
 
 	// Create a resource that will be disabled
 	_, err := db.Exec(`
-		INSERT INTO resources (id, host, service_id, status, created_at, updated_at)
-		VALUES ('test-id', 'old.example.com', 'old-service', 'active', ?, ?)
+		INSERT INTO resources (id, host, service_id, org_id, site_id, status, created_at, updated_at)
+		VALUES ('test-id', 'old.example.com', 'old-service', 'org', 'site', 'active', ?, ?)
 	`, time.Now(), time.Now())
 	if err != nil {
 		t.Fatalf("failed to create test resource: %v", err)
@@ -265,36 +277,6 @@ func TestResourceWatcher_CheckResources_EmptyResult(t *testing.T) {
 	}
 }
 
-// TestIsSystemRouter tests system router detection
-func TestIsSystemRouter(t *testing.T) {
-	tests := []struct {
-		routerID string
-		expected bool
-	}{
-		{"api@internal", true},
-		{"dashboard@internal", true},
-		{"acme-http@internal", true},
-		{"noop@internal", true},
-		{"api@file", true},              // Starts with api@
-		{"dashboard@docker", true},       // Starts with dashboard@
-		{"traefik@file", true},           // Starts with traefik@
-		{"my-router@file", false},        // User router
-		{"web-service@docker", false},    // User router
-		{"api-router@file", false},       // Allowed user pattern
-		{"next-router@file", false},      // Allowed user pattern
-		{"ws-router@file", false},        // Allowed user pattern
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.routerID, func(t *testing.T) {
-			got := isSystemRouter(tt.routerID)
-			if got != tt.expected {
-				t.Errorf("isSystemRouter(%q) = %v, want %v", tt.routerID, got, tt.expected)
-			}
-		})
-	}
-}
-
 // TestResourceWatcher_UpdateOrCreateResource_New tests creating new resource
 func TestResourceWatcher_UpdateOrCreateResource_New(t *testing.T) {
 	db := newTestDB(t)
@@ -320,7 +302,7 @@ func TestResourceWatcher_UpdateOrCreateResource_New(t *testing.T) {
 		SourceType: "pangolin",
 	}
 
-	internalID, err := watcher.updateOrCreateResource(resource)
+	internalID, err := watcher.updateOrCreateResource(resource, indexFor(t, watcher, resource))
 	if err != nil {
 		t.Fatalf("updateOrCreateResource() error = %v", err)
 	}
@@ -342,7 +324,6 @@ func TestResourceWatcher_UpdateOrCreateResource_New(t *testing.T) {
 
 // TestResourceWatcher_UpdateOrCreateResource_Update tests updating existing resource
 func TestResourceWatcher_UpdateOrCreateResource_Update(t *testing.T) {
-	t.Skip("skipping pending resource watcher updates")
 	db := newTestDB(t)
 	cm := newTestConfigManager(t)
 
@@ -356,8 +337,8 @@ func TestResourceWatcher_UpdateOrCreateResource_Update(t *testing.T) {
 	// Create existing resource
 	existingID := "existing-uuid-123"
 	_, err := db.Exec(`
-		INSERT INTO resources (id, pangolin_router_id, host, service_id, status, source_type, created_at, updated_at)
-		VALUES (?, 'existing-router', 'existing.example.com', 'old-service', 'active', 'pangolin', ?, ?)
+		INSERT INTO resources (id, pangolin_router_id, host, service_id, org_id, site_id, status, source_type, created_at, updated_at)
+		VALUES (?, 'existing-router', 'existing.example.com', 'old-service', 'org', 'site', 'active', 'pangolin', ?, ?)
 	`, existingID, time.Now(), time.Now())
 	if err != nil {
 		t.Fatalf("failed to create existing resource: %v", err)
@@ -376,7 +357,7 @@ func TestResourceWatcher_UpdateOrCreateResource_Update(t *testing.T) {
 		SourceType: "pangolin",
 	}
 
-	returnedID, err := watcher.updateOrCreateResource(resource)
+	returnedID, err := watcher.updateOrCreateResource(resource, indexFor(t, watcher, resource))
 	if err != nil {
 		t.Fatalf("updateOrCreateResource() error = %v", err)
 	}
@@ -398,7 +379,6 @@ func TestResourceWatcher_UpdateOrCreateResource_Update(t *testing.T) {
 
 // TestResourceWatcher_UpdateOrCreateResource_ByHost tests finding by host
 func TestResourceWatcher_UpdateOrCreateResource_ByHost(t *testing.T) {
-	t.Skip("skipping pending resource watcher updates")
 	db := newTestDB(t)
 	cm := newTestConfigManager(t)
 
@@ -412,8 +392,8 @@ func TestResourceWatcher_UpdateOrCreateResource_ByHost(t *testing.T) {
 	// Create existing resource with old pangolin_router_id
 	existingID := "existing-uuid-456"
 	_, err := db.Exec(`
-		INSERT INTO resources (id, pangolin_router_id, host, service_id, status, source_type, created_at, updated_at)
-		VALUES (?, 'old-router-id', 'findme.example.com', 'service', 'active', 'pangolin', ?, ?)
+		INSERT INTO resources (id, pangolin_router_id, host, service_id, org_id, site_id, status, source_type, created_at, updated_at)
+		VALUES (?, 'old-router-id', 'findme.example.com', 'service', 'org', 'site', 'active', 'pangolin', ?, ?)
 	`, existingID, time.Now(), time.Now())
 	if err != nil {
 		t.Fatalf("failed to create existing resource: %v", err)
@@ -432,7 +412,7 @@ func TestResourceWatcher_UpdateOrCreateResource_ByHost(t *testing.T) {
 		SourceType: "pangolin",
 	}
 
-	returnedID, err := watcher.updateOrCreateResource(resource)
+	returnedID, err := watcher.updateOrCreateResource(resource, indexFor(t, watcher, resource))
 	if err != nil {
 		t.Fatalf("updateOrCreateResource() error = %v", err)
 	}
@@ -455,14 +435,13 @@ func TestResourceWatcher_UpdateOrCreateResource_ByHost(t *testing.T) {
 
 // TestResourceWatcher_DisablesRemovedResources tests marking removed resources as disabled
 func TestResourceWatcher_DisablesRemovedResources(t *testing.T) {
-	t.Skip("skipping pending resource watcher updates")
 	db := newTestDB(t)
 	cm := newTestConfigManager(t)
 
 	// Create a resource that will be "removed"
 	_, err := db.Exec(`
-		INSERT INTO resources (id, pangolin_router_id, host, service_id, status, created_at, updated_at)
-		VALUES ('old-resource', 'old-router', 'old.example.com', 'old-service', 'active', ?, ?)
+		INSERT INTO resources (id, pangolin_router_id, host, service_id, org_id, site_id, status, created_at, updated_at)
+		VALUES ('old-resource', 'old-router', 'old.example.com', 'old-service', 'org', 'site', 'active', ?, ?)
 	`, time.Now(), time.Now())
 	if err != nil {
 		t.Fatalf("failed to create test resource: %v", err)
@@ -500,95 +479,16 @@ func TestResourceWatcher_DisablesRemovedResources(t *testing.T) {
 	}
 }
 
-// TestResourceWatcher_FetchTraefikConfig tests fetching Traefik config
-func TestResourceWatcher_FetchTraefikConfig(t *testing.T) {
-	db := newTestDB(t)
-	cm := newTestConfigManager(t)
-
-	var expectedConfig models.PangolinTraefikConfig
-	expectedConfig.HTTP.Routers = map[string]models.PangolinRouter{
-		"test-router": {
-			Rule:    "Host(`test.example.com`)",
-			Service: "test-service",
-		},
-	}
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/traefik-config" {
-			json.NewEncoder(w).Encode(expectedConfig)
-		} else {
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
-
-	setActiveDataSource(t, cm, "pangolin", server.URL, "", "")
-
-	watcher, err := NewResourceWatcher(db, cm)
-	if err != nil {
-		t.Fatalf("NewResourceWatcher() error = %v", err)
-	}
-
-	ctx := context.Background()
-	config, err := watcher.fetchTraefikConfig(ctx)
-	if err != nil {
-		t.Fatalf("fetchTraefikConfig() error = %v", err)
-	}
-
-	if config == nil {
-		t.Fatal("fetchTraefikConfig() returned nil")
-	}
-
-	if len(config.HTTP.Routers) != 1 {
-		t.Errorf("expected 1 router, got %d", len(config.HTTP.Routers))
-	}
-
-	if _, exists := config.HTTP.Routers["test-router"]; !exists {
-		t.Error("expected 'test-router' in routers")
-	}
-}
-
-// TestResourceWatcher_FetchTraefikConfig_WithAuth tests auth header
-func TestResourceWatcher_FetchTraefikConfig_WithAuth(t *testing.T) {
-	db := newTestDB(t)
-	cm := newTestConfigManager(t)
-
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		user, pass, ok := r.BasicAuth()
-		if !ok || user != "admin" || pass != "secret" {
-			http.Error(w, "Unauthorized", http.StatusUnauthorized)
-			return
-		}
-		json.NewEncoder(w).Encode(models.PangolinTraefikConfig{})
-	}))
-	defer server.Close()
-
-	// Update data source with auth
-	setActiveDataSource(t, cm, "pangolin", server.URL, "admin", "secret")
-
-	watcher, err := NewResourceWatcher(db, cm)
-	if err != nil {
-		t.Fatalf("NewResourceWatcher() error = %v", err)
-	}
-
-	ctx := context.Background()
-	_, err = watcher.fetchTraefikConfig(ctx)
-	if err != nil {
-		t.Fatalf("fetchTraefikConfig() with auth error = %v", err)
-	}
-}
-
 // TestResourceWatcher_PreservesRouterPriorityManual tests manual priority preservation
 func TestResourceWatcher_PreservesRouterPriorityManual(t *testing.T) {
-	t.Skip("skipping pending resource watcher updates")
 	db := newTestDB(t)
 	cm := newTestConfigManager(t)
 
 	// Create existing resource with manual priority
 	existingID := "priority-test-uuid"
 	_, err := db.Exec(`
-		INSERT INTO resources (id, pangolin_router_id, host, service_id, status, router_priority, router_priority_manual, created_at, updated_at)
-		VALUES (?, 'priority-router', 'priority.example.com', 'service', 'active', 500, 1, ?, ?)
+		INSERT INTO resources (id, pangolin_router_id, host, service_id, org_id, site_id, status, router_priority, router_priority_manual, created_at, updated_at)
+		VALUES (?, 'priority-router', 'priority.example.com', 'service', 'org', 'site', 'active', 500, 1, ?, ?)
 	`, existingID, time.Now(), time.Now())
 	if err != nil {
 		t.Fatalf("failed to create existing resource: %v", err)
@@ -615,7 +515,7 @@ func TestResourceWatcher_PreservesRouterPriorityManual(t *testing.T) {
 		SourceType:     "pangolin",
 	}
 
-	_, err = watcher.updateOrCreateResource(resource)
+	_, err = watcher.updateOrCreateResource(resource, indexFor(t, watcher, resource))
 	if err != nil {
 		t.Fatalf("updateOrCreateResource() error = %v", err)
 	}
@@ -656,7 +556,7 @@ func TestResourceWatcher_CreateWithDefaults(t *testing.T) {
 		// No OrgID, SiteID, Entrypoints, or RouterPriority
 	}
 
-	internalID, err := watcher.updateOrCreateResource(resource)
+	internalID, err := watcher.updateOrCreateResource(resource, indexFor(t, watcher, resource))
 	if err != nil {
 		t.Fatalf("updateOrCreateResource() error = %v", err)
 	}
@@ -680,5 +580,146 @@ func TestResourceWatcher_CreateWithDefaults(t *testing.T) {
 	}
 	if priority != 100 {
 		t.Errorf("expected router_priority 100, got %d", priority)
+	}
+}
+
+// TestResourceWatcherActiveResourceIDsFailsClosed covers the list that decides
+// which resources get marked disabled. A read that ends early would look like
+// a shorter list, so resources the data source no longer mentions would stay
+// active and the failure would leave no trace.
+func TestResourceWatcherActiveResourceIDsFailsClosed(t *testing.T) {
+	db := newTestDB(t)
+	cm := newTestConfigManager(t)
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(models.PangolinTraefikConfig{})
+	}))
+	defer server.Close()
+	setActiveDataSource(t, cm, "pangolin", server.URL, "", "")
+
+	watcher, err := NewResourceWatcher(db, cm)
+	if err != nil {
+		t.Fatalf("NewResourceWatcher() error = %v", err)
+	}
+
+	if _, err := watcher.activeResourceIDs(); err != nil {
+		t.Fatalf("activeResourceIDs() error = %v on a healthy database", err)
+	}
+
+	if _, err := db.Exec(`DROP TABLE resources`); err != nil {
+		t.Fatalf("drop resources: %v", err)
+	}
+	if _, err := watcher.activeResourceIDs(); err == nil {
+		t.Error("activeResourceIDs() error = nil, want an error when the table cannot be read")
+	}
+	if err := watcher.checkResources(); err == nil {
+		t.Error("checkResources() error = nil, want the failure to reach the caller")
+	}
+}
+
+// fixedResources is a resource fetcher that answers with the same list every
+// time.
+type fixedResources []models.Resource
+
+func (f fixedResources) FetchResources(context.Context) (*models.ResourceCollection, error) {
+	return &models.ResourceCollection{Resources: f}, nil
+}
+
+// TestResourceWatcherUpdateRefused checks that an update or insert the
+// database turns down is reported, whichever way the stored resource was
+// matched.
+func TestResourceWatcherUpdateRefused(t *testing.T) {
+	read := models.Resource{ID: "r1", Host: "a.example.com", ServiceID: "svc-new"}
+	tests := []struct {
+		name      string
+		stored    string
+		operation string
+	}{
+		{"matched by router id", `INSERT INTO resources (id, pangolin_router_id, host, service_id, org_id, site_id, status) VALUES ('int-1', 'r1', 'a.example.com', 'svc-old', 'org', 'site', 'active')`, "UPDATE"},
+		{"matched by host", `INSERT INTO resources (id, pangolin_router_id, host, service_id, org_id, site_id, status) VALUES ('int-1', 'r0', 'a.example.com', 'svc-old', 'org', 'site', 'active')`, "UPDATE"},
+		{"matched as a legacy row", `INSERT INTO resources (id, host, service_id, org_id, site_id, status) VALUES ('r1', 'a.example.com', 'svc-old', 'org', 'site', 'disabled')`, "UPDATE"},
+		{"nothing stored", "", "INSERT"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			db := newTestDB(t)
+			if tt.stored != "" {
+				if _, err := db.Exec(tt.stored); err != nil {
+					t.Fatalf("seeding: %v", err)
+				}
+			}
+			refuseWrites(t, db, tt.operation, "resources")
+			rw := &ResourceWatcher{db: db}
+			if _, err := rw.updateOrCreateResource(read, indexFor(t, rw, read)); err == nil || !strings.Contains(err.Error(), "write refused") {
+				t.Fatalf("updateOrCreateResource() error = %v, want the refusal", err)
+			}
+		})
+	}
+}
+
+// TestResourceWatcherUpdatesALegacyRow checks that a resource stored before
+// internal ids existed is updated in place and keeps its id.
+func TestResourceWatcherUpdatesALegacyRow(t *testing.T) {
+	db := newTestDB(t)
+	if _, err := db.Exec(`INSERT INTO resources (id, host, service_id, org_id, site_id, status) VALUES ('r1', 'a.example.com', 'svc-old', 'org', 'site', 'disabled')`); err != nil {
+		t.Fatalf("seeding: %v", err)
+	}
+	rw := &ResourceWatcher{db: db}
+	read := models.Resource{ID: "r1", Host: "a.example.com", ServiceID: "svc-new"}
+	id, err := rw.updateOrCreateResource(read, indexFor(t, rw, read))
+	if err != nil {
+		t.Fatalf("updateOrCreateResource() error = %v", err)
+	}
+	if id != "r1" {
+		t.Errorf("id = %q, want the legacy row's r1", id)
+	}
+	var routerID, service, status string
+	if err := db.QueryRow(`SELECT pangolin_router_id, service_id, status FROM resources WHERE id = 'r1'`).Scan(&routerID, &service, &status); err != nil {
+		t.Fatalf("reading: %v", err)
+	}
+	if routerID != "r1" || service != "svc-new" || status != "active" {
+		t.Errorf("row = %s %s %s, want r1 svc-new active", routerID, service, status)
+	}
+}
+
+// TestResourceWatcherCheckKeepsWhatItStillReads checks one pass over a mixed
+// list: a resource still read stays active, one no longer read is disabled,
+// one without a host or service is skipped, and one that cannot be stored
+// leaves the rest of the pass to run.
+func TestResourceWatcherCheckKeepsWhatItStillReads(t *testing.T) {
+	db := newTestDB(t)
+	if _, err := db.Exec(`INSERT INTO resources (id, pangolin_router_id, host, service_id, org_id, site_id, status) VALUES
+		('int-kept', 'kept', 'kept.example.com', 'svc', 'org', 'site', 'active'),
+		('int-gone', 'gone', 'gone.example.com', 'svc', 'org', 'site', 'active')`); err != nil {
+		t.Fatalf("seeding: %v", err)
+	}
+	refuseWrites(t, db, "INSERT", "resources")
+	rw := &ResourceWatcher{db: db, fetcher: fixedResources{
+		{ID: "kept", Host: "kept.example.com", ServiceID: "svc"},
+		{ID: "no-host", ServiceID: "svc"},
+		{ID: "new", Host: "new.example.com", ServiceID: "svc"},
+	}}
+	if err := rw.checkResources(); err != nil {
+		t.Fatalf("checkResources() error = %v", err)
+	}
+	got := map[string]string{}
+	rows, err := db.Query(`SELECT id, status FROM resources`)
+	if err != nil {
+		t.Fatalf("reading: %v", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, status string
+		if err := rows.Scan(&id, &status); err != nil {
+			t.Fatalf("scanning: %v", err)
+		}
+		got[id] = status
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("reading: %v", err)
+	}
+	want := map[string]string{"int-kept": "active", "int-gone": "disabled"}
+	if len(got) != len(want) || got["int-kept"] != "active" || got["int-gone"] != "disabled" {
+		t.Errorf("resources = %v, want %v", got, want)
 	}
 }

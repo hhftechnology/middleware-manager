@@ -2,12 +2,13 @@ package handlers
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"strings"
 
-	"github.com/gin-gonic/gin"
+	"github.com/hhftechnology/middleware-manager/internal/httpjson"
 )
 
 // ResourceHandler handles resource-related requests
@@ -24,14 +25,24 @@ func NewResourceHandler(db *sql.DB) *ResourceHandler {
 // Supports pagination via ?page=N&page_size=M query parameters
 // Supports filtering by source_type via ?source_type=pangolin|traefik
 // Supports filtering by status via ?status=active|disabled (default: active)
-func (h *ResourceHandler) GetResources(c *gin.Context) {
+func (h *ResourceHandler) GetResources(w http.ResponseWriter, r *http.Request) {
 	// Check if pagination is requested
-	usePagination := IsPaginationRequested(c)
-	params := GetPaginationParams(c)
+	usePagination := IsPaginationRequested(r)
+	params, ok := GetPaginationParams(w, r)
+	if !ok {
+		return
+	}
 
-	// Get optional filters
-	sourceType := c.Query("source_type")
-	statusFilter := c.DefaultQuery("status", "active") // Default to active resources only
+	// Get optional filters. An unknown value is refused rather than filtering
+	// everything out: the two sets are closed, and a typo should say so.
+	sourceType, ok := validEnumQuery(w, r, "source_type", "", "pangolin", "traefik")
+	if !ok {
+		return
+	}
+	statusFilter, ok := validEnumQuery(w, r, "status", "active", "active", "disabled", "all")
+	if !ok {
+		return
+	}
 
 	// Build WHERE clause for filters
 	whereClause := ""
@@ -57,8 +68,7 @@ func (h *ResourceHandler) GetResources(c *gin.Context) {
 		countQuery := "SELECT COUNT(*) FROM resources r" + whereClause
 		err := h.DB.QueryRow(countQuery, filterArgs...).Scan(&total)
 		if err != nil {
-			log.Printf("Error counting resources: %v", err)
-			ResponseWithError(c, http.StatusInternalServerError, "Failed to count resources")
+			ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to count resources", fmt.Errorf("counting resources: %w", err))
 			return
 		}
 	}
@@ -92,8 +102,7 @@ func (h *ResourceHandler) GetResources(c *gin.Context) {
 	}
 
 	if err != nil {
-		log.Printf("Error fetching resources: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to fetch resources")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to fetch resources", fmt.Errorf("fetching resources: %w", err))
 		return
 	}
 	defer rows.Close()
@@ -116,7 +125,7 @@ func (h *ResourceHandler) GetResources(c *gin.Context) {
 			&mtlsRefreshInterval, &mtlsExternalData,
 			&tlsHardeningEnabled, &secureHeadersEnabled,
 			&middlewares); err != nil {
-			log.Printf("Error scanning resource row: %v", err)
+			slog.Warn("a resource row could not be read, so it is left out of the list; check the database file", "error", err)
 			continue
 		}
 
@@ -176,8 +185,7 @@ func (h *ResourceHandler) GetResources(c *gin.Context) {
 	}
 
 	if err := rows.Err(); err != nil {
-		log.Printf("Error during resource rows iteration: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to fetch resources")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to fetch resources", fmt.Errorf("reading resource rows: %w", err))
 		return
 	}
 
@@ -187,7 +195,7 @@ func (h *ResourceHandler) GetResources(c *gin.Context) {
 			"SELECT resource_id, middleware_name, priority, provider FROM resource_external_middlewares ORDER BY resource_id, priority DESC",
 		)
 		if err != nil {
-			log.Printf("Warning: failed to fetch external middlewares: %v", err)
+			slog.Warn("external middlewares could not be read, so the resource list shows none; check the database file", "error", err)
 		} else {
 			defer extRows.Close()
 			extMap := make(map[string][]string)
@@ -195,10 +203,15 @@ func (h *ResourceHandler) GetResources(c *gin.Context) {
 				var resID, name, provider string
 				var priority int
 				if err := extRows.Scan(&resID, &name, &priority, &provider); err != nil {
-					log.Printf("Error scanning external middleware: %v", err)
+					slog.Warn("an external middleware row could not be read, so it is left out; check the database file", "error", err)
 					continue
 				}
 				extMap[resID] = append(extMap[resID], fmt.Sprintf("%s:%d:%s", name, priority, provider))
+			}
+			// A loop that stops early otherwise looks like a resource with no
+			// external middlewares, which is indistinguishable from the truth.
+			if err := extRows.Err(); err != nil {
+				slog.Warn("reading external middlewares stopped early, so some resources may show none; check the database file", "error", err)
 			}
 			for i, res := range resources {
 				if parts, ok := extMap[res["id"].(string)]; ok {
@@ -210,17 +223,16 @@ func (h *ResourceHandler) GetResources(c *gin.Context) {
 
 	// Return paginated or regular response
 	if usePagination {
-		c.JSON(http.StatusOK, NewPaginatedResponse(resources, total, params))
+		httpjson.Write(w, http.StatusOK, NewPaginatedResponse(resources, total, params))
 	} else {
-		c.JSON(http.StatusOK, resources)
+		httpjson.Write(w, http.StatusOK, resources)
 	}
 }
 
 // GetResource returns a specific resource
-func (h *ResourceHandler) GetResource(c *gin.Context) {
-	id := c.Param("id")
-	if id == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Resource ID is required")
+func (h *ResourceHandler) GetResource(w http.ResponseWriter, r *http.Request) {
+	id, ok := validParam(w, r, "id", "The resource id")
+	if !ok {
 		return
 	}
 
@@ -254,12 +266,11 @@ func (h *ResourceHandler) GetResource(c *gin.Context) {
 		&tlsHardeningEnabled, &secureHeadersEnabled,
 		&middlewares)
 
-	if err == sql.ErrNoRows {
-		ResponseWithError(c, http.StatusNotFound, fmt.Sprintf("Resource not found: %s", id))
+	if errors.Is(err, sql.ErrNoRows) {
+		ResponseWithError(w, r, http.StatusNotFound, fmt.Sprintf("Resource not found: %s", id))
 		return
 	} else if err != nil {
-		log.Printf("Error fetching resource: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to fetch resource")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to fetch resource", fmt.Errorf("fetching resource: %w", err))
 		return
 	}
 
@@ -321,7 +332,7 @@ func (h *ResourceHandler) GetResource(c *gin.Context) {
 		id,
 	)
 	if err != nil {
-		log.Printf("Error fetching external middlewares for resource %s: %v", id, err)
+		slog.Warn("a resource's external middlewares could not be read, so it shows none; check the database file", "resource_id", id, "error", err)
 		resource["external_middlewares"] = ""
 	} else {
 		defer extRows.Close()
@@ -330,738 +341,16 @@ func (h *ResourceHandler) GetResource(c *gin.Context) {
 			var name, provider string
 			var priority int
 			if err := extRows.Scan(&name, &priority, &provider); err != nil {
-				log.Printf("Error scanning external middleware row: %v", err)
+				slog.Warn("an external middleware row could not be read, so it is left out; check the database file", "error", err)
 				continue
 			}
 			extParts = append(extParts, fmt.Sprintf("%s:%d:%s", name, priority, provider))
 		}
+		if err := extRows.Err(); err != nil {
+			slog.Warn("reading a resource's external middlewares stopped early, so some may be missing; check the database file", "resource_id", id, "error", err)
+		}
 		resource["external_middlewares"] = strings.Join(extParts, ",")
 	}
 
-	c.JSON(http.StatusOK, resource)
-}
-
-// DeleteResource deletes a resource from the database
-func (h *ResourceHandler) DeleteResource(c *gin.Context) {
-	id := c.Param("id")
-	if id == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Resource ID is required")
-		return
-	}
-
-	// Check if resource exists and its status
-	var status string
-	err := h.DB.QueryRow("SELECT status FROM resources WHERE id = ?", id).Scan(&status)
-	if err == sql.ErrNoRows {
-		ResponseWithError(c, http.StatusNotFound, "Resource not found")
-		return
-	} else if err != nil {
-		log.Printf("Error checking resource existence: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-
-	// Only allow deletion of disabled resources
-	if status != "disabled" {
-		ResponseWithError(c, http.StatusBadRequest, "Only disabled resources can be deleted")
-		return
-	}
-
-	// Delete the resource using a transaction
-	tx, err := h.DB.Begin()
-	if err != nil {
-		log.Printf("Error beginning transaction: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-
-	// If something goes wrong, rollback
-	var txErr error
-	defer func() {
-		if txErr != nil {
-			tx.Rollback()
-			log.Printf("Transaction rolled back due to error: %v", txErr)
-		}
-	}()
-
-	// First delete any middleware relationships
-	log.Printf("Removing middleware relationships for resource %s", id)
-	_, txErr = tx.Exec("DELETE FROM resource_middlewares WHERE resource_id = ?", id)
-	if txErr != nil {
-		log.Printf("Error removing resource middlewares: %v", txErr)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to delete resource")
-		return
-	}
-
-	// Then delete the resource
-	log.Printf("Deleting resource %s", id)
-	result, txErr := tx.Exec("DELETE FROM resources WHERE id = ?", id)
-	if txErr != nil {
-		log.Printf("Error deleting resource: %v", txErr)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to delete resource")
-		return
-	}
-
-	rowsAffected, err := result.RowsAffected()
-	if err != nil {
-		log.Printf("Error getting rows affected: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-
-	if rowsAffected == 0 {
-		ResponseWithError(c, http.StatusNotFound, "Resource not found")
-		return
-	}
-
-	log.Printf("Delete affected %d rows", rowsAffected)
-
-	// Commit the transaction
-	if txErr = tx.Commit(); txErr != nil {
-		log.Printf("Error committing transaction: %v", txErr)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-
-	log.Printf("Successfully deleted resource %s", id)
-	c.JSON(http.StatusOK, gin.H{"message": "Resource deleted successfully"})
-}
-
-// DeleteDisabledResources deletes a list of disabled resources (bulk).
-func (h *ResourceHandler) DeleteDisabledResources(c *gin.Context) {
-	var payload struct {
-		IDs []string `json:"ids" binding:"required"`
-	}
-
-	if err := c.ShouldBindJSON(&payload); err != nil || len(payload.IDs) == 0 {
-		ResponseWithError(c, http.StatusBadRequest, "IDs are required")
-		return
-	}
-
-	// Use a transaction to remove relationships then resources
-	tx, err := h.DB.Begin()
-	if err != nil {
-		log.Printf("Error beginning transaction: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-
-	var txErr error
-	defer func() {
-		if txErr != nil {
-			tx.Rollback()
-			log.Printf("Transaction rolled back due to error: %v", txErr)
-		}
-	}()
-
-	placeholders := strings.Repeat("?,", len(payload.IDs))
-	placeholders = strings.TrimSuffix(placeholders, ",")
-
-	// Ensure all IDs are disabled before deleting
-	query := fmt.Sprintf("SELECT id, status FROM resources WHERE id IN (%s)", placeholders)
-	args := make([]interface{}, len(payload.IDs))
-	for i, v := range payload.IDs {
-		args[i] = v
-	}
-
-	rows, err := tx.Query(query, args...)
-	if err != nil {
-		txErr = err
-		log.Printf("Error checking resource statuses: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-	defer rows.Close()
-
-	allowed := map[string]struct{}{}
-	for rows.Next() {
-		var rid, status string
-		if err := rows.Scan(&rid, &status); err != nil {
-			txErr = err
-			log.Printf("Error scanning resource row: %v", err)
-			ResponseWithError(c, http.StatusInternalServerError, "Database error")
-			return
-		}
-		if status == "disabled" {
-			allowed[rid] = struct{}{}
-		}
-	}
-
-	// Filter IDs to disabled ones
-	disabledIDs := make([]string, 0, len(allowed))
-	for _, id := range payload.IDs {
-		if _, ok := allowed[id]; ok {
-			disabledIDs = append(disabledIDs, id)
-		}
-	}
-
-	if len(disabledIDs) == 0 {
-		ResponseWithError(c, http.StatusBadRequest, "No disabled resources to delete")
-		return
-	}
-
-	// Build placeholders for disabled IDs
-	dPlaceholders := strings.Repeat("?,", len(disabledIDs))
-	dPlaceholders = strings.TrimSuffix(dPlaceholders, ",")
-	dArgs := make([]interface{}, len(disabledIDs))
-	for i, v := range disabledIDs {
-		dArgs[i] = v
-	}
-
-	// Delete resource_middlewares first
-	rmQuery := fmt.Sprintf("DELETE FROM resource_middlewares WHERE resource_id IN (%s)", dPlaceholders)
-	if _, txErr = tx.Exec(rmQuery, dArgs...); txErr != nil {
-		log.Printf("Error deleting resource_middlewares: %v", txErr)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to delete resources")
-		return
-	}
-
-	// Delete resources
-	resQuery := fmt.Sprintf("DELETE FROM resources WHERE id IN (%s) AND status = 'disabled'", dPlaceholders)
-	result, txErr := tx.Exec(resQuery, dArgs...)
-	if txErr != nil {
-		log.Printf("Error deleting resources: %v", txErr)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to delete resources")
-		return
-	}
-
-	rowsAffected, err := result.RowsAffected()
-	if err != nil {
-		txErr = err
-		log.Printf("Error getting rows affected: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-
-	if txErr = tx.Commit(); txErr != nil {
-		log.Printf("Error committing transaction: %v", txErr)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-
-	c.JSON(http.StatusOK, gin.H{
-		"deleted": rowsAffected,
-		"ids":     disabledIDs,
-	})
-}
-
-// AssignMiddleware assigns a middleware to a resource
-func (h *ResourceHandler) AssignMiddleware(c *gin.Context) {
-	resourceID := c.Param("id")
-	if resourceID == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Resource ID is required")
-		return
-	}
-
-	var input struct {
-		MiddlewareID string `json:"middleware_id" binding:"required"`
-		Priority     int    `json:"priority"`
-	}
-
-	if err := c.ShouldBindJSON(&input); err != nil {
-		ResponseWithError(c, http.StatusBadRequest, fmt.Sprintf("Invalid request: %v", err))
-		return
-	}
-
-	// Default priority is 200 if not specified
-	if input.Priority <= 0 {
-		input.Priority = 200
-	}
-
-	// Verify resource exists
-	var exists int
-	var status string
-	err := h.DB.QueryRow("SELECT 1, status FROM resources WHERE id = ?", resourceID).Scan(&exists, &status)
-	if err == sql.ErrNoRows {
-		ResponseWithError(c, http.StatusNotFound, "Resource not found")
-		return
-	} else if err != nil {
-		log.Printf("Error checking resource existence: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-
-	// Don't allow attaching middlewares to disabled resources
-	if status == "disabled" {
-		ResponseWithError(c, http.StatusBadRequest, "Cannot assign middleware to a disabled resource")
-		return
-	}
-
-	// Verify middleware exists
-	err = h.DB.QueryRow("SELECT 1 FROM middlewares WHERE id = ?", input.MiddlewareID).Scan(&exists)
-	if err == sql.ErrNoRows {
-		ResponseWithError(c, http.StatusNotFound, "Middleware not found")
-		return
-	} else if err != nil {
-		log.Printf("Error checking middleware existence: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-
-	// Insert or update the resource middleware relationship using a transaction
-	tx, err := h.DB.Begin()
-	if err != nil {
-		log.Printf("Error beginning transaction: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-
-	// If something goes wrong, rollback
-	var txErr error
-	defer func() {
-		if txErr != nil {
-			tx.Rollback()
-			log.Printf("Transaction rolled back due to error: %v", txErr)
-		}
-	}()
-
-	// First delete any existing relationship
-	log.Printf("Removing existing middleware relationship: resource=%s, middleware=%s",
-		resourceID, input.MiddlewareID)
-	_, txErr = tx.Exec(
-		"DELETE FROM resource_middlewares WHERE resource_id = ? AND middleware_id = ?",
-		resourceID, input.MiddlewareID,
-	)
-	if txErr != nil {
-		log.Printf("Error removing existing relationship: %v", txErr)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-
-	// Then insert the new relationship
-	log.Printf("Creating new middleware relationship: resource=%s, middleware=%s, priority=%d",
-		resourceID, input.MiddlewareID, input.Priority)
-	result, txErr := tx.Exec(
-		"INSERT INTO resource_middlewares (resource_id, middleware_id, priority) VALUES (?, ?, ?)",
-		resourceID, input.MiddlewareID, input.Priority,
-	)
-	if txErr != nil {
-		log.Printf("Error assigning middleware: %v", txErr)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to assign middleware")
-		return
-	}
-
-	rowsAffected, err := result.RowsAffected()
-	if err == nil {
-		log.Printf("Insert affected %d rows", rowsAffected)
-	}
-
-	// Commit the transaction
-	if txErr = tx.Commit(); txErr != nil {
-		log.Printf("Error committing transaction: %v", txErr)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-
-	log.Printf("Successfully assigned middleware %s to resource %s with priority %d",
-		input.MiddlewareID, resourceID, input.Priority)
-	c.JSON(http.StatusOK, gin.H{
-		"resource_id":   resourceID,
-		"middleware_id": input.MiddlewareID,
-		"priority":      input.Priority,
-	})
-}
-
-// AssignMultipleMiddlewares assigns multiple middlewares to a resource in one operation
-func (h *ResourceHandler) AssignMultipleMiddlewares(c *gin.Context) {
-	resourceID := c.Param("id")
-	if resourceID == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Resource ID is required")
-		return
-	}
-
-	var input struct {
-		Middlewares []struct {
-			MiddlewareID string `json:"middleware_id" binding:"required"`
-			Priority     int    `json:"priority"`
-		} `json:"middlewares" binding:"required"`
-	}
-
-	if err := c.ShouldBindJSON(&input); err != nil {
-		ResponseWithError(c, http.StatusBadRequest, fmt.Sprintf("Invalid request: %v", err))
-		return
-	}
-
-	// Verify resource exists and is active
-	var exists int
-	var status string
-	err := h.DB.QueryRow("SELECT 1, status FROM resources WHERE id = ?", resourceID).Scan(&exists, &status)
-	if err == sql.ErrNoRows {
-		ResponseWithError(c, http.StatusNotFound, "Resource not found")
-		return
-	} else if err != nil {
-		log.Printf("Error checking resource existence: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-
-	// Don't allow attaching middlewares to disabled resources
-	if status == "disabled" {
-		ResponseWithError(c, http.StatusBadRequest, "Cannot assign middlewares to a disabled resource")
-		return
-	}
-
-	// Start a transaction
-	tx, err := h.DB.Begin()
-	if err != nil {
-		log.Printf("Error beginning transaction: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-
-	// If something goes wrong, rollback
-	var txErr error
-	defer func() {
-		if txErr != nil {
-			tx.Rollback()
-			log.Printf("Transaction rolled back due to error: %v", txErr)
-		}
-	}()
-
-	// Process each middleware
-	successful := make([]map[string]interface{}, 0)
-	log.Printf("Assigning %d middlewares to resource %s", len(input.Middlewares), resourceID)
-
-	for _, mw := range input.Middlewares {
-		// Default priority is 200 if not specified
-		if mw.Priority <= 0 {
-			mw.Priority = 200
-		}
-
-		// Verify middleware exists
-		var middlewareExists int
-		err := h.DB.QueryRow("SELECT 1 FROM middlewares WHERE id = ?", mw.MiddlewareID).Scan(&middlewareExists)
-		if err == sql.ErrNoRows {
-			// Skip this middleware but don't fail the entire request
-			log.Printf("Middleware %s not found, skipping", mw.MiddlewareID)
-			continue
-		} else if err != nil {
-			log.Printf("Error checking middleware existence: %v", err)
-			ResponseWithError(c, http.StatusInternalServerError, "Database error")
-			return
-		}
-
-		// First delete any existing relationship
-		log.Printf("Removing existing relationship: resource=%s, middleware=%s",
-			resourceID, mw.MiddlewareID)
-		_, txErr = tx.Exec(
-			"DELETE FROM resource_middlewares WHERE resource_id = ? AND middleware_id = ?",
-			resourceID, mw.MiddlewareID,
-		)
-		if txErr != nil {
-			log.Printf("Error removing existing relationship: %v", txErr)
-			ResponseWithError(c, http.StatusInternalServerError, "Database error")
-			return
-		}
-
-		// Then insert the new relationship
-		log.Printf("Creating new relationship: resource=%s, middleware=%s, priority=%d",
-			resourceID, mw.MiddlewareID, mw.Priority)
-		result, txErr := tx.Exec(
-			"INSERT INTO resource_middlewares (resource_id, middleware_id, priority) VALUES (?, ?, ?)",
-			resourceID, mw.MiddlewareID, mw.Priority,
-		)
-		if txErr != nil {
-			log.Printf("Error assigning middleware: %v", txErr)
-			ResponseWithError(c, http.StatusInternalServerError, "Failed to assign middleware")
-			return
-		}
-
-		rowsAffected, err := result.RowsAffected()
-		if err == nil && rowsAffected > 0 {
-			log.Printf("Successfully assigned middleware %s with priority %d",
-				mw.MiddlewareID, mw.Priority)
-			successful = append(successful, map[string]interface{}{
-				"middleware_id": mw.MiddlewareID,
-				"priority":      mw.Priority,
-			})
-		} else {
-			log.Printf("Warning: Insertion query succeeded but affected %d rows", rowsAffected)
-		}
-	}
-
-	// Commit the transaction
-	if txErr = tx.Commit(); txErr != nil {
-		log.Printf("Error committing transaction: %v", txErr)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-
-	log.Printf("Successfully assigned %d middlewares to resource %s", len(successful), resourceID)
-	c.JSON(http.StatusOK, gin.H{
-		"resource_id": resourceID,
-		"middlewares": successful,
-	})
-}
-
-// RemoveMiddleware removes a middleware from a resource
-func (h *ResourceHandler) RemoveMiddleware(c *gin.Context) {
-	resourceID := c.Param("id")
-	middlewareID := c.Param("middlewareId")
-
-	if resourceID == "" || middlewareID == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Resource ID and Middleware ID are required")
-		return
-	}
-
-	log.Printf("Removing middleware %s from resource %s", middlewareID, resourceID)
-
-	// Delete the relationship using a transaction
-	tx, err := h.DB.Begin()
-	if err != nil {
-		log.Printf("Error beginning transaction: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-
-	// If something goes wrong, rollback
-	var txErr error
-	defer func() {
-		if txErr != nil {
-			tx.Rollback()
-			log.Printf("Transaction rolled back due to error: %v", txErr)
-		}
-	}()
-
-	result, txErr := tx.Exec(
-		"DELETE FROM resource_middlewares WHERE resource_id = ? AND middleware_id = ?",
-		resourceID, middlewareID,
-	)
-
-	if txErr != nil {
-		log.Printf("Error removing middleware: %v", txErr)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to remove middleware")
-		return
-	}
-
-	rowsAffected, err := result.RowsAffected()
-	if err != nil {
-		log.Printf("Error getting rows affected: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-
-	if rowsAffected == 0 {
-		log.Printf("No relationship found between resource %s and middleware %s", resourceID, middlewareID)
-		ResponseWithError(c, http.StatusNotFound, "Resource middleware relationship not found")
-		return
-	}
-
-	log.Printf("Delete affected %d rows", rowsAffected)
-
-	// Commit the transaction
-	if txErr = tx.Commit(); txErr != nil {
-		log.Printf("Error committing transaction: %v", txErr)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-
-	log.Printf("Successfully removed middleware %s from resource %s", middlewareID, resourceID)
-	c.JSON(http.StatusOK, gin.H{"message": "Middleware removed from resource successfully"})
-}
-
-// AssignExternalMiddleware assigns a Traefik-native middleware to a resource by name
-func (h *ResourceHandler) AssignExternalMiddleware(c *gin.Context) {
-	resourceID := c.Param("id")
-	if resourceID == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Resource ID is required")
-		return
-	}
-
-	var input struct {
-		MiddlewareName string `json:"middleware_name" binding:"required"`
-		Priority       int    `json:"priority"`
-		Provider       string `json:"provider"`
-	}
-
-	if err := c.ShouldBindJSON(&input); err != nil {
-		ResponseWithError(c, http.StatusBadRequest, fmt.Sprintf("Invalid request: %v", err))
-		return
-	}
-
-	// Validate middleware name is not empty after trimming
-	input.MiddlewareName = strings.TrimSpace(input.MiddlewareName)
-	if input.MiddlewareName == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Middleware name is required")
-		return
-	}
-
-	// Default priority
-	if input.Priority <= 0 {
-		input.Priority = 100
-	}
-
-	// Verify resource exists and is active
-	var exists int
-	var status string
-	err := h.DB.QueryRow("SELECT 1, status FROM resources WHERE id = ?", resourceID).Scan(&exists, &status)
-	if err == sql.ErrNoRows {
-		ResponseWithError(c, http.StatusNotFound, "Resource not found")
-		return
-	} else if err != nil {
-		log.Printf("Error checking resource existence: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-
-	if status == "disabled" {
-		ResponseWithError(c, http.StatusBadRequest, "Cannot assign middleware to a disabled resource")
-		return
-	}
-
-	// Insert or update using a transaction
-	tx, err := h.DB.Begin()
-	if err != nil {
-		log.Printf("Error beginning transaction: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-
-	var txErr error
-	defer func() {
-		if txErr != nil {
-			tx.Rollback()
-			log.Printf("Transaction rolled back due to error: %v", txErr)
-		}
-	}()
-
-	// Delete any existing relationship first
-	_, txErr = tx.Exec(
-		"DELETE FROM resource_external_middlewares WHERE resource_id = ? AND middleware_name = ?",
-		resourceID, input.MiddlewareName,
-	)
-	if txErr != nil {
-		log.Printf("Error removing existing external middleware: %v", txErr)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-
-	// Insert new relationship
-	_, txErr = tx.Exec(
-		"INSERT INTO resource_external_middlewares (resource_id, middleware_name, priority, provider) VALUES (?, ?, ?, ?)",
-		resourceID, input.MiddlewareName, input.Priority, input.Provider,
-	)
-	if txErr != nil {
-		log.Printf("Error assigning external middleware: %v", txErr)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to assign external middleware")
-		return
-	}
-
-	if txErr = tx.Commit(); txErr != nil {
-		log.Printf("Error committing transaction: %v", txErr)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-
-	log.Printf("Successfully assigned external middleware %s to resource %s with priority %d",
-		input.MiddlewareName, resourceID, input.Priority)
-	c.JSON(http.StatusOK, gin.H{
-		"resource_id":     resourceID,
-		"middleware_name": input.MiddlewareName,
-		"priority":        input.Priority,
-		"provider":        input.Provider,
-	})
-}
-
-// RemoveExternalMiddleware removes a Traefik-native middleware from a resource
-func (h *ResourceHandler) RemoveExternalMiddleware(c *gin.Context) {
-	resourceID := c.Param("id")
-	middlewareName := c.Param("name")
-
-	if resourceID == "" || middlewareName == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Resource ID and Middleware name are required")
-		return
-	}
-
-	log.Printf("Removing external middleware %s from resource %s", middlewareName, resourceID)
-
-	tx, err := h.DB.Begin()
-	if err != nil {
-		log.Printf("Error beginning transaction: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-
-	var txErr error
-	defer func() {
-		if txErr != nil {
-			tx.Rollback()
-			log.Printf("Transaction rolled back due to error: %v", txErr)
-		}
-	}()
-
-	result, txErr := tx.Exec(
-		"DELETE FROM resource_external_middlewares WHERE resource_id = ? AND middleware_name = ?",
-		resourceID, middlewareName,
-	)
-	if txErr != nil {
-		log.Printf("Error removing external middleware: %v", txErr)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to remove external middleware")
-		return
-	}
-
-	rowsAffected, err := result.RowsAffected()
-	if err != nil {
-		log.Printf("Error getting rows affected: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-
-	if rowsAffected == 0 {
-		ResponseWithError(c, http.StatusNotFound, "External middleware assignment not found")
-		return
-	}
-
-	if txErr = tx.Commit(); txErr != nil {
-		log.Printf("Error committing transaction: %v", txErr)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-
-	log.Printf("Successfully removed external middleware %s from resource %s", middlewareName, resourceID)
-	c.JSON(http.StatusOK, gin.H{"message": "External middleware removed from resource successfully"})
-}
-
-// GetExternalMiddlewares returns all external middlewares assigned to a resource
-func (h *ResourceHandler) GetExternalMiddlewares(c *gin.Context) {
-	resourceID := c.Param("id")
-	if resourceID == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Resource ID is required")
-		return
-	}
-
-	rows, err := h.DB.Query(
-		"SELECT middleware_name, priority, provider, created_at FROM resource_external_middlewares WHERE resource_id = ? ORDER BY priority DESC",
-		resourceID,
-	)
-	if err != nil {
-		log.Printf("Error fetching external middlewares: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to fetch external middlewares")
-		return
-	}
-	defer rows.Close()
-
-	var externalMiddlewares []gin.H
-	for rows.Next() {
-		var name, provider string
-		var priority int
-		var createdAt string
-		if err := rows.Scan(&name, &priority, &provider, &createdAt); err != nil {
-			log.Printf("Error scanning external middleware row: %v", err)
-			continue
-		}
-		externalMiddlewares = append(externalMiddlewares, gin.H{
-			"resource_id":     resourceID,
-			"middleware_name": name,
-			"priority":        priority,
-			"provider":        provider,
-			"created_at":      createdAt,
-		})
-	}
-
-	if externalMiddlewares == nil {
-		externalMiddlewares = []gin.H{}
-	}
-
-	c.JSON(http.StatusOK, externalMiddlewares)
+	httpjson.Write(w, http.StatusOK, resource)
 }

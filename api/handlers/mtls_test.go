@@ -3,10 +3,13 @@ package handlers
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
 	"testing"
 
-	"github.com/gin-gonic/gin"
 	"github.com/hhftechnology/middleware-manager/internal/testutil"
 	"github.com/hhftechnology/middleware-manager/models"
 )
@@ -45,8 +48,8 @@ func TestMTLSHandler_GetConfig(t *testing.T) {
 	db := testutil.NewTempDB(t)
 	handler := NewMTLSHandler(db.DB)
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/mtls/config", nil)
-	handler.GetConfig(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/mtls/config", nil)
+	handler.GetConfig(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -71,8 +74,8 @@ func TestMTLSHandler_EnableMTLS_NoCA(t *testing.T) {
 	db := testutil.NewTempDB(t)
 	handler := NewMTLSHandler(db.DB)
 
-	c, rec := testutil.NewContext(t, http.MethodPost, "/api/mtls/enable", nil)
-	handler.EnableMTLS(c)
+	c, rec := testutil.NewRequest(t, http.MethodPost, "/api/mtls/enable", nil)
+	handler.EnableMTLS(rec, c)
 
 	// Should fail without a CA configured
 	if rec.Code != http.StatusBadRequest {
@@ -85,8 +88,8 @@ func TestMTLSHandler_DisableMTLS(t *testing.T) {
 	db := testutil.NewTempDB(t)
 	handler := NewMTLSHandler(db.DB)
 
-	c, rec := testutil.NewContext(t, http.MethodPost, "/api/mtls/disable", nil)
-	handler.DisableMTLS(c)
+	c, rec := testutil.NewRequest(t, http.MethodPost, "/api/mtls/disable", nil)
+	handler.DisableMTLS(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -106,8 +109,8 @@ func TestMTLSHandler_CreateCA_InvalidRequest(t *testing.T) {
 	handler := NewMTLSHandler(db.DB)
 
 	body := bytes.NewBufferString(`{invalid}`)
-	c, rec := testutil.NewContext(t, http.MethodPost, "/api/mtls/ca", body)
-	handler.CreateCA(c)
+	c, rec := testutil.NewRequest(t, http.MethodPost, "/api/mtls/ca", body)
+	handler.CreateCA(rec, c)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("expected 400, got %d", rec.Code)
@@ -119,8 +122,8 @@ func TestMTLSHandler_GetClients(t *testing.T) {
 	db := testutil.NewTempDB(t)
 	handler := NewMTLSHandler(db.DB)
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/mtls/clients", nil)
-	handler.GetClients(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/mtls/clients", nil)
+	handler.GetClients(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -142,9 +145,9 @@ func TestMTLSHandler_GetClient_NotFound(t *testing.T) {
 	db := testutil.NewTempDB(t)
 	handler := NewMTLSHandler(db.DB)
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/mtls/clients/nonexistent", nil)
-	c.Params = gin.Params{{Key: "id", Value: "nonexistent"}}
-	handler.GetClient(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/mtls/clients/nonexistent", nil)
+	c.SetPathValue("id", "nonexistent")
+	handler.GetClient(rec, c)
 
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("expected 404, got %d", rec.Code)
@@ -157,8 +160,8 @@ func TestMTLSHandler_CreateClient_NoCA(t *testing.T) {
 	handler := NewMTLSHandler(db.DB)
 
 	body := bytes.NewBufferString(`{"name": "test-client"}`)
-	c, rec := testutil.NewContext(t, http.MethodPost, "/api/mtls/clients", body)
-	handler.CreateClient(c)
+	c, rec := testutil.NewRequest(t, http.MethodPost, "/api/mtls/clients", body)
+	handler.CreateClient(rec, c)
 
 	// Should fail without CA
 	if rec.Code != http.StatusBadRequest {
@@ -172,8 +175,8 @@ func TestMTLSHandler_CreateClient_InvalidRequest(t *testing.T) {
 	handler := NewMTLSHandler(db.DB)
 
 	body := bytes.NewBufferString(`{invalid}`)
-	c, rec := testutil.NewContext(t, http.MethodPost, "/api/mtls/clients", body)
-	handler.CreateClient(c)
+	c, rec := testutil.NewRequest(t, http.MethodPost, "/api/mtls/clients", body)
+	handler.CreateClient(rec, c)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("expected 400, got %d", rec.Code)
@@ -185,9 +188,9 @@ func TestMTLSHandler_DeleteClient_NotFound(t *testing.T) {
 	db := testutil.NewTempDB(t)
 	handler := NewMTLSHandler(db.DB)
 
-	c, rec := testutil.NewContext(t, http.MethodDelete, "/api/mtls/clients/nonexistent", nil)
-	c.Params = gin.Params{{Key: "id", Value: "nonexistent"}}
-	handler.DeleteClient(c)
+	c, rec := testutil.NewRequest(t, http.MethodDelete, "/api/mtls/clients/nonexistent", nil)
+	c.SetPathValue("id", "nonexistent")
+	handler.DeleteClient(rec, c)
 
 	if rec.Code != http.StatusInternalServerError {
 		t.Errorf("expected 500, got %d", rec.Code)
@@ -199,9 +202,9 @@ func TestMTLSHandler_RevokeClient_NotFound(t *testing.T) {
 	db := testutil.NewTempDB(t)
 	handler := NewMTLSHandler(db.DB)
 
-	c, rec := testutil.NewContext(t, http.MethodPost, "/api/mtls/clients/nonexistent/revoke", nil)
-	c.Params = gin.Params{{Key: "id", Value: "nonexistent"}}
-	handler.RevokeClient(c)
+	c, rec := testutil.NewRequest(t, http.MethodPost, "/api/mtls/clients/nonexistent/revoke", nil)
+	c.SetPathValue("id", "nonexistent")
+	handler.RevokeClient(rec, c)
 
 	if rec.Code != http.StatusInternalServerError {
 		t.Errorf("expected 500, got %d", rec.Code)
@@ -220,8 +223,8 @@ func TestMTLSHandler_UpdateMiddlewareConfig(t *testing.T) {
 		"refresh_interval": 300
 	}`)
 
-	c, rec := testutil.NewContext(t, http.MethodPut, "/api/mtls/middleware", body)
-	handler.UpdateMiddlewareConfig(c)
+	c, rec := testutil.NewRequest(t, http.MethodPut, "/api/mtls/middleware", body)
+	handler.UpdateMiddlewareConfig(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -241,8 +244,8 @@ func TestMTLSHandler_UpdateMiddlewareConfig_InvalidJSON(t *testing.T) {
 	handler := NewMTLSHandler(db.DB)
 
 	body := bytes.NewBufferString(`{invalid}`)
-	c, rec := testutil.NewContext(t, http.MethodPut, "/api/mtls/middleware", body)
-	handler.UpdateMiddlewareConfig(c)
+	c, rec := testutil.NewRequest(t, http.MethodPut, "/api/mtls/middleware", body)
+	handler.UpdateMiddlewareConfig(rec, c)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("expected 400, got %d", rec.Code)
@@ -254,8 +257,8 @@ func TestMTLSHandler_GetConfig_NoCA(t *testing.T) {
 	db := testutil.NewTempDB(t)
 	handler := NewMTLSHandler(db.DB)
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/mtls/config", nil)
-	handler.GetConfig(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/mtls/config", nil)
+	handler.GetConfig(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -271,5 +274,39 @@ func TestMTLSHandler_GetConfig_NoCA(t *testing.T) {
 	}
 	if resp.CACert != "" {
 		t.Errorf("expected CACert to be empty in config response")
+	}
+}
+
+// TestMTLSPluginCheckTakesTheFirstMatchByName checks that when the static
+// configuration lists the plugin under more than one spelling, the check reads
+// the same entry every time: the first by name.
+func TestMTLSPluginCheckTakesTheFirstMatchByName(t *testing.T) {
+	spellings := []string{"mtlswhitelist", "MTLSWhitelist", "mTLSWhitelist", "MtlsWhitelist", "mtlsWhiteList", "MTLSWHITELIST"}
+	yaml := "experimental:\n  plugins:\n"
+	for _, s := range spellings {
+		yaml += fmt.Sprintf("    %s:\n      moduleName: github.com/x/mtlswhitelist\n      version: v-%s\n", s, s)
+	}
+	configPath := filepath.Join(t.TempDir(), "traefik.yml")
+	if err := os.WriteFile(configPath, []byte(yaml), 0o600); err != nil {
+		t.Fatalf("write static config: %v", err)
+	}
+	handler := NewMTLSHandler(testutil.NewTempDB(t).DB)
+	handler.TraefikStaticConfigPath = configPath
+
+	tests := []struct {
+		name        string
+		wantVersion string
+	}{
+		{name: "the first spelling by name gives the version", wantVersion: "v-" + slices.Min(spellings)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			for read := range 20 {
+				installed, version := handler.isPluginInstalled("mtlswhitelist")
+				if !installed || version != tt.wantVersion {
+					t.Fatalf("read %d: isPluginInstalled() = %v, %q; want true, %q", read, installed, version, tt.wantVersion)
+				}
+			}
+		})
 	}
 }

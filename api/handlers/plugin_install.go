@@ -1,0 +1,217 @@
+package handlers
+
+import (
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+
+	"github.com/hhftechnology/middleware-manager/internal/httpjson"
+)
+
+// InstallPluginBody defines the expected request body for installing a plugin
+type InstallPluginBody struct {
+	ModuleName string `json:"moduleName" binding:"required"`
+	Version    string `json:"version,omitempty"`
+}
+
+// InstallPlugin adds a plugin to the Traefik static configuration
+func (h *PluginHandler) InstallPlugin(w http.ResponseWriter, r *http.Request) {
+	var body InstallPluginBody
+	if err := httpjson.Decode(r, &body); err != nil {
+		ResponseWithErrorFor(w, r, http.StatusBadRequest, "The request body is not valid.", err)
+		return
+	}
+
+	h.staticMu.Lock()
+	defer h.staticMu.Unlock()
+
+	if h.TraefikStaticConfigPath == "" {
+		ResponseWithError(w, r, http.StatusInternalServerError, "Traefik static configuration file path is not configured. Please set it in settings.")
+		return
+	}
+
+	cleanPath := filepath.Clean(h.TraefikStaticConfigPath)
+
+	traefikStaticConfig, err := h.readTraefikStaticConfig(cleanPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			traefikStaticConfig = make(map[string]interface{})
+			slog.Info("the Traefik static configuration file does not exist, so a new one is created", "file", cleanPath)
+		} else {
+			ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to read Traefik static configuration file.", fmt.Errorf("reading traefik static config file %s: %w", cleanPath, err))
+			return
+		}
+	}
+
+	experimentalSection, ok := traefikStaticConfig["experimental"].(map[string]interface{})
+	if !ok {
+		if traefikStaticConfig["experimental"] != nil {
+			ResponseWithError(w, r, http.StatusInternalServerError, "Traefik static configuration 'experimental' section has an unexpected format.")
+			return
+		}
+		experimentalSection = make(map[string]interface{})
+		traefikStaticConfig["experimental"] = experimentalSection
+	}
+
+	pluginsConfig, ok := experimentalSection["plugins"].(map[string]interface{})
+	if !ok {
+		if experimentalSection["plugins"] != nil {
+			ResponseWithError(w, r, http.StatusInternalServerError, "Traefik static configuration 'plugins' section has an unexpected format.")
+			return
+		}
+		pluginsConfig = make(map[string]interface{})
+		experimentalSection["plugins"] = pluginsConfig
+	}
+
+	// A module that is already configured is updated where it stands, so
+	// its key, which middlewares name, and its other settings are kept.
+	pluginKey, configured := configuredPluginKey(pluginsConfig, body.ModuleName)
+	if !configured {
+		pluginKey = getPluginKey(body.ModuleName)
+	}
+	if pluginKey == "" {
+		ResponseWithError(w, r, http.StatusBadRequest, "Invalid plugin module name, could not derive a configuration key.")
+		return
+	}
+	if localKey, local := localPluginClash(experimentalSection, body.ModuleName, pluginKey); local {
+		ResponseWithError(w, r, http.StatusConflict, fmt.Sprintf(
+			"Traefik already loads %s from its own disk as the local plugin '%s'. Adding it from the registry too would load it twice; change experimental.localPlugins by hand instead.",
+			body.ModuleName, localKey))
+		return
+	}
+
+	pluginEntry, _ := pluginsConfig[pluginKey].(map[string]interface{})
+	if !configured {
+		pluginEntry = map[string]interface{}{}
+	}
+	pluginEntry["moduleName"] = body.ModuleName
+	if body.Version != "" {
+		pluginEntry["version"] = body.Version
+	}
+	pluginsConfig[pluginKey] = pluginEntry
+
+	if err := h.writeTraefikStaticConfig(cleanPath, traefikStaticConfig); err != nil {
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "The Traefik static configuration could not be written.", fmt.Errorf("writing traefik static config: %w", err))
+		return
+	}
+
+	// Invalidate plugin cache
+	if h.pluginFetcher != nil {
+		h.pluginFetcher.InvalidateCache()
+	}
+
+	slog.Info("plugin added to the Traefik static configuration; restart Traefik to load it", "module", body.ModuleName, "plugin_key", pluginKey, "file", cleanPath)
+	httpjson.Write(w, http.StatusOK, map[string]interface{}{
+		"message":    fmt.Sprintf("Plugin %s configured. A Traefik restart is required to load the plugin.", body.ModuleName),
+		"pluginKey":  pluginKey,
+		"moduleName": body.ModuleName,
+		"version":    body.Version,
+	})
+}
+
+// RemovePluginBody defines the expected request body for removing a plugin
+type RemovePluginBody struct {
+	ModuleName string `json:"moduleName" binding:"required"`
+}
+
+// RemovePlugin removes a plugin from the Traefik static configuration
+func (h *PluginHandler) RemovePlugin(w http.ResponseWriter, r *http.Request) {
+	var body RemovePluginBody
+	if err := httpjson.Decode(r, &body); err != nil {
+		ResponseWithErrorFor(w, r, http.StatusBadRequest, "The request body is not valid.", err)
+		return
+	}
+
+	h.staticMu.Lock()
+	defer h.staticMu.Unlock()
+
+	if h.TraefikStaticConfigPath == "" {
+		ResponseWithError(w, r, http.StatusInternalServerError, "Traefik static configuration file path is not configured.")
+		return
+	}
+
+	cleanPath := filepath.Clean(h.TraefikStaticConfigPath)
+
+	traefikStaticConfig, err := h.readTraefikStaticConfig(cleanPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			// The path is the server's own, so it goes to the log, not to
+			// the caller.
+			ResponseWithErrorFor(w, r, http.StatusNotFound, "The Traefik static configuration file was not found.", err)
+		} else {
+			ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to read Traefik static configuration file.", fmt.Errorf("reading traefik static config file %s for removal: %w", cleanPath, err))
+		}
+		return
+	}
+
+	pluginKey := getPluginKey(body.ModuleName)
+	pluginRemoved := false
+
+	if experimentalSection, ok := traefikStaticConfig["experimental"].(map[string]interface{}); ok {
+		if pluginsConfig, ok := experimentalSection["plugins"].(map[string]interface{}); ok {
+			if key, found := configuredPluginKey(pluginsConfig, body.ModuleName); found {
+				pluginKey = key
+			}
+			if _, exists := pluginsConfig[pluginKey]; exists {
+				delete(pluginsConfig, pluginKey)
+				pluginRemoved = true
+
+				if len(pluginsConfig) == 0 {
+					delete(experimentalSection, "plugins")
+				}
+				if len(experimentalSection) == 0 {
+					delete(traefikStaticConfig, "experimental")
+				}
+			}
+		}
+	}
+
+	if !pluginRemoved {
+		if experimentalSection, ok := traefikStaticConfig["experimental"].(map[string]interface{}); ok {
+			if localKey, local := localPluginClash(experimentalSection, body.ModuleName, ""); local {
+				ResponseWithError(w, r, http.StatusConflict, fmt.Sprintf(
+					"%s is the local plugin '%s', which Traefik loads from its own disk. The manager does not remove local plugins; take it out of experimental.localPlugins by hand.",
+					body.ModuleName, localKey))
+				return
+			}
+		}
+		slog.Debug("the plugin is not in the Traefik static configuration, so there is nothing to remove", "module", body.ModuleName, "plugin_key", pluginKey)
+		ResponseWithError(w, r, http.StatusNotFound, fmt.Sprintf("Plugin '%s' not found in configuration.", body.ModuleName))
+		return
+	}
+
+	if err := h.writeTraefikStaticConfig(cleanPath, traefikStaticConfig); err != nil {
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "The Traefik static configuration could not be written.", fmt.Errorf("writing traefik static config after removal: %w", err))
+		return
+	}
+
+	// Invalidate plugin cache
+	if h.pluginFetcher != nil {
+		h.pluginFetcher.InvalidateCache()
+	}
+
+	slog.Info("plugin removed from the Traefik static configuration; restart Traefik to unload it", "module", body.ModuleName, "plugin_key", pluginKey, "file", cleanPath)
+	httpjson.Write(w, http.StatusOK, map[string]interface{}{
+		"message":    fmt.Sprintf("Plugin %s removed. A Traefik restart is required for changes to take effect.", body.ModuleName),
+		"pluginKey":  pluginKey,
+		"moduleName": body.ModuleName,
+	})
+}
+
+// localPluginClash reports the experimental.localPlugins key that loads
+// moduleName, or that is the key a registry install would take, if any.
+func localPluginClash(experimentalSection map[string]interface{}, moduleName, pluginKey string) (string, bool) {
+	localConfig, ok := experimentalSection["localPlugins"].(map[string]interface{})
+	if !ok {
+		return "", false
+	}
+	if key, found := configuredPluginKey(localConfig, moduleName); found {
+		return key, true
+	}
+	if _, taken := localConfig[pluginKey]; pluginKey != "" && taken {
+		return pluginKey, true
+	}
+	return "", false
+}

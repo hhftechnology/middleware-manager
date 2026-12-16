@@ -3,10 +3,15 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/hhftechnology/middleware-manager/models"
@@ -36,47 +41,8 @@ func TestNewTraefikFetcher(t *testing.T) {
 	}
 }
 
-// TestCreateTraefikHTTPClient tests HTTP client creation with TLS settings
-func TestCreateTraefikHTTPClient(t *testing.T) {
-	tests := []struct {
-		name          string
-		skipTLSVerify bool
-	}{
-		{"with TLS verification", false},
-		{"skip TLS verification", true},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			config := models.DataSourceConfig{
-				SkipTLSVerify: tt.skipTLSVerify,
-			}
-
-			client := createTraefikHTTPClient(config)
-
-			if client == nil {
-				t.Fatal("createTraefikHTTPClient() returned nil")
-			}
-			if client.Timeout != 5*time.Second {
-				t.Errorf("client.Timeout = %v, want %v", client.Timeout, 5*time.Second)
-			}
-
-			transport, ok := client.Transport.(*http.Transport)
-			if !ok {
-				t.Fatal("client.Transport is not *http.Transport")
-			}
-
-			if transport.TLSClientConfig.InsecureSkipVerify != tt.skipTLSVerify {
-				t.Errorf("InsecureSkipVerify = %v, want %v",
-					transport.TLSClientConfig.InsecureSkipVerify, tt.skipTLSVerify)
-			}
-		})
-	}
-}
-
 // TestTraefikFetcher_FetchResources tests fetching resources from mock Traefik API
 func TestTraefikFetcher_FetchResources(t *testing.T) {
-	t.Skip("skipping pending Traefik fetcher behavior alignment")
 	mockRouters := []models.TraefikRouter{
 		{
 			Name:        "test-router",
@@ -105,6 +71,8 @@ func TestTraefikFetcher_FetchResources(t *testing.T) {
 			json.NewEncoder(w).Encode([]interface{}{})
 		case "/api/udp/services":
 			json.NewEncoder(w).Encode([]interface{}{})
+		case "/api/version":
+			w.Write([]byte(`{"Version":"3.3.0"}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -404,44 +372,324 @@ func TestTraefikFetcher_FetchResources_ConnectionRefused(t *testing.T) {
 	}
 }
 
-// TestTraefikFetcher_Singleflight tests that concurrent requests are deduplicated
-func TestTraefikFetcher_Singleflight(t *testing.T) {
-	t.Skip("skipping pending Traefik fetcher behavior alignment")
-	var requestCount atomic.Int32
-	delay := 100 * time.Millisecond
+// blockingTransport answers every request with an empty JSON list once
+// release is closed, and counts the requests that reach it.
+type blockingTransport struct {
+	release  chan struct{}
+	requests atomic.Int32
+}
 
+func (b *blockingTransport) RoundTrip(r *http.Request) (*http.Response, error) {
+	b.requests.Add(1)
+	select {
+	case <-b.release:
+	case <-r.Context().Done():
+		return nil, r.Context().Err()
+	}
+	body := "[]"
+	if r.URL.Path == "/api/version" || r.URL.Path == "/api/overview" {
+		body = "{}"
+	}
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": {"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+		Request:    r,
+	}, nil
+}
+
+// TestTraefikFetcher_ConcurrentCallersShareOneFetch checks that callers who
+// arrive while a fetch is in flight wait for it instead of starting their own.
+func TestTraefikFetcher_ConcurrentCallersShareOneFetch(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		transport := &blockingTransport{release: make(chan struct{})}
+		fetcher := NewTraefikFetcher(models.DataSourceConfig{Type: models.TraefikAPI, URL: "http://traefik.test"})
+		fetcher.httpClient = &http.Client{Transport: transport}
+
+		const callers = 3
+		errs := make(chan error, callers)
+		for range callers {
+			go func() {
+				_, err := fetcher.FetchResources(context.Background())
+				errs <- err
+			}()
+		}
+
+		// Every caller is now either inside the one fetch or waiting on it.
+		synctest.Wait()
+		if got := transport.requests.Load(); got != 11 {
+			t.Fatalf("requests while callers wait = %d, want 11 (one fetch)", got)
+		}
+
+		close(transport.release)
+		for range callers {
+			if err := <-errs; err != nil {
+				t.Errorf("FetchResources() error = %v", err)
+			}
+		}
+		if got := transport.requests.Load(); got != 11 {
+			t.Errorf("total requests = %d, want 11", got)
+		}
+	})
+}
+
+func TestJoinCriticalErrors(t *testing.T) {
+	tests := []struct {
+		name string
+		errs []string
+		want string
+	}{
+		{"one", []string{"version: down"}, "critical endpoints failed: version: down"},
+		{"finished out of order", []string{"version: down", "http_routers: down"}, "critical endpoints failed: http_routers: down; version: down"},
+		{"already in order", []string{"http_routers: down", "version: down"}, "critical endpoints failed: http_routers: down; version: down"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := joinCriticalErrors(tt.errs).Error(); got != tt.want {
+				t.Errorf("joinCriticalErrors() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestTraefikFetcherGettersReadMapAnswers checks every getter returns its own
+// part of the full read, and that an answer keyed by name lists its entries
+// in name order with each name taken from its key.
+func TestTraefikFetcherGettersReadMapAnswers(t *testing.T) {
+	keyed := `{"zeta":{},"alpha":{},"mike":{}}`
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requestCount.Add(1)
-		time.Sleep(delay) // Simulate slow response
 		w.Header().Set("Content-Type", "application/json")
-		w.Write([]byte("[]"))
+		switch r.URL.Path {
+		case "/api/overview":
+			_, _ = w.Write([]byte(`{"providers":["file","docker"]}`))
+		case "/api/version":
+			_, _ = w.Write([]byte(`{"version":"3.4.1","codename":"chaource"}`))
+		default:
+			_, _ = w.Write([]byte(keyed))
+		}
 	}))
-	defer server.Close()
+	t.Cleanup(server.Close)
+	f := NewTraefikFetcher(models.DataSourceConfig{Type: models.TraefikAPI, URL: server.URL})
+	ctx := context.Background()
+	want := []string{"alpha", "mike", "zeta"}
 
-	config := models.DataSourceConfig{
-		Type: models.TraefikAPI,
-		URL:  server.URL,
+	names := func(n int, name func(i int) string) []string {
+		out := make([]string, 0, n)
+		for i := range n {
+			out = append(out, name(i))
+		}
+		return out
 	}
 
-	fetcher := NewTraefikFetcher(config)
+	tests := []struct {
+		name string
+		get  func() ([]string, error)
+		want []string
+	}{
+		{"http routers", func() ([]string, error) {
+			l, err := f.GetTraefikRouters(ctx)
+			return names(len(l), func(i int) string { return l[i].Name }), err
+		}, want},
+		{"http services", func() ([]string, error) {
+			l, err := f.GetTraefikServices(ctx)
+			return names(len(l), func(i int) string { return l[i].Name }), err
+		}, want},
+		{"http middlewares", func() ([]string, error) {
+			l, err := f.GetTraefikMiddlewares(ctx)
+			return names(len(l), func(i int) string { return l[i].Name }), err
+		}, want},
+		{"tcp routers", func() ([]string, error) {
+			l, err := f.GetTCPRouters(ctx)
+			return names(len(l), func(i int) string { return l[i].Name }), err
+		}, want},
+		{"tcp services", func() ([]string, error) {
+			l, err := f.GetTCPServices(ctx)
+			return names(len(l), func(i int) string { return l[i].Name }), err
+		}, want},
+		{"tcp middlewares", func() ([]string, error) {
+			l, err := f.GetTCPMiddlewares(ctx)
+			return names(len(l), func(i int) string { return l[i].Name }), err
+		}, want},
+		{"udp routers", func() ([]string, error) {
+			l, err := f.GetUDPRouters(ctx)
+			return names(len(l), func(i int) string { return l[i].Name }), err
+		}, want},
+		{"udp services", func() ([]string, error) {
+			l, err := f.GetUDPServices(ctx)
+			return names(len(l), func(i int) string { return l[i].Name }), err
+		}, want},
+		{"entrypoints", func() ([]string, error) {
+			l, err := f.GetEntrypoints(ctx)
+			return names(len(l), func(i int) string { return l[i].Name }), err
+		}, want},
+		{"overview", func() ([]string, error) {
+			o, err := f.GetOverview(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return o.Providers, nil
+		}, []string{"file", "docker"}},
+		{"version", func() ([]string, error) {
+			v, err := f.GetVersion(ctx)
+			if err != nil {
+				return nil, err
+			}
+			return []string{v.Version, v.Codename}, nil
+		}, []string{"3.4.1", "chaource"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := tt.get()
+			if err != nil {
+				t.Fatalf("error = %v", err)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("got %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// TestTraefikFetcherGettersReportAFailedRead checks every getter passes on the
+// error when Traefik cannot be read, rather than an empty answer.
+func TestTraefikFetcherGettersReportAFailedRead(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadGateway)
+	}))
+	t.Cleanup(server.Close)
+	f := NewTraefikFetcher(models.DataSourceConfig{Type: models.TraefikAPI, URL: server.URL})
 	ctx := context.Background()
 
-	// Start multiple concurrent requests
-	done := make(chan struct{}, 3)
-	for i := 0; i < 3; i++ {
-		go func() {
-			fetcher.FetchResources(ctx)
-			done <- struct{}{}
-		}()
+	tests := []struct {
+		name string
+		get  func() error
+	}{
+		{"http routers", func() error { _, err := f.GetTraefikRouters(ctx); return err }},
+		{"http services", func() error { _, err := f.GetTraefikServices(ctx); return err }},
+		{"http middlewares", func() error { _, err := f.GetTraefikMiddlewares(ctx); return err }},
+		{"tcp routers", func() error { _, err := f.GetTCPRouters(ctx); return err }},
+		{"tcp services", func() error { _, err := f.GetTCPServices(ctx); return err }},
+		{"tcp middlewares", func() error { _, err := f.GetTCPMiddlewares(ctx); return err }},
+		{"udp routers", func() error { _, err := f.GetUDPRouters(ctx); return err }},
+		{"udp services", func() error { _, err := f.GetUDPServices(ctx); return err }},
+		{"entrypoints", func() error { _, err := f.GetEntrypoints(ctx); return err }},
+		{"running routers", func() error { _, err := f.RunningHTTPRouters(ctx); return err }},
+		{"overview", func() error { _, err := f.GetOverview(ctx); return err }},
+		{"version", func() error { _, err := f.GetVersion(ctx); return err }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if err := tt.get(); err == nil {
+				t.Fatal("error = nil, want the failed read reported")
+			}
+		})
+	}
+}
+
+// TestTraefikFetcherSkipsItsOwnRouterCopies covers the copies this service
+// serves in standalone mode: Traefik reports them back under the http
+// provider, and read as resources they would match the original resource by
+// host and move it onto the copy on every sync. A router of the operator's
+// own that only looks like a copy is still a resource.
+func TestTraefikFetcherSkipsItsOwnRouterCopies(t *testing.T) {
+	routers := `[
+	 {"name":"whoami@docker","rule":"Host(` + "`app.example.com`" + `)","service":"whoami","provider":"docker","status":"enabled"},
+	 {"name":"whoami-auth@http","rule":"Host(` + "`app.example.com`" + `)","service":"whoami@docker","provider":"http","status":"enabled"},
+	 {"name":"blog-auth@http","rule":"Host(` + "`blog.example.com`" + `)","service":"blog@http","provider":"http","status":"enabled"}
+	]`
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/http/routers":
+			_, _ = w.Write([]byte(routers))
+		default:
+			_, _ = w.Write([]byte(`[]`))
+		}
+	}))
+	t.Cleanup(server.Close)
+	f := NewTraefikFetcher(models.DataSourceConfig{Type: models.TraefikAPI, URL: server.URL})
+
+	resources, err := f.FetchResources(context.Background())
+	if err != nil {
+		t.Fatalf("FetchResources() = %v", err)
+	}
+	got := make([]string, 0, len(resources.Resources))
+	for _, r := range resources.Resources {
+		got = append(got, r.ID)
+	}
+	slices.Sort(got)
+	if want := []string{"blog-auth@http", "whoami@docker"}; !slices.Equal(got, want) {
+		t.Errorf("resources = %v, want %v", got, want)
 	}
 
-	// Wait for all to complete
-	for i := 0; i < 3; i++ {
-		<-done
+	running, err := f.RunningHTTPRouters(context.Background())
+	if err != nil {
+		t.Fatalf("RunningHTTPRouters() = %v", err)
 	}
+	if len(running) != 3 || running[1]["observability"] != nil || running[0]["name"] != "whoami@docker" {
+		t.Errorf("RunningHTTPRouters() = %v, want the three routers as reported", running)
+	}
+}
 
-	// Singleflight should ensure only 1 actual request was made
-	if requestCount.Load() != 1 {
-		t.Errorf("requestCount = %d, want 1 (singleflight should deduplicate)", requestCount.Load())
+// TestRunningHTTPRoutersReadsAMap covers a Traefik API that answers with an
+// object keyed by router name: the key becomes the router's name.
+func TestRunningHTTPRoutersReadsAMap(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte(`{"whoami@docker":{"rule":"Host(` + "`a.example.com`" + `)"}}`))
+	}))
+	t.Cleanup(server.Close)
+	f := NewTraefikFetcher(models.DataSourceConfig{Type: models.TraefikAPI, URL: server.URL + "/"})
+
+	running, err := f.RunningHTTPRouters(context.Background())
+	if err != nil {
+		t.Fatalf("RunningHTTPRouters() = %v", err)
+	}
+	if len(running) != 1 || running[0]["name"] != "whoami@docker" {
+		t.Errorf("RunningHTTPRouters() = %v, want the router named by its key", running)
+	}
+}
+
+// TestTraefikResourcesAreTheRoutersWithAHost reads a Traefik router list with
+// one router of each kind that is not a resource, and two that are.
+func TestTraefikResourcesAreTheRoutersWithAHost(t *testing.T) {
+	host := func(h string) string { return "Host(`" + h + "`)" }
+	routers, err := json.Marshal([]map[string]interface{}{
+		{"name": "app@docker", "rule": host("app.example.com"), "service": "app", "provider": "docker",
+			"entryPoints": []string{"websecure"}, "priority": 42,
+			"tls": map[string]interface{}{"domains": []map[string]interface{}{{"main": "example.com", "sans": []string{"*.example.com"}}}}},
+		{"name": "plain@file", "rule": host("plain.example.com"), "service": "plain", "provider": "file"},
+		{"name": "ping@internal", "rule": "PathPrefix(`/ping`)", "provider": "internal"},
+		{"name": "web-to-websecure@internal", "rule": "HostRegexp(`^.+$`)", "provider": "internal"},
+		{"name": "dashboard@internal", "rule": host("traefik.example.com"), "provider": "file"},
+		{"name": "static@file", "rule": "PathPrefix(`/static`)", "provider": "file"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/http/routers" {
+			_, _ = w.Write(routers)
+			return
+		}
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	t.Cleanup(server.Close)
+
+	got, err := NewTraefikFetcher(models.DataSourceConfig{Type: models.TraefikAPI, URL: server.URL}).FetchResources(context.Background())
+	if err != nil {
+		t.Fatalf("FetchResources() = %v", err)
+	}
+	want := map[string]models.Resource{
+		"app@docker": {ID: "app@docker", Host: "app.example.com", ServiceID: "app", Status: "active",
+			SourceType: string(models.TraefikAPI), Entrypoints: "websecure", RouterPriority: 42, TLSDomains: "example.com,*.example.com"},
+		"plain@file": {ID: "plain@file", Host: "plain.example.com", ServiceID: "plain", Status: "active",
+			SourceType: string(models.TraefikAPI)},
+	}
+	if len(got.Resources) != len(want) {
+		t.Fatalf("resources = %+v, want %d", got.Resources, len(want))
+	}
+	for _, r := range got.Resources {
+		if !reflect.DeepEqual(r, want[r.ID]) {
+			t.Errorf("resource %s =\n%+v\nwant\n%+v", r.ID, r, want[r.ID])
+		}
 	}
 }

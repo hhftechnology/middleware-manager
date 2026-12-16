@@ -1,0 +1,2 @@
+go test fuzz v1
+string("{   \"http\": {     \"routers\": {       \"0000000000\": {         \"entryPoints\": []}}} }")

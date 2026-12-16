@@ -6,7 +6,6 @@ import (
 	"net/http"
 	"testing"
 
-	"github.com/gin-gonic/gin"
 	"github.com/hhftechnology/middleware-manager/internal/testutil"
 )
 
@@ -35,9 +34,9 @@ func TestConfigHandler_UpdateRouterPriority(t *testing.T) {
 	`)
 
 	body := bytes.NewBufferString(`{"router_priority": 500}`)
-	c, rec := testutil.NewContext(t, http.MethodPut, "/api/config/resources/test-res/priority", body)
-	c.Params = gin.Params{{Key: "id", Value: "test-res"}}
-	handler.UpdateRouterPriority(c)
+	c, rec := testutil.NewRequest(t, http.MethodPut, "/api/config/resources/test-res/priority", body)
+	c.SetPathValue("id", "test-res")
+	handler.UpdateRouterPriority(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -68,9 +67,9 @@ func TestConfigHandler_UpdateRouterPriority_NotFound(t *testing.T) {
 	handler := NewConfigHandler(db.DB)
 
 	body := bytes.NewBufferString(`{"router_priority": 100}`)
-	c, rec := testutil.NewContext(t, http.MethodPut, "/api/config/resources/nonexistent/priority", body)
-	c.Params = gin.Params{{Key: "id", Value: "nonexistent"}}
-	handler.UpdateRouterPriority(c)
+	c, rec := testutil.NewRequest(t, http.MethodPut, "/api/config/resources/nonexistent/priority", body)
+	c.SetPathValue("id", "nonexistent")
+	handler.UpdateRouterPriority(rec, c)
 
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("expected 404, got %d", rec.Code)
@@ -88,9 +87,9 @@ func TestConfigHandler_UpdateRouterPriority_DisabledResource(t *testing.T) {
 	`)
 
 	body := bytes.NewBufferString(`{"router_priority": 200}`)
-	c, rec := testutil.NewContext(t, http.MethodPut, "/api/config/resources/disabled-res/priority", body)
-	c.Params = gin.Params{{Key: "id", Value: "disabled-res"}}
-	handler.UpdateRouterPriority(c)
+	c, rec := testutil.NewRequest(t, http.MethodPut, "/api/config/resources/disabled-res/priority", body)
+	c.SetPathValue("id", "disabled-res")
+	handler.UpdateRouterPriority(rec, c)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("expected 400, got %d", rec.Code)
@@ -103,9 +102,9 @@ func TestConfigHandler_UpdateRouterPriority_EmptyID(t *testing.T) {
 	handler := NewConfigHandler(db.DB)
 
 	body := bytes.NewBufferString(`{"router_priority": 100}`)
-	c, rec := testutil.NewContext(t, http.MethodPut, "/api/config/resources//priority", body)
-	c.Params = gin.Params{{Key: "id", Value: ""}}
-	handler.UpdateRouterPriority(c)
+	c, rec := testutil.NewRequest(t, http.MethodPut, "/api/config/resources//priority", body)
+	c.SetPathValue("id", "")
+	handler.UpdateRouterPriority(rec, c)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("expected 400, got %d", rec.Code)
@@ -123,9 +122,9 @@ func TestConfigHandler_UpdateRouterPriority_InvalidJSON(t *testing.T) {
 	`)
 
 	body := bytes.NewBufferString(`{invalid}`)
-	c, rec := testutil.NewContext(t, http.MethodPut, "/api/config/resources/test-res/priority", body)
-	c.Params = gin.Params{{Key: "id", Value: "test-res"}}
-	handler.UpdateRouterPriority(c)
+	c, rec := testutil.NewRequest(t, http.MethodPut, "/api/config/resources/test-res/priority", body)
+	c.SetPathValue("id", "test-res")
+	handler.UpdateRouterPriority(rec, c)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("expected 400, got %d", rec.Code)
@@ -143,9 +142,9 @@ func TestConfigHandler_UpdateRouterPriority_MissingPriority(t *testing.T) {
 	`)
 
 	body := bytes.NewBufferString(`{}`)
-	c, rec := testutil.NewContext(t, http.MethodPut, "/api/config/resources/test-res/priority", body)
-	c.Params = gin.Params{{Key: "id", Value: "test-res"}}
-	handler.UpdateRouterPriority(c)
+	c, rec := testutil.NewRequest(t, http.MethodPut, "/api/config/resources/test-res/priority", body)
+	c.SetPathValue("id", "test-res")
+	handler.UpdateRouterPriority(rec, c)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("expected 400, got %d", rec.Code)
@@ -163,9 +162,9 @@ func TestConfigHandler_UpdateHTTPConfig(t *testing.T) {
 	`)
 
 	body := bytes.NewBufferString(`{"entrypoints": "web,websecure"}`)
-	c, rec := testutil.NewContext(t, http.MethodPut, "/api/config/resources/test-res/http", body)
-	c.Params = gin.Params{{Key: "id", Value: "test-res"}}
-	handler.UpdateHTTPConfig(c)
+	c, rec := testutil.NewRequest(t, http.MethodPut, "/api/config/resources/test-res/http", body)
+	c.SetPathValue("id", "test-res")
+	handler.UpdateHTTPConfig(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -192,9 +191,9 @@ func TestConfigHandler_UpdateHTTPConfig_DefaultEntrypoints(t *testing.T) {
 
 	// Empty entrypoints should default to websecure
 	body := bytes.NewBufferString(`{"entrypoints": ""}`)
-	c, rec := testutil.NewContext(t, http.MethodPut, "/api/config/resources/test-res/http", body)
-	c.Params = gin.Params{{Key: "id", Value: "test-res"}}
-	handler.UpdateHTTPConfig(c)
+	c, rec := testutil.NewRequest(t, http.MethodPut, "/api/config/resources/test-res/http", body)
+	c.SetPathValue("id", "test-res")
+	handler.UpdateHTTPConfig(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -214,9 +213,9 @@ func TestConfigHandler_UpdateHTTPConfig_NotFound(t *testing.T) {
 	handler := NewConfigHandler(db.DB)
 
 	body := bytes.NewBufferString(`{"entrypoints": "web"}`)
-	c, rec := testutil.NewContext(t, http.MethodPut, "/api/config/resources/nonexistent/http", body)
-	c.Params = gin.Params{{Key: "id", Value: "nonexistent"}}
-	handler.UpdateHTTPConfig(c)
+	c, rec := testutil.NewRequest(t, http.MethodPut, "/api/config/resources/nonexistent/http", body)
+	c.SetPathValue("id", "nonexistent")
+	handler.UpdateHTTPConfig(rec, c)
 
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("expected 404, got %d", rec.Code)
@@ -234,9 +233,9 @@ func TestConfigHandler_UpdateHTTPConfig_DisabledResource(t *testing.T) {
 	`)
 
 	body := bytes.NewBufferString(`{"entrypoints": "web"}`)
-	c, rec := testutil.NewContext(t, http.MethodPut, "/api/config/resources/disabled-res/http", body)
-	c.Params = gin.Params{{Key: "id", Value: "disabled-res"}}
-	handler.UpdateHTTPConfig(c)
+	c, rec := testutil.NewRequest(t, http.MethodPut, "/api/config/resources/disabled-res/http", body)
+	c.SetPathValue("id", "disabled-res")
+	handler.UpdateHTTPConfig(rec, c)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("expected 400, got %d", rec.Code)

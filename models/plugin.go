@@ -27,12 +27,12 @@ type TraefikPluginOverview struct {
 // TraefikPluginMiddleware represents a plugin used as middleware
 // This is extracted from the middlewares API when the middleware type is "plugin"
 type TraefikPluginMiddleware struct {
-	Name        string                 `json:"name"`
-	PluginName  string                 `json:"pluginName"`
-	Provider    string                 `json:"provider,omitempty"`
-	Status      string                 `json:"status,omitempty"`
-	Config      map[string]interface{} `json:"config,omitempty"`
-	UsedBy      []string               `json:"usedBy,omitempty"`
+	Name       string                 `json:"name"`
+	PluginName string                 `json:"pluginName"`
+	Provider   string                 `json:"provider,omitempty"`
+	Status     string                 `json:"status,omitempty"`
+	Config     map[string]interface{} `json:"config,omitempty"`
+	UsedBy     []string               `json:"usedBy,omitempty"`
 }
 
 // PluginResponse represents the combined plugin information for the API response
@@ -54,6 +54,9 @@ type PluginResponse struct {
 	// Installation info
 	IsInstalled      bool   `json:"isInstalled"`
 	InstalledVersion string `json:"installedVersion,omitempty"`
+	// Local is true for a plugin Traefik loads from its own disk
+	// (experimental.localPlugins), which the manager does not add or remove.
+	Local bool `json:"local,omitempty"`
 
 	// Usage info
 	UsageCount int      `json:"usageCount"` // Number of middlewares using this plugin

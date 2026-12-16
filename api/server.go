@@ -3,25 +3,27 @@ package api
 import (
 	"context"
 	"database/sql"
-	"log"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
 	"net/http"
-	"os"
-	"os/signal"
-	"syscall"
+	"strings"
 	"time"
 
-	"github.com/gin-contrib/cors"
-	"github.com/gin-contrib/static"
-	"github.com/gin-gonic/gin"
+	apierrors "github.com/hhftechnology/middleware-manager/api/errors"
 	"github.com/hhftechnology/middleware-manager/api/handlers"
 	"github.com/hhftechnology/middleware-manager/database"
+	"github.com/hhftechnology/middleware-manager/internal/logging"
 	"github.com/hhftechnology/middleware-manager/services"
 )
 
 // Server represents the API server
 type Server struct {
 	db                      *sql.DB
-	router                  *gin.Engine
+	mux                     *http.ServeMux
+	router                  http.Handler
+	routes                  []Route
 	srv                     *http.Server
 	middlewareHandler       *handlers.MiddlewareHandler
 	resourceHandler         *handlers.ResourceHandler
@@ -36,6 +38,16 @@ type Server struct {
 	configManager           *services.ConfigManager
 	configProxy             *services.ConfigProxy
 	traefikStaticConfigPath string
+	// readiness keeps a readiness check that keeps failing from being
+	// written to the log on every probe.
+	readiness logging.Failures
+}
+
+// Route is one method and path pair the server answers. Path uses the
+// standard library's pattern syntax, so a parameter is written {id}.
+type Route struct {
+	Method string
+	Path   string
 }
 
 // ServerConfig contains configuration options for the server
@@ -46,6 +58,21 @@ type ServerConfig struct {
 	AllowCORS   bool
 	CORSOrigin  string
 	PangolinURL string // URL for Pangolin API (for config proxy)
+	// AllowLocalDataSources lets a data source point at a loopback,
+	// link-local or metadata address. Off unless the operator asks for it.
+	AllowLocalDataSources bool
+	// MTLSCertsRoot is the directory mTLS certificate files must stay inside.
+	// Empty refuses every certificate write.
+	MTLSCertsRoot string
+	// PluginCatalogueURL is where the plugin catalogue is read. Empty means
+	// the public Traefik catalogue.
+	PluginCatalogueURL string
+	// FileConfigEnabled is true when the file writer also declares this
+	// service's middlewares on Traefik's file provider.
+	FileConfigEnabled bool
+	// ProviderToken, when set, is the bearer token Traefik's HTTP provider
+	// must send to read the configuration endpoints.
+	ProviderToken string
 }
 
 // NewServer creates a new API server
@@ -53,66 +80,62 @@ func NewServer(dbWrapper *database.DB, config ServerConfig, configManager *servi
 	// Get the underlying sql.DB for handlers that need it
 	db := dbWrapper.DB
 
-	// Set gin mode based on debug flag
-	if !config.Debug {
-		gin.SetMode(gin.ReleaseMode)
+	mux := http.NewServeMux()
+
+	// The config proxy builds what Traefik is handed. It comes first because
+	// the request chain ends its cache after every change.
+	configProxy := services.NewConfigProxy(dbWrapper, configManager, config.PangolinURL)
+	configProxy.SetFileConfigEnabled(config.FileConfigEnabled)
+
+	// Order matters. The request id comes first so everything after it, the
+	// recovery handler included, can report which request it was. The body cap
+	// comes before any handler reads a body.
+	middlewares := []middleware{
+		requestID,
+		recovery,
+		securityHeaders,
+		bodyLimit,
+		requestLogger,
+		freshConfig(configProxy.InvalidateCache),
 	}
 
-	router := gin.New()
-
-	// Use recovery and logger middleware
-	router.Use(gin.Recovery())
-	if config.Debug {
-		router.Use(gin.Logger())
-	} else {
-		// In production, use a custom minimal logger
-		router.Use(minimalLogger())
-	}
-
-	// CORS middleware if enabled
+	// CORS is off unless asked for. When it is on, the combination that must
+	// not happen is credentials with a wildcard origin: it tells any page on
+	// any site that it may send this service's cookies and read the reply, and
+	// there is no authentication here to stop what comes back.
 	if config.AllowCORS {
-		corsConfig := cors.DefaultConfig()
-
-		// If a specific origin is provided, use it
-		if config.CORSOrigin != "" {
-			corsConfig.AllowOrigins = []string{config.CORSOrigin}
-		} else {
-			corsConfig.AllowAllOrigins = true
-		}
-
-		corsConfig.AllowMethods = []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"}
-		corsConfig.AllowHeaders = []string{"Origin", "Content-Type", "Accept", "Authorization"}
-		corsConfig.ExposeHeaders = []string{"Content-Length"}
-		corsConfig.AllowCredentials = true
-		corsConfig.MaxAge = 12 * time.Hour
-
-		router.Use(cors.New(corsConfig))
+		middlewares = append(middlewares, cors(corsConfigFor(config.CORSOrigin)))
 	}
+	router := chain(mux, middlewares...)
 
 	// Create request handlers
 	middlewareHandler := handlers.NewMiddlewareHandler(db)
 	resourceHandler := handlers.NewResourceHandler(db)
 	configHandler := handlers.NewConfigHandler(db)
-	dataSourceHandler := handlers.NewDataSourceHandler(configManager)
+	dataSourceHandler := handlers.NewDataSourceHandler(configManager, config.AllowLocalDataSources)
+	dataSourceHandler.ProviderTokenSet = config.ProviderToken != ""
 	serviceHandler := handlers.NewServiceHandler(db)
 	// Initialize PluginHandler with ConfigManager for Traefik API access
 	pluginHandler := handlers.NewPluginHandler(db, traefikStaticConfigPath, configManager)
+	if config.PluginCatalogueURL != "" {
+		pluginHandler.SetCatalogueURL(config.PluginCatalogueURL)
+	}
 	// Initialize TraefikHandler for direct Traefik API access
 	traefikHandler := handlers.NewTraefikHandler(db, configManager)
 	// Initialize MTLSHandler for mTLS certificate management
 	mtlsHandler := handlers.NewMTLSHandler(db)
 	mtlsHandler.SetTraefikConfigPath(traefikStaticConfigPath)
+	mtlsHandler.CertGenerator.SetCertsRoot(config.MTLSCertsRoot)
 
 	// Initialize SecurityHandler for security features (TLS hardening, secure headers, duplicate detection)
 	securityHandler := handlers.NewSecurityHandler(db, configManager)
 
-	// Initialize ConfigProxy for Traefik config proxying
-	configProxy := services.NewConfigProxy(dbWrapper, configManager, config.PangolinURL)
 	proxyHandler := handlers.NewProxyHandler(configProxy)
 
 	// Setup server with all handlers
 	server := &Server{
 		db:                      db,
+		mux:                     mux,
 		router:                  router,
 		middlewareHandler:       middlewareHandler,
 		resourceHandler:         resourceHandler,
@@ -134,273 +157,214 @@ func NewServer(dbWrapper *database.DB, config ServerConfig, configManager *servi
 			WriteTimeout:      15 * time.Second,
 			IdleTimeout:       60 * time.Second,
 			ReadHeaderTimeout: 5 * time.Second,
+			// Headers are read before any route is matched and before the body
+			// cap applies, so they need a limit of their own.
+			MaxHeaderBytes: 64 << 10,
 		},
 	}
 
 	// Configure routes
-	server.setupRoutes(config.UIPath)
+	server.setupRoutes(config.UIPath, config.ProviderToken)
 
 	return server
 }
 
 // setupRoutes configures all the routes for the API server
-func (s *Server) setupRoutes(uiPath string) {
-	// Health check endpoint
-	s.router.GET("/health", func(c *gin.Context) {
-		c.JSON(http.StatusOK, gin.H{"status": "ok"})
-	})
+func (s *Server) setupRoutes(uiPath, providerToken string) {
+	// Liveness, readiness and version. Liveness deliberately checks nothing
+	// beyond the process; see api/version.go for why.
+	s.handle(http.MethodGet, "/health", s.health)
+	s.handle(http.MethodGet, "/ready", s.ready)
 
 	// API routes
-	api := s.router.Group("/api")
-	{
-		// Middleware routes
-		middlewares := api.Group("/middlewares")
-		{
-			middlewares.GET("", s.middlewareHandler.GetMiddlewares)
-			middlewares.POST("", s.middlewareHandler.CreateMiddleware)
-			middlewares.GET("/:id", s.middlewareHandler.GetMiddleware)
-			middlewares.PUT("/:id", s.middlewareHandler.UpdateMiddleware)
-			middlewares.DELETE("/:id", s.middlewareHandler.DeleteMiddleware)
-		}
+	s.handle(http.MethodGet, "/api/version", s.version)
 
-		// Service routes
-		services := api.Group("/services")
-		{
-			services.GET("", s.serviceHandler.GetServices)
-			services.POST("", s.serviceHandler.CreateService)
-			services.GET("/:id", s.serviceHandler.GetService)
-			services.PUT("/:id", s.serviceHandler.UpdateService)
-			services.DELETE("/:id", s.serviceHandler.DeleteService)
-		}
+	// Middleware routes
+	s.handle(http.MethodGet, "/api/middlewares", s.middlewareHandler.GetMiddlewares)
+	s.handle(http.MethodPost, "/api/middlewares", s.middlewareHandler.CreateMiddleware)
+	s.handle(http.MethodGet, "/api/middlewares/{id}", s.middlewareHandler.GetMiddleware)
+	s.handle(http.MethodPut, "/api/middlewares/{id}", s.middlewareHandler.UpdateMiddleware)
+	s.handle(http.MethodDelete, "/api/middlewares/{id}", s.middlewareHandler.DeleteMiddleware)
 
-		// Resource routes
-		resources := api.Group("/resources")
-		{
-			resources.GET("", s.resourceHandler.GetResources)
-			resources.GET("/:id", s.resourceHandler.GetResource)
-			resources.DELETE("/:id", s.resourceHandler.DeleteResource)
-			resources.POST("/bulk-delete-disabled", s.resourceHandler.DeleteDisabledResources)
+	// Service routes
+	s.handle(http.MethodGet, "/api/services", s.serviceHandler.GetServices)
+	s.handle(http.MethodPost, "/api/services", s.serviceHandler.CreateService)
+	s.handle(http.MethodGet, "/api/services/{id}", s.serviceHandler.GetService)
+	s.handle(http.MethodPut, "/api/services/{id}", s.serviceHandler.UpdateService)
+	s.handle(http.MethodDelete, "/api/services/{id}", s.serviceHandler.DeleteService)
 
-			// Middleware assignments
-			resources.POST("/:id/middlewares", s.resourceHandler.AssignMiddleware)
-			resources.POST("/:id/middlewares/bulk", s.resourceHandler.AssignMultipleMiddlewares)
-			resources.DELETE("/:id/middlewares/:middlewareId", s.resourceHandler.RemoveMiddleware)
+	// Resource routes
+	s.handle(http.MethodGet, "/api/resources", s.resourceHandler.GetResources)
+	s.handle(http.MethodGet, "/api/resources/{id}", s.resourceHandler.GetResource)
+	s.handle(http.MethodDelete, "/api/resources/{id}", s.resourceHandler.DeleteResource)
+	s.handle(http.MethodPost, "/api/resources/bulk-delete-disabled", s.resourceHandler.DeleteDisabledResources)
 
-			// External (Traefik-native) middleware assignments
-			resources.GET("/:id/external-middlewares", s.resourceHandler.GetExternalMiddlewares)
-			resources.POST("/:id/external-middlewares", s.resourceHandler.AssignExternalMiddleware)
-			resources.DELETE("/:id/external-middlewares/:name", s.resourceHandler.RemoveExternalMiddleware)
+	// Middleware assignments
+	s.handle(http.MethodPost, "/api/resources/{id}/middlewares", s.resourceHandler.AssignMiddleware)
+	s.handle(http.MethodPost, "/api/resources/{id}/middlewares/bulk", s.resourceHandler.AssignMultipleMiddlewares)
+	s.handle(http.MethodDelete, "/api/resources/{id}/middlewares/{middlewareId}", s.resourceHandler.RemoveMiddleware)
 
-			// Service assignments
-			resources.GET("/:id/service", s.serviceHandler.GetResourceService)
-			resources.POST("/:id/service", s.serviceHandler.AssignServiceToResource)
-			resources.DELETE("/:id/service", s.serviceHandler.RemoveServiceFromResource)
+	// External (Traefik-native) middleware assignments
+	s.handle(http.MethodGet, "/api/resources/{id}/external-middlewares", s.resourceHandler.GetExternalMiddlewares)
+	s.handle(http.MethodPost, "/api/resources/{id}/external-middlewares", s.resourceHandler.AssignExternalMiddleware)
+	s.handle(http.MethodDelete, "/api/resources/{id}/external-middlewares/{name}", s.resourceHandler.RemoveExternalMiddleware)
 
-			// Router configuration routes
-			resources.PUT("/:id/config/http", s.configHandler.UpdateHTTPConfig)
-			resources.PUT("/:id/config/tls", s.configHandler.UpdateTLSConfig)
-			resources.PUT("/:id/config/tcp", s.configHandler.UpdateTCPConfig)
-			resources.PUT("/:id/config/headers", s.configHandler.UpdateHeadersConfig)
-			resources.PUT("/:id/config/priority", s.configHandler.UpdateRouterPriority)
-			resources.PUT("/:id/config/mtls", s.configHandler.UpdateMTLSConfig)
-			resources.PUT("/:id/config/mtlswhitelist", s.configHandler.UpdateMTLSWhitelistConfig)
-			// Per-resource security configuration
-			resources.PUT("/:id/config/tls-hardening", s.securityHandler.UpdateResourceTLSHardening)
-			resources.PUT("/:id/config/secure-headers", s.securityHandler.UpdateResourceSecureHeaders)
-		}
+	// Service assignments
+	s.handle(http.MethodGet, "/api/resources/{id}/service", s.serviceHandler.GetResourceService)
+	s.handle(http.MethodPost, "/api/resources/{id}/service", s.serviceHandler.AssignServiceToResource)
+	s.handle(http.MethodDelete, "/api/resources/{id}/service", s.serviceHandler.RemoveServiceFromResource)
 
-		// Data source routes
-		datasource := api.Group("/datasource")
-		{
-			datasource.GET("", s.dataSourceHandler.GetDataSources)
-			datasource.GET("/active", s.dataSourceHandler.GetActiveDataSource)
-			datasource.PUT("/active", s.dataSourceHandler.SetActiveDataSource)
-			datasource.PUT("/:name", s.dataSourceHandler.UpdateDataSource)
-			datasource.POST("/:name/test", s.dataSourceHandler.TestDataSourceConnection)
-		}
+	// Router configuration routes
+	s.handle(http.MethodPut, "/api/resources/{id}/config/http", s.configHandler.UpdateHTTPConfig)
+	s.handle(http.MethodPut, "/api/resources/{id}/config/tls", s.configHandler.UpdateTLSConfig)
+	s.handle(http.MethodPut, "/api/resources/{id}/config/tcp", s.configHandler.UpdateTCPConfig)
+	s.handle(http.MethodPut, "/api/resources/{id}/config/headers", s.configHandler.UpdateHeadersConfig)
+	s.handle(http.MethodPut, "/api/resources/{id}/config/priority", s.configHandler.UpdateRouterPriority)
+	s.handle(http.MethodPut, "/api/resources/{id}/config/mtls", s.configHandler.UpdateMTLSConfig)
+	s.handle(http.MethodPut, "/api/resources/{id}/config/mtlswhitelist", s.configHandler.UpdateMTLSWhitelistConfig)
+	// Per-resource security configuration
+	s.handle(http.MethodPut, "/api/resources/{id}/config/tls-hardening", s.securityHandler.UpdateResourceTLSHardening)
+	s.handle(http.MethodPut, "/api/resources/{id}/config/secure-headers", s.securityHandler.UpdateResourceSecureHeaders)
 
-		// Plugin Hub Routes - fetches plugins from Traefik API
-		pluginsGroup := api.Group("/plugins")
-		{
-			pluginsGroup.GET("", s.pluginHandler.GetPlugins)
-			pluginsGroup.GET("/catalogue", s.pluginHandler.GetPluginCatalogue) // Fetch from plugins.traefik.io
-			pluginsGroup.GET("/:name/usage", s.pluginHandler.GetPluginUsage)
-			pluginsGroup.POST("/install", s.pluginHandler.InstallPlugin)
-			pluginsGroup.DELETE("/remove", s.pluginHandler.RemovePlugin)
-			pluginsGroup.GET("/configpath", s.pluginHandler.GetTraefikStaticConfigPath)
-			pluginsGroup.PUT("/configpath", s.pluginHandler.UpdateTraefikStaticConfigPath)
-		}
+	// Data source routes
+	s.handle(http.MethodGet, "/api/datasource", s.dataSourceHandler.GetDataSources)
+	s.handle(http.MethodGet, "/api/datasource/active", s.dataSourceHandler.GetActiveDataSource)
+	s.handle(http.MethodPut, "/api/datasource/active", s.dataSourceHandler.SetActiveDataSource)
+	s.handle(http.MethodPut, "/api/datasource/{name}", s.dataSourceHandler.UpdateDataSource)
+	s.handle(http.MethodPost, "/api/datasource/{name}/test", s.dataSourceHandler.TestDataSourceConnection)
 
-		// Traefik API Routes - direct access to Traefik data
-		// Following Mantrae pattern for comprehensive Traefik API access
-		traefik := api.Group("/traefik")
-		{
-			traefik.GET("/overview", s.traefikHandler.GetOverview)
-			traefik.GET("/version", s.traefikHandler.GetVersion)
-			traefik.GET("/entrypoints", s.traefikHandler.GetEntrypoints)
-			traefik.GET("/routers", s.traefikHandler.GetRouters)
-			traefik.GET("/services", s.traefikHandler.GetServices)
-			traefik.GET("/middlewares", s.traefikHandler.GetMiddlewares)
-			traefik.GET("/data", s.traefikHandler.GetFullData)
-		}
+	// Plugin Hub Routes - fetches plugins from Traefik API
+	s.handle(http.MethodGet, "/api/plugins", s.pluginHandler.GetPlugins)
+	s.handle(http.MethodGet, "/api/plugins/catalogue", s.pluginHandler.GetPluginCatalogue) // Fetch from plugins.traefik.io
+	s.handle(http.MethodGet, "/api/plugins/{name}/usage", s.pluginHandler.GetPluginUsage)
+	s.handle(http.MethodPost, "/api/plugins/install", s.pluginHandler.InstallPlugin)
+	s.handle(http.MethodDelete, "/api/plugins/remove", s.pluginHandler.RemovePlugin)
+	s.handle(http.MethodGet, "/api/plugins/configpath", s.pluginHandler.GetTraefikStaticConfigPath)
+	s.handle(http.MethodPut, "/api/plugins/configpath", s.pluginHandler.UpdateTraefikStaticConfigPath)
 
-		// mTLS Routes - Certificate Authority and client certificate management
-		mtls := api.Group("/mtls")
-		{
-			mtls.GET("/config", s.mtlsHandler.GetConfig)
-			mtls.PUT("/enable", s.mtlsHandler.EnableMTLS)
-			mtls.PUT("/disable", s.mtlsHandler.DisableMTLS)
-			mtls.POST("/ca", s.mtlsHandler.CreateCA)
-			mtls.DELETE("/ca", s.mtlsHandler.DeleteCA)
-			mtls.PUT("/config/path", s.mtlsHandler.UpdateCertsBasePath)
-			mtls.GET("/clients", s.mtlsHandler.GetClients)
-			mtls.POST("/clients", s.mtlsHandler.CreateClient)
-			mtls.GET("/clients/:id", s.mtlsHandler.GetClient)
-			mtls.GET("/clients/:id/download", s.mtlsHandler.DownloadClientP12)
-			mtls.PUT("/clients/:id/revoke", s.mtlsHandler.RevokeClient)
-			mtls.DELETE("/clients/:id", s.mtlsHandler.DeleteClient)
-			// Plugin detection and middleware configuration
-			mtls.GET("/plugin/check", s.mtlsHandler.CheckPlugin)
-			mtls.GET("/middleware/config", s.mtlsHandler.GetMiddlewareConfig)
-			mtls.PUT("/middleware/config", s.mtlsHandler.UpdateMiddlewareConfig)
-		}
+	// Traefik API Routes - direct access to Traefik data
+	// Following Mantrae pattern for comprehensive Traefik API access
+	s.handle(http.MethodGet, "/api/traefik/overview", s.traefikHandler.GetOverview)
+	s.handle(http.MethodGet, "/api/traefik/version", s.traefikHandler.GetVersion)
+	s.handle(http.MethodGet, "/api/traefik/entrypoints", s.traefikHandler.GetEntrypoints)
+	s.handle(http.MethodGet, "/api/traefik/routers", s.traefikHandler.GetRouters)
+	s.handle(http.MethodGet, "/api/traefik/services", s.traefikHandler.GetServices)
+	s.handle(http.MethodGet, "/api/traefik/middlewares", s.traefikHandler.GetMiddlewares)
+	s.handle(http.MethodGet, "/api/traefik/data", s.traefikHandler.GetFullData)
 
-		// Security Routes - TLS hardening, secure headers, duplicate detection
-		security := api.Group("/security")
-		{
-			security.GET("/config", s.securityHandler.GetConfig)
-			security.PUT("/tls-hardening/enable", s.securityHandler.EnableTLSHardening)
-			security.PUT("/tls-hardening/disable", s.securityHandler.DisableTLSHardening)
-			security.PUT("/secure-headers/enable", s.securityHandler.EnableSecureHeaders)
-			security.PUT("/secure-headers/disable", s.securityHandler.DisableSecureHeaders)
-			security.PUT("/secure-headers/config", s.securityHandler.UpdateSecureHeadersConfig)
-			security.POST("/check-duplicates", s.securityHandler.CheckMiddlewareDuplicates)
-		}
+	// mTLS Routes - Certificate Authority and client certificate management
+	s.handle(http.MethodGet, "/api/mtls/config", s.mtlsHandler.GetConfig)
+	s.handle(http.MethodPut, "/api/mtls/enable", s.mtlsHandler.EnableMTLS)
+	s.handle(http.MethodPut, "/api/mtls/disable", s.mtlsHandler.DisableMTLS)
+	s.handle(http.MethodPost, "/api/mtls/ca", s.mtlsHandler.CreateCA)
+	s.handle(http.MethodDelete, "/api/mtls/ca", s.mtlsHandler.DeleteCA)
+	s.handle(http.MethodPut, "/api/mtls/config/path", s.mtlsHandler.UpdateCertsBasePath)
+	s.handle(http.MethodGet, "/api/mtls/clients", s.mtlsHandler.GetClients)
+	s.handle(http.MethodPost, "/api/mtls/clients", s.mtlsHandler.CreateClient)
+	s.handle(http.MethodGet, "/api/mtls/clients/{id}", s.mtlsHandler.GetClient)
+	s.handle(http.MethodGet, "/api/mtls/clients/{id}/download", s.mtlsHandler.DownloadClientP12)
+	s.handle(http.MethodPut, "/api/mtls/clients/{id}/revoke", s.mtlsHandler.RevokeClient)
+	s.handle(http.MethodDelete, "/api/mtls/clients/{id}", s.mtlsHandler.DeleteClient)
+	// Plugin detection and middleware configuration
+	s.handle(http.MethodGet, "/api/mtls/plugin/check", s.mtlsHandler.CheckPlugin)
+	s.handle(http.MethodGet, "/api/mtls/middleware/config", s.mtlsHandler.GetMiddlewareConfig)
+	s.handle(http.MethodPut, "/api/mtls/middleware/config", s.mtlsHandler.UpdateMiddlewareConfig)
 
-		// Config Proxy Routes - Proxies Pangolin config with MW-manager additions
-		// This endpoint is designed for Traefik's HTTP provider
-		api.GET("/traefik-config", s.proxyHandler.GetTraefikConfig)
-		api.POST("/traefik-config/invalidate", s.proxyHandler.InvalidateCache)
-		api.GET("/traefik-config/status", s.proxyHandler.GetProxyStatus)
-	}
+	// Security Routes - TLS hardening, secure headers, duplicate detection
+	s.handle(http.MethodGet, "/api/security/config", s.securityHandler.GetConfig)
+	s.handle(http.MethodPut, "/api/security/tls-hardening/enable", s.securityHandler.EnableTLSHardening)
+	s.handle(http.MethodPut, "/api/security/tls-hardening/disable", s.securityHandler.DisableTLSHardening)
+	s.handle(http.MethodPut, "/api/security/post-quantum-only/enable", s.securityHandler.EnablePostQuantumOnly)
+	s.handle(http.MethodPut, "/api/security/post-quantum-only/disable", s.securityHandler.DisablePostQuantumOnly)
+	s.handle(http.MethodPut, "/api/security/secure-headers/enable", s.securityHandler.EnableSecureHeaders)
+	s.handle(http.MethodPut, "/api/security/secure-headers/disable", s.securityHandler.DisableSecureHeaders)
+	s.handle(http.MethodPut, "/api/security/secure-headers/config", s.securityHandler.UpdateSecureHeadersConfig)
+	s.handle(http.MethodPost, "/api/security/check-duplicates", s.securityHandler.CheckMiddlewareDuplicates)
+
+	// Config Proxy Routes - Proxies Pangolin config with MW-manager additions
+	// This endpoint is designed for Traefik's HTTP provider
+	providerConfig := requireProviderToken(providerToken, s.proxyHandler.GetTraefikConfig)
+	s.handle(http.MethodGet, "/api/traefik-config", providerConfig)
+	s.handle(http.MethodPost, "/api/traefik-config/invalidate", s.proxyHandler.InvalidateCache)
+	s.handle(http.MethodGet, "/api/traefik-config/status", s.proxyHandler.GetProxyStatus)
 
 	// API v1 routes - for Traefik HTTP provider compatibility
 	// Traefik expects the endpoint at /api/v1/traefik-config (same as Pangolin)
-	v1 := s.router.Group("/api/v1")
-	{
-		// Config Proxy endpoint - replaces Pangolin's /api/v1/traefik-config
-		v1.GET("/traefik-config", s.proxyHandler.GetTraefikConfig)
-		v1.POST("/traefik-config/invalidate", s.proxyHandler.InvalidateCache)
-		v1.GET("/traefik-config/status", s.proxyHandler.GetProxyStatus)
-	}
+	// Config Proxy endpoint - replaces Pangolin's /api/v1/traefik-config
+	s.handle(http.MethodGet, "/api/v1/traefik-config", providerConfig)
+	s.handle(http.MethodPost, "/api/v1/traefik-config/invalidate", s.proxyHandler.InvalidateCache)
+	s.handle(http.MethodGet, "/api/v1/traefik-config/status", s.proxyHandler.GetProxyStatus)
 
-	// Serve the React app (Vite build output)
+	// Serve the React app (Vite build output).
 	uiPathToUse := uiPath
 	if uiPathToUse == "" {
-		// Default UI path
-		uiPathToUse = "/app/ui/dist"
+		uiPathToUse = defaultUIPath
 	}
 
-	// Check if UI path exists and is a directory
-	if stat, err := os.Stat(uiPathToUse); err == nil && stat.IsDir() {
-		s.router.Use(static.Serve("/", static.LocalFile(uiPathToUse, false)))
-
-		// Handle all other routes by serving the index.html file
-		s.router.NoRoute(func(c *gin.Context) {
-			// API routes should 404 when not found
-			if len(c.Request.URL.Path) >= 4 && c.Request.URL.Path[:4] == "/api" {
-				c.JSON(http.StatusNotFound, gin.H{"error": "API endpoint not found"})
-				return
-			}
-
-			// Non-API routes serve the SPA
-			c.File(uiPathToUse + "/index.html")
-		})
-	} else {
-		log.Printf("Warning: UI path %s doesn't exist or is not a directory. Web UI will not be available.", uiPathToUse)
+	ui, err := newStaticFileServer(uiPathToUse)
+	if err != nil {
+		slog.Warn("the web UI is not served; check UI_PATH", "path", uiPathToUse, "error", err)
 	}
+
+	// One handler owns every path no API route claimed. An unknown path under
+	// /api is a 404 the client can parse; anything else belongs to the
+	// client-side router, so it gets index.html and a deep link survives a
+	// reload. Registering this unconditionally means an absent UI directory
+	// changes what /some/page returns, not whether /api/nope is still JSON.
+	s.mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		if isAPIPath(r.URL.Path) {
+			apierrors.RespondMessage(w, r, apierrors.CodeNotFound, "No API endpoint matches this path.", nil)
+			return
+		}
+		if ui == nil {
+			http.Error(w, "web UI is not available", http.StatusNotFound)
+			return
+		}
+		ui.ServeHTTP(w, r)
+	})
 }
 
-// Start starts the API server with graceful shutdown
-func (s *Server) Start() error {
-	// Channel to listen for errors coming from the listener.
-	serverErrors := make(chan error, 1)
+// handle registers a route and records it in s.routes, so the route table
+// can be read back and held fixed. Paths no route claims are answered by the
+// fallback handler and are not recorded.
+func (s *Server) handle(method, path string, h http.HandlerFunc) {
+	s.mux.HandleFunc(method+" "+path, h)
+	s.routes = append(s.routes, Route{Method: method, Path: path})
+}
 
-	// Start the server
-	go func() {
-		log.Printf("API server listening on %s", s.srv.Addr)
-		serverErrors <- s.srv.ListenAndServe()
-	}()
+// defaultUIPath is where the Docker image places the built UI.
+const defaultUIPath = "/app/ui/dist"
 
-	// Channel to listen for an interrupt or terminate signal from the OS.
-	shutdown := make(chan os.Signal, 1)
-	signal.Notify(shutdown, os.Interrupt, syscall.SIGTERM)
+// isAPIPath reports whether p addresses the API rather than the UI. It matches
+// "/api" itself and every path beneath it, and deliberately does not match a
+// path such as "/apifoo", which belongs to the client-side router.
+func isAPIPath(p string) bool {
+	return p == "/api" || strings.HasPrefix(p, "/api/")
+}
 
-	// Blocking select waiting for either a server error or a signal.
-	select {
-	case err := <-serverErrors:
-		// Non-nil error from ListenAndServe.
+// Serve runs the server on a listener until Stop is called, and returns
+// whatever else ended it. The caller opens the listener: app.Run from the
+// configured port, a test on a port of its own. It does not watch for
+// signals; the process has one owner of its shutdown, and that is app.Run.
+func (s *Server) Serve(listener net.Listener) error {
+	slog.Info("api server listening", slog.String("address", listener.Addr().String()))
+
+	if err := s.srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return err
-
-	case <-shutdown:
-		log.Println("Shutdown signal received")
-
-		// Give outstanding requests a deadline for completion.
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-
-		// Asking listener to shut down and shed load.
-		if err := s.srv.Shutdown(ctx); err != nil {
-			// Error from closing listeners, or context timeout.
-			log.Printf("Graceful shutdown failed: %v", err)
-			if err := s.srv.Close(); err != nil {
-				log.Printf("Error during forced shutdown: %v", err)
-			}
-			return err
-		}
-
-		log.Println("API server stopped gracefully")
 	}
-
 	return nil
 }
 
-// Stop gracefully stops the API server
-func (s *Server) Stop() {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-
+// Stop stops accepting connections and waits for the requests already in
+// flight, until ctx's deadline. A request still running then is cut off: the
+// alternative is a process that will not exit.
+func (s *Server) Stop(ctx context.Context) error {
 	if err := s.srv.Shutdown(ctx); err != nil {
-		log.Printf("Failed to gracefully shutdown server: %v", err)
-		if err := s.srv.Close(); err != nil {
-			log.Printf("Error during forced shutdown: %v", err)
+		if closeErr := s.srv.Close(); closeErr != nil {
+			return fmt.Errorf("the server would not shut down: %w, and would not close: %w", err, closeErr)
 		}
-	} else {
-		log.Println("API server stopped gracefully")
+		return fmt.Errorf("the server would not shut down and was closed: %w", err)
 	}
-}
-
-// minimalLogger returns a Gin middleware for minimal request logging
-func minimalLogger() gin.HandlerFunc {
-	return func(c *gin.Context) {
-		// Start timer
-		start := time.Now()
-
-		// Process request
-		c.Next()
-
-		// Log only when path is not being probed by health checkers
-		if c.Request.URL.Path != "/health" && c.Request.URL.Path != "/ping" {
-			// Log only requests with errors or non-standard responses
-			if c.Writer.Status() >= 400 || len(c.Errors) > 0 {
-				log.Printf("[GIN] %s | %d | %v | %s | %s",
-					c.Request.Method,
-					c.Writer.Status(),
-					time.Since(start),
-					c.ClientIP(),
-					c.Request.URL.Path,
-				)
-			}
-		}
-	}
+	slog.Info("api server stopped")
+	return nil
 }

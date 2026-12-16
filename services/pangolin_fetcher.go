@@ -4,9 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
-	"log"
+	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -66,12 +67,10 @@ func (f *PangolinFetcher) fetchResourcesInternal(ctx context.Context) (*models.R
 	timeSinceLastFetch := time.Since(f.lastFetch)
 	f.lastFetchMu.RUnlock()
 
-	if timeSinceLastFetch < f.minInterval && f.cachedConfig != nil {
-		log.Printf("Rate limiting: using cached config, last fetch was %v ago", timeSinceLastFetch)
-		return f.convertConfigToResources(f.cachedConfig), nil
+	if cached := f.cached(); cached != nil && timeSinceLastFetch < f.minInterval {
+		slog.Debug("pangolin resources served from cache", slog.Duration("age", timeSinceLastFetch))
+		return f.convertConfigToResources(cached), nil
 	}
-
-	log.Println("Fetching resources from Pangolin API...")
 
 	// Fetch the traefik-config endpoint
 	config, err := f.fetchTraefikConfig(ctx)
@@ -92,10 +91,8 @@ func (f *PangolinFetcher) fetchResourcesInternal(ctx context.Context) (*models.R
 	// Convert to resources
 	resources := f.convertConfigToResources(config)
 
-	log.Printf("Fetched %d resources, %d services, %d middlewares from Pangolin API",
-		len(resources.Resources),
-		len(config.HTTP.Services),
-		len(config.HTTP.Middlewares))
+	slog.Debug("pangolin configuration read", slog.Int("resources", len(resources.Resources)),
+		slog.Int("services", len(config.HTTP.Services)), slog.Int("middlewares", len(config.HTTP.Middlewares)))
 
 	return resources, nil
 }
@@ -111,10 +108,7 @@ func (f *PangolinFetcher) fetchTraefikConfig(ctx context.Context) (*models.Pango
 
 	req.Header.Set("Content-Type", "application/json")
 
-	// Add basic auth if configured
-	if f.config.BasicAuth.Username != "" {
-		req.SetBasicAuth(f.config.BasicAuth.Username, f.config.BasicAuth.Password)
-	}
+	applyDataSourceCredentials(req, f.config)
 
 	resp, err := f.httpClient.Do(req)
 	if err != nil {
@@ -127,7 +121,7 @@ func (f *PangolinFetcher) fetchTraefikConfig(ctx context.Context) (*models.Pango
 	}
 
 	// Read response with size limit
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 10*1024*1024)) // 10MB limit
+	body, err := readUpstreamBody(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}
@@ -157,7 +151,8 @@ func (f *PangolinFetcher) convertConfigToResources(config *models.PangolinTraefi
 		Resources: make([]models.Resource, 0, len(config.HTTP.Routers)),
 	}
 
-	for id, router := range config.HTTP.Routers {
+	for _, id := range slices.Sorted(maps.Keys(config.HTTP.Routers)) {
+		router := config.HTTP.Routers[id]
 		// Extract host from rule
 		host := extractHostFromRule(router.Rule)
 		if host == "" {
@@ -207,7 +202,8 @@ func (f *PangolinFetcher) GetTraefikMiddlewares(ctx context.Context) ([]models.T
 
 	middlewares := make([]models.TraefikMiddleware, 0, len(config.HTTP.Middlewares))
 
-	for name, middlewareConfig := range config.HTTP.Middlewares {
+	for _, name := range slices.Sorted(maps.Keys(config.HTTP.Middlewares)) {
+		middlewareConfig := config.HTTP.Middlewares[name]
 		// Determine middleware type from the config structure
 		middlewareType := detectMiddlewareType(middlewareConfig)
 
@@ -236,7 +232,8 @@ func (f *PangolinFetcher) GetTraefikServices(ctx context.Context) ([]models.Trae
 
 	services := make([]models.TraefikService, 0, len(config.HTTP.Services))
 
-	for name, service := range config.HTTP.Services {
+	for _, name := range slices.Sorted(maps.Keys(config.HTTP.Services)) {
+		service := config.HTTP.Services[name]
 		traefikService := models.TraefikService{
 			Name:     name,
 			Provider: "pangolin",
@@ -273,7 +270,8 @@ func (f *PangolinFetcher) GetTraefikRouters(ctx context.Context) ([]models.Traef
 
 	routers := make([]models.TraefikRouter, 0, len(config.HTTP.Routers))
 
-	for name, router := range config.HTTP.Routers {
+	for _, name := range slices.Sorted(maps.Keys(config.HTTP.Routers)) {
+		router := config.HTTP.Routers[name]
 		traefikRouter := models.TraefikRouter{
 			Name:        name,
 			Rule:        router.Rule,
@@ -296,192 +294,21 @@ func (f *PangolinFetcher) GetTraefikRouters(ctx context.Context) ([]models.Traef
 
 // getOrFetchConfig returns cached config or fetches fresh data
 func (f *PangolinFetcher) getOrFetchConfig(ctx context.Context) (*models.PangolinTraefikConfig, error) {
-	f.cachedConfigMu.RLock()
-	config := f.cachedConfig
-	f.cachedConfigMu.RUnlock()
-
-	if config != nil {
+	if config := f.cached(); config != nil {
 		return config, nil
 	}
-
-	// Need to fetch fresh data
-	_, err := f.FetchResources(ctx)
-	if err != nil {
+	// A fetch that succeeds always stores the configuration it read.
+	if _, err := f.FetchResources(ctx); err != nil {
 		return nil, err
 	}
+	return f.cached(), nil
+}
 
+// cached returns the configuration read last, or nil before the first read.
+func (f *PangolinFetcher) cached() *models.PangolinTraefikConfig {
 	f.cachedConfigMu.RLock()
-	config = f.cachedConfig
-	f.cachedConfigMu.RUnlock()
-
-	if config == nil {
-		return nil, fmt.Errorf("failed to fetch config")
-	}
-
-	return config, nil
-}
-
-// detectMiddlewareType determines the middleware type from its config
-func detectMiddlewareType(config map[string]interface{}) string {
-	// Check for known middleware type keys
-	typeKeys := []string{
-		"basicAuth", "digestAuth", "forwardAuth",
-		"ipAllowList",
-		"rateLimit", "headers",
-		"stripPrefix", "stripPrefixRegex",
-		"addPrefix", "redirectRegex", "redirectScheme",
-		"replacePath", "replacePathRegex",
-		"chain", "plugin",
-		"buffering", "circuitBreaker", "compress",
-		"contentType", "errors", "grpcWeb",
-		"inFlightReq", "passTLSClientCert", "retry",
-	}
-
-	for _, key := range typeKeys {
-		if _, exists := config[key]; exists {
-			return key
-		}
-	}
-
-	return "unknown"
-}
-
-// convertToLoadBalancer converts interface{} to LoadBalancer struct
-func convertToLoadBalancer(data interface{}) *struct {
-	Servers []struct {
-		URL     string `json:"url,omitempty"`
-		Address string `json:"address,omitempty"`
-		Weight  *int   `json:"weight,omitempty"`
-	} `json:"servers,omitempty"`
-	PassHostHeader *bool       `json:"passHostHeader,omitempty"`
-	Sticky         interface{} `json:"sticky,omitempty"`
-	HealthCheck    interface{} `json:"healthCheck,omitempty"`
-} {
-	if data == nil {
-		return nil
-	}
-
-	jsonData, err := json.Marshal(data)
-	if err != nil {
-		return nil
-	}
-
-	var lb struct {
-		Servers []struct {
-			URL     string `json:"url,omitempty"`
-			Address string `json:"address,omitempty"`
-			Weight  *int   `json:"weight,omitempty"`
-		} `json:"servers,omitempty"`
-		PassHostHeader *bool       `json:"passHostHeader,omitempty"`
-		Sticky         interface{} `json:"sticky,omitempty"`
-		HealthCheck    interface{} `json:"healthCheck,omitempty"`
-	}
-
-	if err := json.Unmarshal(jsonData, &lb); err != nil {
-		return nil
-	}
-
-	return &lb
-}
-
-// convertToWeighted converts interface{} to Weighted struct
-func convertToWeighted(data interface{}) *struct {
-	Services []struct {
-		Name   string `json:"name"`
-		Weight int    `json:"weight"`
-	} `json:"services,omitempty"`
-	Sticky      interface{} `json:"sticky,omitempty"`
-	HealthCheck interface{} `json:"healthCheck,omitempty"`
-} {
-	if data == nil {
-		return nil
-	}
-
-	jsonData, err := json.Marshal(data)
-	if err != nil {
-		return nil
-	}
-
-	var w struct {
-		Services []struct {
-			Name   string `json:"name"`
-			Weight int    `json:"weight"`
-		} `json:"services,omitempty"`
-		Sticky      interface{} `json:"sticky,omitempty"`
-		HealthCheck interface{} `json:"healthCheck,omitempty"`
-	}
-
-	if err := json.Unmarshal(jsonData, &w); err != nil {
-		return nil
-	}
-
-	return &w
-}
-
-// convertToMirroring converts interface{} to Mirroring struct
-func convertToMirroring(data interface{}) *struct {
-	Service string `json:"service"`
-	Mirrors []struct {
-		Name    string `json:"name"`
-		Percent int    `json:"percent"`
-	} `json:"mirrors,omitempty"`
-	MaxBodySize *int        `json:"maxBodySize,omitempty"`
-	MirrorBody  *bool       `json:"mirrorBody,omitempty"`
-	HealthCheck interface{} `json:"healthCheck,omitempty"`
-} {
-	if data == nil {
-		return nil
-	}
-
-	jsonData, err := json.Marshal(data)
-	if err != nil {
-		return nil
-	}
-
-	var m struct {
-		Service string `json:"service"`
-		Mirrors []struct {
-			Name    string `json:"name"`
-			Percent int    `json:"percent"`
-		} `json:"mirrors,omitempty"`
-		MaxBodySize *int        `json:"maxBodySize,omitempty"`
-		MirrorBody  *bool       `json:"mirrorBody,omitempty"`
-		HealthCheck interface{} `json:"healthCheck,omitempty"`
-	}
-
-	if err := json.Unmarshal(jsonData, &m); err != nil {
-		return nil
-	}
-
-	return &m
-}
-
-// convertToFailover converts interface{} to Failover struct
-func convertToFailover(data interface{}) *struct {
-	Service     string      `json:"service"`
-	Fallback    string      `json:"fallback"`
-	HealthCheck interface{} `json:"healthCheck,omitempty"`
-} {
-	if data == nil {
-		return nil
-	}
-
-	jsonData, err := json.Marshal(data)
-	if err != nil {
-		return nil
-	}
-
-	var fo struct {
-		Service     string      `json:"service"`
-		Fallback    string      `json:"fallback"`
-		HealthCheck interface{} `json:"healthCheck,omitempty"`
-	}
-
-	if err := json.Unmarshal(jsonData, &fo); err != nil {
-		return nil
-	}
-
-	return &fo
+	defer f.cachedConfigMu.RUnlock()
+	return f.cachedConfig
 }
 
 // isPangolinSystemRouter checks if a router is a Pangolin system router (to be skipped)

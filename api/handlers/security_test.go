@@ -32,8 +32,8 @@ func TestSecurityHandler_GetConfig(t *testing.T) {
 	cm := testutil.NewTestConfigManager(t)
 	handler := NewSecurityHandler(db.DB, cm)
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/security/config", nil)
-	handler.GetConfig(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/security/config", nil)
+	handler.GetConfig(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -61,11 +61,11 @@ func TestSecurityHandler_GetConfig_WithExistingData(t *testing.T) {
 
 	// Update the security config
 	testutil.MustExec(t, db, `
-		UPDATE security_config SET tls_hardening_enabled = 1, secure_headers_enabled = 1 WHERE id = 1
+		UPDATE security_config SET tls_hardening_enabled = 1, secure_headers_enabled = 1, post_quantum_only = 1 WHERE id = 1
 	`)
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/security/config", nil)
-	handler.GetConfig(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/security/config", nil)
+	handler.GetConfig(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", rec.Code)
@@ -80,6 +80,49 @@ func TestSecurityHandler_GetConfig_WithExistingData(t *testing.T) {
 	if config["secure_headers_enabled"] != true {
 		t.Errorf("expected secure_headers_enabled true, got %v", config["secure_headers_enabled"])
 	}
+	if config["post_quantum_only"] != true {
+		t.Errorf("expected post_quantum_only true, got %v", config["post_quantum_only"])
+	}
+}
+
+// TestSecurityHandler_PostQuantumOnly turns the post-quantum-only switch on
+// and off and checks the answer and the stored value each time.
+func TestSecurityHandler_PostQuantumOnly(t *testing.T) {
+	db := testutil.NewTempDB(t)
+	handler := NewSecurityHandler(db.DB, testutil.NewTestConfigManager(t))
+
+	tests := []struct {
+		name   string
+		handle func(http.ResponseWriter, *http.Request)
+		want   bool
+	}{
+		{name: "enable", handle: handler.EnablePostQuantumOnly, want: true},
+		{name: "enable again", handle: handler.EnablePostQuantumOnly, want: true},
+		{name: "disable", handle: handler.DisablePostQuantumOnly, want: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			c, rec := testutil.NewRequest(t, http.MethodPut, "/api/security/post-quantum-only", nil)
+			tt.handle(rec, c)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d: %s", rec.Code, rec.Body.String())
+			}
+			var response map[string]interface{}
+			if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+				t.Fatal(err)
+			}
+			if response["enabled"] != tt.want {
+				t.Errorf("enabled = %v, want %v", response["enabled"], tt.want)
+			}
+			var stored int
+			if err := db.DB.QueryRow("SELECT post_quantum_only FROM security_config WHERE id = 1").Scan(&stored); err != nil {
+				t.Fatal(err)
+			}
+			if (stored == 1) != tt.want {
+				t.Errorf("stored post_quantum_only = %d, want %v", stored, tt.want)
+			}
+		})
+	}
 }
 
 // TestSecurityHandler_EnableTLSHardening tests enabling TLS hardening
@@ -88,8 +131,8 @@ func TestSecurityHandler_EnableTLSHardening(t *testing.T) {
 	cm := testutil.NewTestConfigManager(t)
 	handler := NewSecurityHandler(db.DB, cm)
 
-	c, rec := testutil.NewContext(t, http.MethodPost, "/api/security/tls/enable", nil)
-	handler.EnableTLSHardening(c)
+	c, rec := testutil.NewRequest(t, http.MethodPost, "/api/security/tls/enable", nil)
+	handler.EnableTLSHardening(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -119,8 +162,8 @@ func TestSecurityHandler_DisableTLSHardening(t *testing.T) {
 	// First enable it
 	testutil.MustExec(t, db, `UPDATE security_config SET tls_hardening_enabled = 1 WHERE id = 1`)
 
-	c, rec := testutil.NewContext(t, http.MethodPost, "/api/security/tls/disable", nil)
-	handler.DisableTLSHardening(c)
+	c, rec := testutil.NewRequest(t, http.MethodPost, "/api/security/tls/disable", nil)
+	handler.DisableTLSHardening(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -147,8 +190,8 @@ func TestSecurityHandler_EnableSecureHeaders(t *testing.T) {
 	cm := testutil.NewTestConfigManager(t)
 	handler := NewSecurityHandler(db.DB, cm)
 
-	c, rec := testutil.NewContext(t, http.MethodPost, "/api/security/headers/enable", nil)
-	handler.EnableSecureHeaders(c)
+	c, rec := testutil.NewRequest(t, http.MethodPost, "/api/security/headers/enable", nil)
+	handler.EnableSecureHeaders(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -178,8 +221,8 @@ func TestSecurityHandler_DisableSecureHeaders(t *testing.T) {
 	// First enable it
 	testutil.MustExec(t, db, `UPDATE security_config SET secure_headers_enabled = 1 WHERE id = 1`)
 
-	c, rec := testutil.NewContext(t, http.MethodPost, "/api/security/headers/disable", nil)
-	handler.DisableSecureHeaders(c)
+	c, rec := testutil.NewRequest(t, http.MethodPost, "/api/security/headers/disable", nil)
+	handler.DisableSecureHeaders(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -209,8 +252,8 @@ func TestSecurityHandler_UpdateSecureHeadersConfig(t *testing.T) {
 		"permissions_policy": "geolocation=()"
 	}`)
 
-	c, rec := testutil.NewContext(t, http.MethodPut, "/api/security/headers/config", body)
-	handler.UpdateSecureHeadersConfig(c)
+	c, rec := testutil.NewRequest(t, http.MethodPut, "/api/security/headers/config", body)
+	handler.UpdateSecureHeadersConfig(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -231,8 +274,8 @@ func TestSecurityHandler_UpdateSecureHeadersConfig_InvalidJSON(t *testing.T) {
 	handler := NewSecurityHandler(db.DB, cm)
 
 	body := bytes.NewBufferString(`{invalid}`)
-	c, rec := testutil.NewContext(t, http.MethodPut, "/api/security/headers/config", body)
-	handler.UpdateSecureHeadersConfig(c)
+	c, rec := testutil.NewRequest(t, http.MethodPut, "/api/security/headers/config", body)
+	handler.UpdateSecureHeadersConfig(rec, c)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("expected 400, got %d", rec.Code)

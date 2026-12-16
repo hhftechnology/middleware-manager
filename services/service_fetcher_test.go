@@ -3,10 +3,15 @@ package services
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/hhftechnology/middleware-manager/models"
 )
@@ -67,8 +72,8 @@ func newWeighted(name string, weight int) *struct {
 }
 
 func newMirroring(name string, percent int, service string) *struct {
-	Service    string `json:"service"`
-	Mirrors    []struct {
+	Service string `json:"service"`
+	Mirrors []struct {
 		Name    string `json:"name"`
 		Percent int    `json:"percent"`
 	} `json:"mirrors,omitempty"`
@@ -77,8 +82,8 @@ func newMirroring(name string, percent int, service string) *struct {
 	HealthCheck interface{} `json:"healthCheck,omitempty"`
 } {
 	return &struct {
-		Service    string `json:"service"`
-		Mirrors    []struct {
+		Service string `json:"service"`
+		Mirrors []struct {
 			Name    string `json:"name"`
 			Percent int    `json:"percent"`
 		} `json:"mirrors,omitempty"`
@@ -301,8 +306,8 @@ func TestTraefikServiceFetcher_FetchServices(t *testing.T) {
 	// Create mock Traefik server
 	httpServices := []models.TraefikService{
 		{
-			Name:     "web-service@docker",
-			Provider: "docker",
+			Name:         "web-service@docker",
+			Provider:     "docker",
 			LoadBalancer: newLoadBalancer("http://backend:8080"),
 		},
 	}
@@ -346,7 +351,7 @@ func TestTraefikServiceFetcher_FetchServices_MapResponse(t *testing.T) {
 	// Some Traefik versions return services as a map
 	httpServices := map[string]models.TraefikService{
 		"web-service@docker": {
-			Provider: "docker",
+			Provider:     "docker",
 			LoadBalancer: newLoadBalancer("http://backend:8080"),
 		},
 	}
@@ -389,8 +394,8 @@ func TestTraefikServiceFetcher_FetchServices_SkipsInternal(t *testing.T) {
 			Provider: "internal",
 		},
 		{
-			Name:     "user-service@docker",
-			Provider: "docker",
+			Name:         "user-service@docker",
+			Provider:     "docker",
 			LoadBalancer: newLoadBalancer("http://backend:8080"),
 		},
 	}
@@ -428,23 +433,23 @@ func TestTraefikServiceFetcher_FetchServices_SkipsInternal(t *testing.T) {
 
 // TestTraefikServiceFetcher_ContextCancellation tests context handling
 func TestTraefikServiceFetcher_ContextCancellation(t *testing.T) {
+	var reached atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(5 * time.Second)
-		json.NewEncoder(w).Encode([]models.TraefikService{})
+		reached.Add(1)
+		<-r.Context().Done()
 	}))
 	defer server.Close()
 
-	config := models.DataSourceConfig{
-		URL: server.URL,
-	}
-	fetcher := NewTraefikServiceFetcher(config)
-
-	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
-	defer cancel()
+	fetcher := NewTraefikServiceFetcher(models.DataSourceConfig{URL: server.URL})
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
 
 	_, err := fetcher.FetchServices(ctx)
-	if err == nil {
-		t.Log("Expected error due to context timeout, but got success")
+	if !errors.Is(err, context.Canceled) {
+		t.Errorf("error = %v, want context.Canceled", err)
+	}
+	if n := reached.Load(); n != 0 {
+		t.Errorf("server reached %d times after the caller gave up, want 0", n)
 	}
 }
 
@@ -587,9 +592,9 @@ func TestProcessTraefikService(t *testing.T) {
 		{
 			name: "mirroring service",
 			service: models.TraefikService{
-				Name:       "mirror@file",
-				Provider:   "file",
-				Mirroring:  newMirroring("mirror1", 10, "main-service"),
+				Name:      "mirror@file",
+				Provider:  "file",
+				Mirroring: newMirroring("mirror1", 10, "main-service"),
 			},
 			wantNil:  false,
 			wantType: string(models.MirroringType),
@@ -640,38 +645,57 @@ func TestProcessTraefikService(t *testing.T) {
 	}
 }
 
-// TestTraefikServiceFetcher_FallbackURLs tests fallback URL handling
-func TestTraefikServiceFetcher_FallbackURLs(t *testing.T) {
-	// Create a server that will respond successfully
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.URL.Path {
-		case "/api/http/services":
-			json.NewEncoder(w).Encode([]models.TraefikService{})
-		case "/api/tcp/services":
-			json.NewEncoder(w).Encode([]interface{}{})
-		case "/api/udp/services":
-			json.NewEncoder(w).Encode([]interface{}{})
-		default:
-			http.NotFound(w, r)
-		}
-	}))
-	defer server.Close()
+// hostRecorder answers every request with 503 and records the hosts asked.
+type hostRecorder struct {
+	mu    sync.Mutex
+	hosts map[string]bool
+}
 
-	// Use a bad URL as primary, but the test server URL should work
-	// In a real scenario, this would test fallback behavior
-	config := models.DataSourceConfig{
-		URL: server.URL, // Using the working URL directly for this test
+func (h *hostRecorder) RoundTrip(r *http.Request) (*http.Response, error) {
+	h.mu.Lock()
+	h.hosts[r.URL.Host] = true
+	h.mu.Unlock()
+	return &http.Response{
+		StatusCode: http.StatusServiceUnavailable,
+		Body:       io.NopCloser(strings.NewReader("")),
+		Request:    r,
+	}, nil
+}
+
+// TestTraefikFetchers_StayOnTheConfiguredSource checks that a failing Traefik
+// source is reported as failing, and that no other address is tried in its place.
+func TestTraefikFetchers_StayOnTheConfiguredSource(t *testing.T) {
+	config := models.DataSourceConfig{Type: models.TraefikAPI, URL: "http://edge.test:8080"}
+	tests := []struct {
+		name    string
+		wantErr string
+		fetch   func(*http.Client) error
+	}{
+		{"services", "unexpected status code: 503", func(c *http.Client) error {
+			f := NewTraefikServiceFetcher(config)
+			f.httpClient = c
+			_, err := f.FetchServices(context.Background())
+			return err
+		}},
+		// Both critical endpoints fail; they are named in a fixed order.
+		{"resources", "critical endpoints failed: http_routers: unexpected status code: 503; version: unexpected status code: 503", func(c *http.Client) error {
+			f := NewTraefikFetcher(config)
+			f.httpClient = c
+			_, err := f.FetchResources(context.Background())
+			return err
+		}},
 	}
-	fetcher := NewTraefikServiceFetcher(config)
-
-	ctx := context.Background()
-	services, err := fetcher.FetchServices(ctx)
-	if err != nil {
-		t.Fatalf("FetchServices() error = %v", err)
-	}
-
-	if services == nil {
-		t.Fatal("expected non-nil services")
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := &hostRecorder{hosts: map[string]bool{}}
+			err := tt.fetch(&http.Client{Transport: rec})
+			if err == nil || !strings.Contains(err.Error(), config.URL) || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("error = %v, want one naming %s and saying %q", err, config.URL, tt.wantErr)
+			}
+			if len(rec.hosts) != 1 || !rec.hosts["edge.test:8080"] {
+				t.Errorf("hosts asked = %v, want only edge.test:8080", rec.hosts)
+			}
+		})
 	}
 }
 
@@ -794,5 +818,350 @@ func TestTraefikServiceFetcher_UDPNotSupported(t *testing.T) {
 
 	if services == nil {
 		t.Fatal("expected non-nil services")
+	}
+}
+
+// manyNames are enough names that a list built from map order would come out
+// of order on almost every run.
+var manyNames = []string{"golf", "alpha", "kilo", "echo", "charlie", "india", "bravo", "juliet", "delta", "hotel", "foxtrot"}
+
+func serviceIDs(collection *models.ServiceCollection) []string {
+	ids := make([]string, 0, len(collection.Services))
+	for _, s := range collection.Services {
+		ids = append(ids, s.ID)
+	}
+	return ids
+}
+
+// TestServiceFetchersListServicesInNameOrder checks that a services answer
+// sent as a map, where Go gives no order, always comes back sorted by name.
+func TestServiceFetchersListServicesInNameOrder(t *testing.T) {
+	sorted := append([]string(nil), manyNames...)
+	slices.Sort(sorted)
+
+	asMap := func(entry func(name string) interface{}) map[string]interface{} {
+		out := make(map[string]interface{}, len(manyNames))
+		for _, name := range manyNames {
+			out[name] = entry(name)
+		}
+		return out
+	}
+	loadBalancer := func(string) interface{} {
+		return map[string]interface{}{"loadBalancer": map[string]interface{}{"servers": []interface{}{map[string]interface{}{"url": "http://10.0.0.1"}}}}
+	}
+
+	tests := []struct {
+		name   string
+		source models.DataSourceType
+		paths  map[string]interface{}
+		want   []string
+	}{
+		{
+			name:   "Pangolin",
+			source: models.PangolinAPI,
+			paths: map[string]interface{}{
+				"/traefik-config": map[string]interface{}{"http": map[string]interface{}{"services": asMap(loadBalancer)}},
+			},
+			want: sorted,
+		},
+		{
+			name:   "Traefik HTTP services",
+			source: models.TraefikAPI,
+			paths:  map[string]interface{}{"/api/http/services": asMap(loadBalancer)},
+			want:   sorted,
+		},
+		{
+			name:   "Traefik TCP services",
+			source: models.TraefikAPI,
+			paths: map[string]interface{}{
+				"/api/http/services": []interface{}{},
+				"/api/tcp/services":  asMap(loadBalancer),
+			},
+			want: sorted,
+		},
+		{
+			name:   "Traefik UDP services",
+			source: models.TraefikAPI,
+			paths: map[string]interface{}{
+				"/api/http/services": []interface{}{},
+				"/api/udp/services":  asMap(loadBalancer),
+			},
+			want: sorted,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, ok := tt.paths[r.URL.Path]
+				if !ok {
+					http.NotFound(w, r)
+					return
+				}
+				_ = json.NewEncoder(w).Encode(body)
+			}))
+			defer server.Close()
+
+			fetcher, err := NewServiceFetcher(models.DataSourceConfig{Type: tt.source, URL: server.URL})
+			if err != nil {
+				t.Fatalf("NewServiceFetcher: %v", err)
+			}
+			// Several reads, because one read of a map can happen to come
+			// out in order.
+			for range 5 {
+				got, err := fetcher.FetchServices(context.Background())
+				if err != nil {
+					t.Fatalf("FetchServices: %v", err)
+				}
+				if ids := serviceIDs(got); strings.Join(ids, ",") != strings.Join(tt.want, ",") {
+					t.Fatalf("services = %v, want %v", ids, tt.want)
+				}
+			}
+		})
+	}
+}
+
+// TestTraefikServiceFetcher_Layer4Services covers how a TCP or UDP services
+// answer becomes services, and what a missing or failing endpoint does.
+func TestTraefikServiceFetcher_Layer4Services(t *testing.T) {
+	httpService := []interface{}{map[string]interface{}{
+		"name": "web@docker", "provider": "docker",
+		"loadBalancer": map[string]interface{}{"servers": []interface{}{map[string]interface{}{"url": "http://10.0.0.1"}}},
+	}}
+
+	tests := []struct {
+		name       string
+		tcp        func(w http.ResponseWriter)
+		wantIDs    []string
+		wantConfig map[string]string
+	}{
+		{
+			name:    "a Traefik without the endpoint has none",
+			tcp:     func(w http.ResponseWriter) { w.WriteHeader(http.StatusNotFound) },
+			wantIDs: []string{"web@docker"},
+		},
+		{
+			name:    "a failing endpoint leaves the HTTP services",
+			tcp:     func(w http.ResponseWriter) { w.WriteHeader(http.StatusBadGateway) },
+			wantIDs: []string{"web@docker"},
+		},
+		{
+			name:    "an answer that is not JSON leaves the HTTP services",
+			tcp:     func(w http.ResponseWriter) { _, _ = io.WriteString(w, "not json") },
+			wantIDs: []string{"web@docker"},
+		},
+		{
+			name: "entries without a name are numbered, internal ones are left out",
+			tcp: func(w http.ResponseWriter) {
+				_ = json.NewEncoder(w).Encode([]interface{}{
+					map[string]interface{}{"provider": "internal", "name": "api@internal"},
+					map[string]interface{}{"provider": "file", "weighted": map[string]interface{}{"services": []interface{}{}}},
+				})
+			},
+			wantIDs: []string{"web@docker", "tcp-service-1"},
+			wantConfig: map[string]string{
+				"tcp-service-1": `{"provider":"file","weighted":{"services":[]}}`,
+			},
+		},
+		{
+			name: "a load balancer entry keeps only its load balancer settings",
+			tcp: func(w http.ResponseWriter) {
+				_ = json.NewEncoder(w).Encode(map[string]interface{}{
+					"db@file": map[string]interface{}{"provider": "file", "loadBalancer": map[string]interface{}{"servers": []interface{}{map[string]interface{}{"address": "db:5432"}}}},
+				})
+			},
+			wantIDs: []string{"web@docker", "db@file"},
+			wantConfig: map[string]string{
+				"db@file": `{"servers":[{"address":"db:5432"}]}`,
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/http/services":
+					_ = json.NewEncoder(w).Encode(httpService)
+				case "/api/tcp/services":
+					tt.tcp(w)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+
+			got, err := NewTraefikServiceFetcher(models.DataSourceConfig{URL: server.URL}).FetchServices(context.Background())
+			if err != nil {
+				t.Fatalf("FetchServices: %v", err)
+			}
+			if ids := serviceIDs(got); strings.Join(ids, ",") != strings.Join(tt.wantIDs, ",") {
+				t.Fatalf("services = %v, want %v", ids, tt.wantIDs)
+			}
+			for _, s := range got.Services {
+				want, ok := tt.wantConfig[s.ID]
+				if !ok {
+					continue
+				}
+				if s.Config != want {
+					t.Errorf("%s config = %s, want %s", s.ID, s.Config, want)
+				}
+				if s.Type != string(models.LoadBalancerType) {
+					t.Errorf("%s type = %s, want loadBalancer", s.ID, s.Type)
+				}
+			}
+		})
+	}
+}
+
+// TestProcessTraefikServiceKeepsEachSetting checks that every setting a
+// Traefik service carries is kept in the stored configuration, for each
+// service type.
+func TestProcessTraefikServiceKeepsEachSetting(t *testing.T) {
+	tests := []struct {
+		name     string
+		service  string
+		wantType string
+		wantKeys []string
+	}{
+		{
+			name:     "load balancer",
+			service:  `{"name":"lb","loadBalancer":{"servers":[{"url":"http://a"}],"passHostHeader":true,"sticky":{"cookie":{}},"healthCheck":{"path":"/health"}}}`,
+			wantType: "loadBalancer",
+			wantKeys: []string{"healthCheck", "passHostHeader", "servers", "sticky"},
+		},
+		{
+			name:     "weighted",
+			service:  `{"name":"w","weighted":{"services":[{"name":"a","weight":1}],"sticky":{"cookie":{}},"healthCheck":{}}}`,
+			wantType: "weighted",
+			wantKeys: []string{"healthCheck", "services", "sticky"},
+		},
+		{
+			name:     "mirroring",
+			service:  `{"name":"m","mirroring":{"service":"a","mirrors":[{"name":"b","percent":10}],"maxBodySize":1024,"mirrorBody":true,"healthCheck":{}}}`,
+			wantType: "mirroring",
+			wantKeys: []string{"healthCheck", "maxBodySize", "mirrorBody", "mirrors", "service"},
+		},
+		{
+			name:     "failover",
+			service:  `{"name":"f","failover":{"service":"a","fallback":"b","healthCheck":{}}}`,
+			wantType: "failover",
+			wantKeys: []string{"fallback", "healthCheck", "service"},
+		},
+		{
+			name:     "no settings",
+			service:  `{"name":"bare"}`,
+			wantType: "loadBalancer",
+			wantKeys: []string{},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var in models.TraefikService
+			if err := json.Unmarshal([]byte(tt.service), &in); err != nil {
+				t.Fatalf("decoding the service: %v", err)
+			}
+			got := processTraefikService(in)
+			if got == nil {
+				t.Fatal("processTraefikService() = nil")
+			}
+			if got.Type != tt.wantType {
+				t.Errorf("type = %q, want %q", got.Type, tt.wantType)
+			}
+			var config map[string]interface{}
+			if err := json.Unmarshal([]byte(got.Config), &config); err != nil {
+				t.Fatalf("config %q: %v", got.Config, err)
+			}
+			keys := make([]string, 0, len(config))
+			for key := range config {
+				keys = append(keys, key)
+			}
+			slices.Sort(keys)
+			if !slices.Equal(keys, tt.wantKeys) {
+				t.Errorf("config keys = %v, want %v", keys, tt.wantKeys)
+			}
+		})
+	}
+}
+
+// TestPangolinServiceFetcherReadsEachType checks that Pangolin services of
+// each type are stored with that type's settings.
+func TestPangolinServiceFetcherReadsEachType(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"http":{"services":{
+			"f-svc":{"failover":{"service":"a","fallback":"b"}},
+			"m-svc":{"mirroring":{"service":"a","mirrors":[]}},
+			"w-svc":{"weighted":{"services":[{"name":"a","weight":1}]}}
+		}}}`))
+	}))
+	defer server.Close()
+
+	got, err := NewPangolinServiceFetcher(models.DataSourceConfig{URL: server.URL}).FetchServices(context.Background())
+	if err != nil {
+		t.Fatalf("FetchServices() error = %v", err)
+	}
+	want := map[string]struct{ typ, key string }{
+		"f-svc": {"failover", "fallback"},
+		"m-svc": {"mirroring", "mirrors"},
+		"w-svc": {"weighted", "services"},
+	}
+	if len(got.Services) != len(want) {
+		t.Fatalf("services = %+v, want %d", got.Services, len(want))
+	}
+	for _, service := range got.Services {
+		w := want[service.ID]
+		if service.Type != w.typ || !strings.Contains(service.Config, `"`+w.key+`"`) {
+			t.Errorf("service %s = %s %s, want %s with %s", service.ID, service.Type, service.Config, w.typ, w.key)
+		}
+	}
+}
+
+// TestServiceFetcherReadFailures checks how each way of failing to read the
+// services is reported, from Pangolin and from Traefik.
+func TestServiceFetcherReadFailures(t *testing.T) {
+	tests := []struct {
+		name    string
+		status  int
+		body    string
+		url     func(t *testing.T, served string) string
+		wantErr string
+	}{
+		{name: "a body past the limit", status: http.StatusOK, body: strings.Repeat(" ", maxUpstreamResponse+1), wantErr: "failed to read response"},
+		{name: "a body that is not JSON", status: http.StatusOK, body: `not json`, wantErr: "failed to parse"},
+		{name: "an address that is not one", url: func(*testing.T, string) string { return "http://bad host" }, wantErr: "failed to create request"},
+		{name: "a source that cannot be reached", url: func(t *testing.T, _ string) string { return unreachableURL(t) }, wantErr: "HTTP request failed"},
+	}
+	fetchers := []struct {
+		name  string
+		fetch func(url string) error
+	}{
+		{"pangolin", func(url string) error {
+			_, err := NewPangolinServiceFetcher(models.DataSourceConfig{URL: url}).FetchServices(context.Background())
+			return err
+		}},
+		{"traefik", func(url string) error {
+			config := models.DataSourceConfig{URL: url}
+			config.BasicAuth.Username = "admin"
+			_, err := NewTraefikServiceFetcher(config).FetchServices(context.Background())
+			return err
+		}},
+	}
+	for _, fetcher := range fetchers {
+		for _, tt := range tests {
+			t.Run(fetcher.name+"/"+tt.name, func(t *testing.T) {
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.WriteHeader(tt.status)
+					_, _ = w.Write([]byte(tt.body))
+				}))
+				defer server.Close()
+				url := server.URL
+				if tt.url != nil {
+					url = tt.url(t, server.URL)
+				}
+				if err := fetcher.fetch(url); err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("FetchServices() error = %v, want one naming %q", err, tt.wantErr)
+				}
+			})
+		}
 	}
 }

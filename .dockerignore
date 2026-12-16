@@ -1,0 +1,48 @@
+# Version control
+.git
+.gitattributes
+.gitignore
+.github
+
+# Node
+ui/node_modules
+ui/dist
+node_modules
+
+# Build output
+middleware-manager
+*.test
+*.out
+coverage.out
+
+# Test data and artefacts
+testdata
+ui/e2e
+ui/test-results
+ui/playwright-report
+ui/blob-report
+
+# Local state
+*.db
+*.db-shm
+*.db-wal
+*.log
+/data
+/conf
+
+# Environment
+.env
+.env.*
+!.env.example
+
+# Editors
+.idea
+.vscode
+*.swp
+*.swo
+
+# Repository documentation (not needed in the image)
+README.md
+CHANGELOG.md
+SECURITY.md
+LICENSE

@@ -4,9 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
-	"log"
+	"log/slog"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -69,19 +70,18 @@ func (f *PluginFetcher) fetchPluginsInternal(ctx context.Context) ([]models.Plug
 		}
 	}
 
-	log.Println("Fetching plugins from Traefik API...")
-
-	// Get middlewares to find plugin-based middlewares
+	// The middlewares are where the plugins are found, so without them there
+	// is no answer. Reporting an empty list instead would tell the caller no
+	// plugin is in use, and stop it falling back to the local configuration.
 	middlewares, err := f.fetchMiddlewares(ctx)
 	if err != nil {
-		log.Printf("Warning: Failed to fetch middlewares for plugin detection: %v", err)
-		middlewares = []models.TraefikMiddleware{}
+		return nil, fmt.Errorf("failed to fetch middlewares for plugin detection: %w", err)
 	}
 
 	// Get overview for plugin status
 	overview, err := f.fetchOverview(ctx)
 	if err != nil {
-		log.Printf("Warning: Failed to fetch overview for plugin status: %v", err)
+		slog.Debug("traefik overview not read; plugin load status is left unknown", slog.String("error", err.Error()))
 	}
 
 	// Build plugin responses from middleware data
@@ -96,7 +96,7 @@ func (f *PluginFetcher) fetchPluginsInternal(ctx context.Context) ([]models.Plug
 	f.lastFetch = time.Now()
 	f.lastFetchMu.Unlock()
 
-	log.Printf("Fetched %d plugins from Traefik API", len(plugins))
+	slog.Debug("plugins read from traefik", slog.Int("plugins", len(plugins)))
 	return plugins, nil
 }
 
@@ -123,7 +123,7 @@ func (f *PluginFetcher) fetchMiddlewares(ctx context.Context) ([]models.TraefikM
 		return nil, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 10*1024*1024))
+	body, err := readUpstreamBody(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}
@@ -157,7 +157,7 @@ func (f *PluginFetcher) fetchOverview(ctx context.Context) (*models.TraefikPlugi
 		return nil, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
 	}
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1*1024*1024))
+	body, err := readUpstreamBody(resp.Body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read response: %w", err)
 	}
@@ -286,8 +286,8 @@ func (f *PluginFetcher) buildPluginResponses(middlewares []models.TraefikMiddlew
 
 	// Convert map to slice
 	plugins := make([]models.PluginResponse, 0, len(pluginMap))
-	for _, plugin := range pluginMap {
-		plugins = append(plugins, *plugin)
+	for _, name := range slices.Sorted(maps.Keys(pluginMap)) {
+		plugins = append(plugins, *pluginMap[name])
 	}
 
 	return plugins
@@ -326,7 +326,9 @@ func extractPluginName(mw models.TraefikMiddleware) string {
 	if mw.Config != nil {
 		// Check for plugin config structure: {"plugin": {"pluginName": {...}}}
 		if pluginConfig, ok := mw.Config["plugin"].(map[string]interface{}); ok {
-			for name := range pluginConfig {
+			// A middleware names one plugin; should it name more, the first
+			// by name is taken so the answer does not change between reads.
+			for _, name := range slices.Sorted(maps.Keys(pluginConfig)) {
 				return name
 			}
 		}
@@ -349,8 +351,8 @@ func extractPluginName(mw models.TraefikMiddleware) string {
 func extractModuleName(mw models.TraefikMiddleware, fallback string) string {
 	if mw.Config != nil {
 		if pluginConfig, ok := mw.Config["plugin"].(map[string]interface{}); ok {
-			for _, config := range pluginConfig {
-				if configMap, ok := config.(map[string]interface{}); ok {
+			for _, key := range slices.Sorted(maps.Keys(pluginConfig)) {
+				if configMap, ok := pluginConfig[key].(map[string]interface{}); ok {
 					if moduleName, ok := configMap["moduleName"].(string); ok {
 						return moduleName
 					}
@@ -365,8 +367,8 @@ func extractModuleName(mw models.TraefikMiddleware, fallback string) string {
 func extractVersion(mw models.TraefikMiddleware) string {
 	if mw.Config != nil {
 		if pluginConfig, ok := mw.Config["plugin"].(map[string]interface{}); ok {
-			for _, config := range pluginConfig {
-				if configMap, ok := config.(map[string]interface{}); ok {
+			for _, key := range slices.Sorted(maps.Keys(pluginConfig)) {
+				if configMap, ok := pluginConfig[key].(map[string]interface{}); ok {
 					if version, ok := configMap["version"].(string); ok {
 						return version
 					}
@@ -377,124 +379,9 @@ func extractVersion(mw models.TraefikMiddleware) string {
 	return ""
 }
 
-// GetCachedPlugins returns cached plugins without fetching
-func (f *PluginFetcher) GetCachedPlugins() []models.PluginResponse {
-	f.cachedPluginsMu.RLock()
-	defer f.cachedPluginsMu.RUnlock()
-	return f.cachedPlugins
-}
-
 // InvalidateCache clears the cached plugins
 func (f *PluginFetcher) InvalidateCache() {
 	f.cachedPluginsMu.Lock()
 	f.cachedPlugins = nil
 	f.cachedPluginsMu.Unlock()
-}
-
-// CataloguePlugin represents a plugin from the Traefik plugin catalogue
-type CataloguePlugin struct {
-	ID           string   `json:"id"`
-	Name         string   `json:"name"`
-	DisplayName  string   `json:"displayName"`
-	Author       string   `json:"author"`
-	Type         string   `json:"type"`
-	Import       string   `json:"import"`
-	Summary      string   `json:"summary"`
-	IconURL      string   `json:"iconUrl,omitempty"`
-	BannerURL    string   `json:"bannerUrl,omitempty"`
-	Readme       string   `json:"readme,omitempty"`
-	LatestVersion string  `json:"latestVersion"`
-	Versions     []string `json:"versions,omitempty"`
-	Stars        int      `json:"stars"`
-	Snippet      struct {
-		YAML       string `json:"yaml,omitempty"`
-		TOML       string `json:"toml,omitempty"`
-		Kubernetes string `json:"kubernetes,omitempty"`
-	} `json:"snippet,omitempty"`
-	CreatedAt string `json:"createdAt,omitempty"`
-}
-
-// CatalogueResponse represents the response from plugins.traefik.io
-type CatalogueResponse struct {
-	Plugins []CataloguePlugin `json:"plugins"`
-}
-
-// FetchPluginCatalogue fetches the full plugin catalogue from plugins.traefik.io
-func FetchPluginCatalogue(ctx context.Context) ([]CataloguePlugin, error) {
-	client := GetHTTPClient()
-
-	// Use the direct API endpoint to get all plugins
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://plugins.traefik.io/api/services/plugins", nil)
-	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
-	}
-
-	req.Header.Set("User-Agent", "MiddlewareManager/1.0")
-	req.Header.Set("Accept", "application/json")
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("failed to fetch plugin catalogue: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("plugin catalogue returned status %d", resp.StatusCode)
-	}
-
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 50*1024*1024)) // 50MB limit
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
-	}
-
-	var allPlugins []CataloguePlugin
-	if err := json.Unmarshal(body, &allPlugins); err != nil {
-		return nil, fmt.Errorf("failed to parse plugin data: %w", err)
-	}
-
-	// Filter to only include middleware plugins
-	var middlewarePlugins []CataloguePlugin
-	for _, p := range allPlugins {
-		if p.Type == "middleware" {
-			middlewarePlugins = append(middlewarePlugins, p)
-		}
-	}
-
-	log.Printf("Fetched %d middleware plugins from Traefik plugin catalogue (total: %d)", len(middlewarePlugins), len(allPlugins))
-	return middlewarePlugins, nil
-}
-
-// parseNextDataPlugins extracts plugin data from Next.js __NEXT_DATA__ script tag
-func parseNextDataPlugins(html string) ([]CataloguePlugin, error) {
-	// Find the __NEXT_DATA__ script tag
-	startMarker := `<script id="__NEXT_DATA__" type="application/json">`
-	endMarker := `</script>`
-
-	startIdx := strings.Index(html, startMarker)
-	if startIdx == -1 {
-		return nil, fmt.Errorf("__NEXT_DATA__ script not found")
-	}
-	startIdx += len(startMarker)
-
-	endIdx := strings.Index(html[startIdx:], endMarker)
-	if endIdx == -1 {
-		return nil, fmt.Errorf("__NEXT_DATA__ script end not found")
-	}
-
-	jsonData := html[startIdx : startIdx+endIdx]
-
-	// Parse the JSON structure
-	var nextData struct {
-		Props struct {
-			PageProps struct {
-				Plugins []CataloguePlugin `json:"plugins"`
-			} `json:"pageProps"`
-		} `json:"props"`
-	}
-
-	if err := json.Unmarshal([]byte(jsonData), &nextData); err != nil {
-		return nil, fmt.Errorf("failed to parse JSON: %w", err)
-	}
-
-	return nextData.Props.PageProps.Plugins, nil
 }

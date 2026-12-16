@@ -1,0 +1,313 @@
+package services
+
+import (
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"sort"
+	"strings"
+
+	"github.com/hhftechnology/middleware-manager/internal/logging"
+	"github.com/hhftechnology/middleware-manager/util"
+)
+
+// applyResourceOverrides applies middleware assignments and other overrides to
+// routers. owned, in standalone mode, names the router this service built for
+// a resource; that router's priority was set when it was built.
+func (cp *ConfigProxy) applyResourceOverrides(config *ProxiedTraefikConfig, state *mergeState, resources []*resourceData, mtlsCfg *mtlsConfigData, securityCfg *securityConfigData, owned map[string]string) {
+	for _, resource := range resources {
+		var routerKey string
+		var router map[string]interface{}
+		ownRouter := false
+		if name, ok := owned[resource.ID]; ok {
+			if r, ok := config.HTTP.Routers[name].(map[string]interface{}); ok {
+				routerKey, router, ownRouter = name, r, true
+			}
+		}
+
+		// In standalone mode a resource's only router is the one built for
+		// it. Looking further, by host, would find another resource's copy
+		// and put this resource's settings on it.
+		if owned != nil && !ownRouter {
+			continue
+		}
+
+		// First try to find router by pangolin_router_id (direct match)
+		if routerKey == "" {
+			routerKey, router = cp.findRouterByPangolinID(config.HTTP.Routers, resource.PangolinRouterID)
+		}
+
+		// Fall back to host matching if no direct match found
+		if routerKey == "" {
+			routerKey, router = cp.findMatchingRouter(config.HTTP.Routers, resource.Host)
+		}
+
+		if routerKey == "" {
+			// No matching router found, might need to create one
+			slog.Debug("no router in the configuration matches the resource", slog.String("resource", resource.ID),
+				slog.String("router", resource.PangolinRouterID), slog.String("host", resource.Host))
+			continue
+		}
+
+		// Build middleware list (mTLS first, then secure headers, then custom headers, then assigned)
+		newMiddlewares := cp.applyRouterTLS(config, state, resource, routerKey, router, mtlsCfg, securityCfg != nil && securityCfg.PostQuantumOnly)
+
+		// Add secure headers middleware if enabled for this resource
+		if resource.SecureHeadersEnabled && securityCfg != nil && securityCfg.SecureHeadersEnabled {
+			if name, entry := secureHeadersMiddleware(resource, securityCfg); entry != nil &&
+				state.add(config.HTTP.Middlewares, objectKindMiddleware, name, resource.ID, entry) {
+				newMiddlewares = append(newMiddlewares, name)
+			}
+		}
+
+		// Add custom headers middleware if configured
+		if resource.CustomHeaders != "" && resource.CustomHeaders != "{}" && resource.CustomHeaders != "null" {
+			var headersMap map[string]string
+			if err := json.Unmarshal([]byte(resource.CustomHeaders), &headersMap); err == nil && len(headersMap) > 0 {
+				middlewareName := util.TraefikObjectName(fmt.Sprintf("%s-customheaders", resource.ID))
+				entry := map[string]interface{}{
+					"headers": map[string]interface{}{"customRequestHeaders": headersMap},
+				}
+				if state.add(config.HTTP.Middlewares, objectKindMiddleware, middlewareName, resource.ID, entry) {
+					newMiddlewares = append(newMiddlewares, middlewareName)
+				}
+			}
+		}
+
+		// Build a combined list of internal + external middlewares sorted by priority
+		var allAssigned []assignedMiddleware
+		for _, mw := range resource.Middlewares {
+			// The router must name the middleware the way the configuration
+			// declares it, which is the sanitised id. Naming it by its display
+			// name is what left a chain built in the UI pointing at nothing.
+			objectName := util.TraefikObjectName(mw.ID)
+			if objectName == "" {
+				notice(&cp.notices, "assigned-name:"+resource.ID+":"+mw.ID,
+					"an assigned middleware is left off the router because its id has no character Traefik accepts in a name; recreate the middleware",
+					slog.String("resource", resource.ID), slog.String("middleware", mw.Name), slog.String("middleware_id", mw.ID))
+				continue
+			}
+			if state.isRefused(objectName) {
+				// The upstream owns this name; attaching it would run the
+				// upstream's middleware in place of the one assigned.
+				continue
+			}
+			allAssigned = append(allAssigned, assignedMiddleware{Name: objectName, Priority: mw.Priority})
+		}
+		for _, ext := range resource.ExternalMiddlewares {
+			allAssigned = append(allAssigned, assignedMiddleware{Name: ext.Name, Priority: ext.Priority, External: true})
+		}
+		sortAssigned(allAssigned)
+
+		// Add all assigned middlewares (internal by ID, external by name)
+		for _, entry := range allAssigned {
+			newMiddlewares = append(newMiddlewares, entry.Name)
+		}
+
+		// Get existing middlewares from router
+		existingMiddlewares := cp.getRouterMiddlewares(router)
+
+		// Merge middlewares (MW-manager additions first, then existing)
+		finalMiddlewares := newMiddlewares
+		for _, em := range existingMiddlewares {
+			// Avoid duplicates
+			found := false
+			for _, nm := range newMiddlewares {
+				if em == nm {
+					found = true
+					break
+				}
+			}
+			if !found {
+				finalMiddlewares = append(finalMiddlewares, em)
+			}
+		}
+
+		// Update router
+		if len(finalMiddlewares) > 0 {
+			router["middlewares"] = finalMiddlewares
+		}
+
+		// A priority the operator chose wins over the upstream's. Any other
+		// stored value is a copy of the upstream's and may be out of date.
+		if resource.RouterPriorityManual && !ownRouter {
+			router["priority"] = resource.RouterPriority
+		}
+
+		// Update custom service if configured
+		if resource.CustomServiceID.Valid && resource.CustomServiceID.String != "" && !state.isRefused(resource.CustomServiceID.String) {
+			router["service"] = resource.CustomServiceID.String
+		}
+
+		config.HTTP.Routers[routerKey] = router
+
+		slog.Debug("applied the resource's settings to its router", slog.String("router", routerKey), slog.String("resource", resource.ID))
+	}
+}
+
+// resourceMTLSMiddleware builds a resource's mtlswhitelist middleware.
+func resourceMTLSMiddleware(resource *resourceData, mtlsCfg *mtlsConfigData, notices *logging.Notices) (string, map[string]interface{}) {
+
+	pluginConfig := map[string]interface{}{
+		"caFiles": []string{mtlsCfg.CACertPath},
+	}
+
+	if len(mtlsCfg.Rules) > 0 {
+		pluginConfig["rules"] = append([]interface{}{}, mtlsCfg.Rules...)
+	}
+	if len(mtlsCfg.RequestHeaders) > 0 {
+		pluginConfig["requestHeaders"] = mtlsCfg.RequestHeaders
+	}
+	if mtlsCfg.RejectMessage != "" || mtlsCfg.RejectCode > 0 {
+		code := mtlsCfg.RejectCode
+		if code == 0 {
+			code = 403
+		}
+		entry := map[string]interface{}{
+			"code": code,
+		}
+		if mtlsCfg.RejectMessage != "" {
+			entry["message"] = mtlsCfg.RejectMessage
+		}
+		pluginConfig["rejectMessage"] = entry
+	}
+	if mtlsCfg.RefreshInterval != "" {
+		pluginConfig["refreshInterval"] = mtlsCfg.RefreshInterval
+	}
+
+	// Resource-level overrides
+	if resource.MTLSRules.Valid && strings.TrimSpace(resource.MTLSRules.String) != "" {
+		// An empty list is what the screen saves when the rules field is left
+		// blank, which means "use the shared rules".
+		var rules []interface{}
+		if err := json.Unmarshal([]byte(resource.MTLSRules.String), &rules); err == nil {
+			if len(rules) > 0 {
+				pluginConfig["rules"] = rules
+			}
+		} else {
+			notice(notices, "mtls-rules:"+resource.ID, "the resource's mTLS rules are not valid JSON, so they are left out; save them again in the mTLS settings",
+				slog.String("resource", resource.ID), slog.String("error", err.Error()))
+		}
+	}
+
+	if resource.MTLSRequestHdrs.Valid && strings.TrimSpace(resource.MTLSRequestHdrs.String) != "" {
+		var headers map[string]string
+		if err := json.Unmarshal([]byte(resource.MTLSRequestHdrs.String), &headers); err == nil && len(headers) > 0 {
+			pluginConfig["requestHeaders"] = headers
+		} else if err != nil {
+			notice(notices, "mtls-headers:"+resource.ID, "the resource's mTLS request headers are not valid JSON, so they are left out; save them again in the mTLS settings",
+				slog.String("resource", resource.ID), slog.String("error", err.Error()))
+		}
+	}
+
+	// Reject message + code
+	if (resource.MTLSRejectMsg.Valid && strings.TrimSpace(resource.MTLSRejectMsg.String) != "") || resource.MTLSRejectCode.Valid {
+		code := mtlsCfg.RejectCode
+		if resource.MTLSRejectCode.Valid {
+			code = int(resource.MTLSRejectCode.Int64)
+		}
+		if code == 0 {
+			code = 403
+		}
+		entry := map[string]interface{}{
+			"code": code,
+		}
+		// A blank message of the resource's own keeps the shared one.
+		if resource.MTLSRejectMsg.Valid && strings.TrimSpace(resource.MTLSRejectMsg.String) != "" {
+			entry["message"] = resource.MTLSRejectMsg.String
+		} else if mtlsCfg.RejectMessage != "" {
+			entry["message"] = mtlsCfg.RejectMessage
+		}
+		pluginConfig["rejectMessage"] = entry
+	}
+
+	if resource.MTLSRefresh.Valid && strings.TrimSpace(resource.MTLSRefresh.String) != "" {
+		pluginConfig["refreshInterval"] = resource.MTLSRefresh.String
+	}
+
+	if resource.MTLSExternal.Valid && strings.TrimSpace(resource.MTLSExternal.String) != "" {
+		var external map[string]interface{}
+		if err := json.Unmarshal([]byte(resource.MTLSExternal.String), &external); err == nil {
+			pluginConfig["externalData"] = external
+		} else {
+			notice(notices, "mtls-external:"+resource.ID, "the resource's mTLS external data is not valid JSON, so it is left out; save it again in the mTLS settings",
+				slog.String("resource", resource.ID), slog.String("error", err.Error()))
+		}
+	}
+
+	middlewareName := util.TraefikObjectName(fmt.Sprintf("%s-mtlsauth", resource.ID))
+	return middlewareName, map[string]interface{}{
+		"plugin": map[string]interface{}{
+			"mtlswhitelist": pluginConfig,
+		},
+	}
+}
+
+// secureHeadersMiddleware builds a resource's secure headers middleware, or
+// returns a nil entry when no header is configured.
+func secureHeadersMiddleware(resource *resourceData, securityCfg *securityConfigData) (string, map[string]interface{}) {
+
+	customResponseHeaders := make(map[string]string)
+
+	// Only add headers that have values configured
+	if securityCfg.SecureHeaders.XContentTypeOptions != "" {
+		customResponseHeaders["X-Content-Type-Options"] = securityCfg.SecureHeaders.XContentTypeOptions
+	}
+	if securityCfg.SecureHeaders.XFrameOptions != "" {
+		customResponseHeaders["X-Frame-Options"] = securityCfg.SecureHeaders.XFrameOptions
+	}
+	if securityCfg.SecureHeaders.XXSSProtection != "" {
+		customResponseHeaders["X-XSS-Protection"] = securityCfg.SecureHeaders.XXSSProtection
+	}
+	if securityCfg.SecureHeaders.HSTS != "" {
+		customResponseHeaders["Strict-Transport-Security"] = securityCfg.SecureHeaders.HSTS
+	}
+	if securityCfg.SecureHeaders.ReferrerPolicy != "" {
+		customResponseHeaders["Referrer-Policy"] = securityCfg.SecureHeaders.ReferrerPolicy
+	}
+	if securityCfg.SecureHeaders.CSP != "" {
+		customResponseHeaders["Content-Security-Policy"] = securityCfg.SecureHeaders.CSP
+	}
+	if securityCfg.SecureHeaders.PermissionsPolicy != "" {
+		customResponseHeaders["Permissions-Policy"] = securityCfg.SecureHeaders.PermissionsPolicy
+	}
+
+	// Skip if no headers configured
+	if len(customResponseHeaders) == 0 {
+		return "", nil
+	}
+
+	middlewareName := util.TraefikObjectName(fmt.Sprintf("%s-secureheaders", resource.ID))
+	return middlewareName, map[string]interface{}{
+		"headers": map[string]interface{}{
+			"customResponseHeaders": customResponseHeaders,
+		},
+	}
+}
+
+// assignedMiddleware is a middleware assigned to a resource, made here or
+// named from another provider (External).
+type assignedMiddleware struct {
+	Name     string
+	Priority int
+	External bool
+}
+
+// sortAssigned puts a resource's assigned middlewares in the order they run:
+// the highest priority first. Equal priorities used to keep the order the
+// database returned them in, which can change, so an authentication step and
+// a header middleware could swap places between two builds. A tie now puts
+// the middlewares made here before those from other providers, then sorts by
+// name, so the same assignments always give the same chain.
+func sortAssigned(list []assignedMiddleware) {
+	sort.SliceStable(list, func(i, j int) bool {
+		a, b := list[i], list[j]
+		if a.Priority != b.Priority {
+			return a.Priority > b.Priority
+		}
+		if a.External != b.External {
+			return !a.External
+		}
+		return a.Name < b.Name
+	})
+}

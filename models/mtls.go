@@ -32,6 +32,8 @@ type MTLSClient struct {
 	Revoked         bool       `json:"revoked"`
 	RevokedAt       *time.Time `json:"revoked_at,omitempty"`
 	CreatedAt       time.Time  `json:"created_at"`
+	// Downloaded says the bundle was handed out; it is offered only once.
+	Downloaded bool `json:"downloaded"`
 }
 
 // CreateCARequest represents the request to create a new Certificate Authority
@@ -47,7 +49,7 @@ type CreateClientRequest struct {
 	Name         string `json:"name" binding:"required"`
 	ValidityDays int    `json:"validity_days"` // Default: 730 (2 years)
 	P12Password  string `json:"p12_password" binding:"required"`
-	LegacyP12   bool   `json:"legacy_p12"`    // Use legacy encryption for iOS/older device compatibility
+	LegacyP12    bool   `json:"legacy_p12"` // Use legacy encryption for iOS/older device compatibility
 }
 
 // UpdateMTLSConfigRequest represents the request to update resource mTLS settings

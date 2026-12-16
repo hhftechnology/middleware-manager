@@ -1,28 +1,21 @@
-# Build UI stage (Vite + TypeScript + Shadcn UI)
-FROM node:18-alpine AS ui-builder
+# Build UI stage. pnpm comes from corepack at the version package.json pins,
+# and the lockfile is used as committed, so the image builds the same
+# dependencies the tests ran against.
+FROM node:22-alpine AS ui-builder
 
 WORKDIR /app
 
-# Copy package manifests for ui
-COPY ui/package.json ui/package-lock.json* ./
+RUN corepack enable
 
-# Install dependencies
-RUN npm install
+COPY ui/package.json ui/pnpm-lock.yaml ./
+RUN pnpm install --frozen-lockfile
 
-# Copy all ui source files
 COPY ui/ ./
+RUN pnpm run build
 
-# Build the UI
-RUN npm run build
-
-# Build Go stage - using Debian for glibc compatibility with go-sqlite3
-FROM golang:1.24-bookworm AS go-builder
-
-# Install build dependencies for Go with CGO and static linking
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    gcc \
-    libc6-dev \
-    && rm -rf /var/lib/apt/lists/*
+# Build Go stage. The SQLite driver is pure Go, so there is no CGO, no gcc and
+# no glibc requirement, and the Debian base this used to need is gone.
+FROM golang:1.27-alpine AS go-builder
 
 WORKDIR /app
 
@@ -35,18 +28,33 @@ RUN go mod download
 # Copy the Go source code
 COPY . .
 
-# Ensure go.sum is up to date and build the application
-# Using CGO for SQLite support with static linking for Alpine compatibility
-# The -extldflags '-static' creates a statically linked binary
-RUN go mod tidy && \
-    CGO_ENABLED=1 GOOS=linux \
-    go build -ldflags="-s -w -extldflags '-static'" -o middleware-manager .
+# Stamped into the binary for /api/version. The image context excludes .git,
+# so Go cannot read these from the repository and they are passed in instead.
+ARG COMMIT=""
+ARG BUILD_TIME=""
+# The release number, without the leading v, for an image built from a tag.
+# Left empty, the binary reports the version written in internal/buildinfo.
+ARG VERSION=""
+
+# Build a static binary. CGO_ENABLED=0 is what keeps it static; there is no
+# external linker involved, so no -extldflags is needed. go.mod and go.sum are
+# used as committed rather than rewritten by `go mod tidy`, so the image cannot
+# quietly build against different dependency versions than the tests did.
+RUN CGO_ENABLED=0 GOOS=linux \
+    go build -trimpath \
+    -ldflags="-s -w \
+      -X github.com/hhftechnology/middleware-manager/internal/buildinfo.Commit=${COMMIT} \
+      -X github.com/hhftechnology/middleware-manager/internal/buildinfo.BuildTime=${BUILD_TIME} \
+      ${VERSION:+-X github.com/hhftechnology/middleware-manager/internal/buildinfo.Version=${VERSION}}" \
+    -o middleware-manager .
 
 # Final stage - minimal runtime image
-FROM alpine:3.18
+FROM alpine:3.23
 
 # Install runtime dependencies
-RUN apk add --no-cache ca-certificates sqlite curl tzdata
+# The health check uses the wget built into the base image, so no HTTP
+# client package is installed.
+RUN apk add --no-cache ca-certificates tzdata
 
 WORKDIR /app
 
@@ -79,7 +87,7 @@ EXPOSE 3456
 
 # Health check
 HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
-    CMD curl -f http://localhost:3456/health || exit 1
+    CMD wget -q -O /dev/null http://localhost:3456/health || exit 1
 
 # Run the application
 CMD ["/app/middleware-manager"]

@@ -65,58 +65,19 @@ func normalizeIDInternal(id string) string {
 		// Handle redirect suffixes in routers
 		if strings.Contains(baseName, "-redirect") {
 			// Normalize router-redirect-auth to router-redirect
-			if strings.HasSuffix(baseName, "-auth") {
-				baseName = strings.TrimSuffix(baseName, "-auth")
-			}
+			baseName = strings.TrimSuffix(baseName, "-auth")
 		}
 	}
 
 	return baseName
 }
 
-// ClearNormalizationCache clears the ID normalization cache
-// Useful for testing or when IDs change
-func ClearNormalizationCache() {
-	cacheMu.Lock()
-	normalizedIDCache = make(map[string]string, maxCacheSize)
-	cacheMu.Unlock()
-}
+// likeEscaper escapes the characters a SQL LIKE pattern treats as wildcards.
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
-// GetProviderSuffix extracts the provider suffix from an ID
-func GetProviderSuffix(id string) string {
-	if idx := strings.Index(id, "@"); idx > 0 {
-		return id[idx:]
-	}
-	return ""
-}
-
-// AddProviderSuffix adds a provider suffix if one doesn't exist
-// If the ID already has a suffix, it returns the original ID
-func AddProviderSuffix(id string, suffix string) string {
-	if suffix == "" || strings.Contains(id, "@") {
-		return id
-	}
-	
-	// Ensure suffix starts with @
-	if !strings.HasPrefix(suffix, "@") {
-		suffix = "@" + suffix
-	}
-	
-	return id + suffix
-}
-
-// DetermineProviderSuffix returns the appropriate provider suffix based on context
-func DetermineProviderSuffix(sourceType string, activeDataSourceType string) string {
-	// Use file provider for custom services
-	if sourceType == "file" {
-		return "@file"
-	}
-	
-	// For Traefik API, prefer docker provider for matching source types
-	if activeDataSourceType == "traefik" && sourceType == "traefik" {
-		return "@docker"
-	}
-	
-	// Default to http provider
-	return "@http"
+// ProviderSuffixPattern returns a LIKE pattern, for use with ESCAPE '\', that
+// matches id followed by a provider suffix such as @file, and nothing else:
+// any _ or % in id is matched literally.
+func ProviderSuffixPattern(id string) string {
+	return likeEscaper.Replace(id) + "@%"
 }

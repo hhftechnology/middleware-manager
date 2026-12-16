@@ -6,9 +6,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
-	"github.com/gin-gonic/gin"
 	"github.com/hhftechnology/middleware-manager/database"
 	"github.com/hhftechnology/middleware-manager/internal/testutil"
 )
@@ -41,8 +41,8 @@ func TestMiddlewareHandler_GetMiddlewares(t *testing.T) {
 		VALUES ('mw-2', 'custom-headers', 'headers', '{"customRequestHeaders":{"X-Custom":"value"}}')
 	`)
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/middlewares", nil)
-	handler.GetMiddlewares(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/middlewares", nil)
+	handler.GetMiddlewares(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -71,8 +71,8 @@ func TestMiddlewareHandler_GetMiddlewares_Pagination(t *testing.T) {
 		`, "mw-"+string(rune('0'+i)), "middleware-"+string(rune('0'+i)))
 	}
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/middlewares?page=1&page_size=2", nil)
-	handler.GetMiddlewares(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/middlewares?page=1&page_size=2", nil)
+	handler.GetMiddlewares(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", rec.Code)
@@ -103,9 +103,9 @@ func TestMiddlewareHandler_GetMiddleware(t *testing.T) {
 		VALUES ('test-mw-id', 'test-middleware', 'headers', '{"customRequestHeaders":{"X-Test":"1"}}')
 	`)
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/middlewares/test-mw-id", nil)
-	c.Params = gin.Params{{Key: "id", Value: "test-mw-id"}}
-	handler.GetMiddleware(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/middlewares/test-mw-id", nil)
+	c.SetPathValue("id", "test-mw-id")
+	handler.GetMiddleware(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -127,9 +127,9 @@ func TestMiddlewareHandler_GetMiddleware_NotFound(t *testing.T) {
 	db := testutil.NewTempDB(t)
 	handler := NewMiddlewareHandler(db.DB)
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/middlewares/non-existent", nil)
-	c.Params = gin.Params{{Key: "id", Value: "non-existent"}}
-	handler.GetMiddleware(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/middlewares/non-existent", nil)
+	c.SetPathValue("id", "non-existent")
+	handler.GetMiddleware(rec, c)
 
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("expected 404, got %d", rec.Code)
@@ -141,9 +141,9 @@ func TestMiddlewareHandler_GetMiddleware_EmptyID(t *testing.T) {
 	db := testutil.NewTempDB(t)
 	handler := NewMiddlewareHandler(db.DB)
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/middlewares/", nil)
-	c.Params = gin.Params{{Key: "id", Value: ""}}
-	handler.GetMiddleware(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/middlewares/", nil)
+	c.SetPathValue("id", "")
+	handler.GetMiddleware(rec, c)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("expected 400, got %d", rec.Code)
@@ -163,8 +163,8 @@ func TestMiddlewareHandler_CreateMiddleware(t *testing.T) {
 		}
 	}`)
 
-	c, rec := testutil.NewContext(t, http.MethodPost, "/api/middlewares", body)
-	handler.CreateMiddleware(c)
+	c, rec := testutil.NewRequest(t, http.MethodPost, "/api/middlewares", body)
+	handler.CreateMiddleware(rec, c)
 
 	if rec.Code != http.StatusCreated {
 		t.Fatalf("expected 201, got %d: %s", rec.Code, rec.Body.String())
@@ -192,8 +192,8 @@ func TestMiddlewareHandler_CreateMiddleware_InvalidType(t *testing.T) {
 		"config": {}
 	}`)
 
-	c, rec := testutil.NewContext(t, http.MethodPost, "/api/middlewares", body)
-	handler.CreateMiddleware(c)
+	c, rec := testutil.NewRequest(t, http.MethodPost, "/api/middlewares", body)
+	handler.CreateMiddleware(rec, c)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("expected 400, got %d", rec.Code)
@@ -211,8 +211,8 @@ func TestMiddlewareHandler_CreateMiddleware_ValidationError(t *testing.T) {
 		"config": {}
 	}`)
 
-	c, rec := testutil.NewContext(t, http.MethodPost, "/api/middlewares", body)
-	handler.CreateMiddleware(c)
+	c, rec := testutil.NewRequest(t, http.MethodPost, "/api/middlewares", body)
+	handler.CreateMiddleware(rec, c)
 
 	if rec.Code != http.StatusBadRequest {
 		t.Errorf("expected 400, got %d", rec.Code)
@@ -236,9 +236,9 @@ func TestMiddlewareHandler_UpdateMiddleware(t *testing.T) {
 		"config": {"customRequestHeaders": {"X-Updated": "true"}}
 	}`)
 
-	c, rec := testutil.NewContext(t, http.MethodPut, "/api/middlewares/update-test", body)
-	c.Params = gin.Params{{Key: "id", Value: "update-test"}}
-	handler.UpdateMiddleware(c)
+	c, rec := testutil.NewRequest(t, http.MethodPut, "/api/middlewares/update-test", body)
+	c.SetPathValue("id", "update-test")
+	handler.UpdateMiddleware(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -262,9 +262,9 @@ func TestMiddlewareHandler_DeleteMiddleware(t *testing.T) {
 		VALUES ('delete-test', 'delete-me', 'headers', '{}')
 	`)
 
-	c, rec := testutil.NewContext(t, http.MethodDelete, "/api/middlewares/delete-test", nil)
-	c.Params = gin.Params{{Key: "id", Value: "delete-test"}}
-	handler.DeleteMiddleware(c)
+	c, rec := testutil.NewRequest(t, http.MethodDelete, "/api/middlewares/delete-test", nil)
+	c.SetPathValue("id", "delete-test")
+	handler.DeleteMiddleware(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d: %s", rec.Code, rec.Body.String())
@@ -303,9 +303,9 @@ func TestMiddlewareHandler_DeleteMiddleware_NotFound(t *testing.T) {
 
 	handler := NewMiddlewareHandler(db.DB)
 
-	c, rec := testutil.NewContext(t, http.MethodDelete, "/api/middlewares/non-existent", nil)
-	c.Params = gin.Params{{Key: "id", Value: "non-existent"}}
-	handler.DeleteMiddleware(c)
+	c, rec := testutil.NewRequest(t, http.MethodDelete, "/api/middlewares/non-existent", nil)
+	c.SetPathValue("id", "non-existent")
+	handler.DeleteMiddleware(rec, c)
 
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("expected 404, got %d", rec.Code)
@@ -317,8 +317,8 @@ func TestMiddlewareHandler_GetMiddlewares_Empty(t *testing.T) {
 	db := testutil.NewTempDB(t)
 	handler := NewMiddlewareHandler(db.DB)
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/middlewares", nil)
-	handler.GetMiddlewares(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/middlewares", nil)
+	handler.GetMiddlewares(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", rec.Code)
@@ -343,8 +343,8 @@ func TestMiddlewareHandler_GetMiddlewares_ConfigParsing(t *testing.T) {
 		VALUES ('mw-config', 'config-test', 'rateLimit', '{"average":100,"burst":50,"period":"1s"}')
 	`)
 
-	c, rec := testutil.NewContext(t, http.MethodGet, "/api/middlewares", nil)
-	handler.GetMiddlewares(c)
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/middlewares", nil)
+	handler.GetMiddlewares(rec, c)
 
 	if rec.Code != http.StatusOK {
 		t.Fatalf("expected 200, got %d", rec.Code)
@@ -410,12 +410,222 @@ func TestMiddlewareHandler_ValidMiddlewareTypes(t *testing.T) {
 				"config": {}
 			}`)
 
-			c, rec := testutil.NewContext(t, http.MethodPost, "/api/middlewares", body)
-			handler.CreateMiddleware(c)
+			c, rec := testutil.NewRequest(t, http.MethodPost, "/api/middlewares", body)
+			handler.CreateMiddleware(rec, c)
 
 			if rec.Code != http.StatusCreated {
 				t.Errorf("expected 201 for type %s, got %d: %s", mwType, rec.Code, rec.Body.String())
 			}
 		})
+	}
+}
+
+// TestMiddlewareSecretsAreWriteOnly covers saved secrets, such as a CrowdSec
+// bouncer key: no answer carries them, a save that sends the stand-in back
+// keeps them, a save with a new value replaces them, and a stand-in with
+// nothing saved under it is refused.
+func TestMiddlewareSecretsAreWriteOnly(t *testing.T) {
+	const key = "zzbouncerkeyzz"
+	db := testutil.NewTempDB(t)
+	handler := NewMiddlewareHandler(db.DB)
+	testutil.MustExec(t, db, `INSERT INTO middlewares (id, name, type, config) VALUES ('cs', 'crowdsec', 'plugin',
+		'{"plugin":{"crowdsec":{"enabled":true,"crowdsecLapiKey":"`+key+`","captchaSiteKey":"public-site-key","list":[{"redisCachePassword":"zzredispwzz"}]}}}')`)
+
+	saved := func() string {
+		var config string
+		if err := db.QueryRow("SELECT config FROM middlewares WHERE id = 'cs'").Scan(&config); err != nil {
+			t.Fatalf("reading the saved config: %v", err)
+		}
+		return config
+	}
+	noSecret := func(what, body string) {
+		t.Helper()
+		if bytes.Contains([]byte(body), []byte("zz")) {
+			t.Errorf("%s carries a saved secret: %s", what, body)
+		}
+	}
+
+	c, rec := testutil.NewRequest(t, http.MethodGet, "/api/middlewares", nil)
+	handler.GetMiddlewares(rec, c)
+	noSecret("the list", rec.Body.String())
+
+	c, rec = testutil.NewRequest(t, http.MethodGet, "/api/middlewares/cs", nil)
+	c.SetPathValue("id", "cs")
+	handler.GetMiddleware(rec, c)
+	body := rec.Body.String()
+	noSecret("the detail", body)
+	if !bytes.Contains([]byte(body), []byte(SecretKept)) || !bytes.Contains([]byte(body), []byte("public-site-key")) {
+		t.Fatalf("the detail should show the stand-in and leave the public site key: %s", body)
+	}
+
+	// Saving what was read keeps both secrets.
+	var read struct {
+		Name   string                 `json:"name"`
+		Type   string                 `json:"type"`
+		Config map[string]interface{} `json:"config"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &read); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	put := func(config map[string]interface{}) *bytes.Buffer {
+		b, _ := json.Marshal(map[string]interface{}{"name": read.Name, "type": read.Type, "config": config})
+		return bytes.NewBuffer(b)
+	}
+	c, rec = testutil.NewRequest(t, http.MethodPut, "/api/middlewares/cs", put(read.Config))
+	c.SetPathValue("id", "cs")
+	handler.UpdateMiddleware(rec, c)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("saving what was read = %d: %s", rec.Code, rec.Body.String())
+	}
+	noSecret("the save answer", rec.Body.String())
+	if got := saved(); !bytes.Contains([]byte(got), []byte(key)) || !bytes.Contains([]byte(got), []byte("zzredispwzz")) {
+		t.Fatalf("saving what was read lost a secret: %s", got)
+	}
+
+	// A new value replaces the saved one.
+	read.Config["plugin"].(map[string]interface{})["crowdsec"].(map[string]interface{})["crowdsecLapiKey"] = "new-key"
+	c, rec = testutil.NewRequest(t, http.MethodPut, "/api/middlewares/cs", put(read.Config))
+	c.SetPathValue("id", "cs")
+	handler.UpdateMiddleware(rec, c)
+	if rec.Code != http.StatusOK || !bytes.Contains([]byte(saved()), []byte(`"new-key"`)) {
+		t.Fatalf("a new key was not saved: %d %s", rec.Code, saved())
+	}
+
+	// A stand-in where nothing is saved is refused, on create and on update.
+	c, rec = testutil.NewRequest(t, http.MethodPost, "/api/middlewares", bytes.NewBufferString(
+		`{"name":"copy","type":"plugin","config":{"plugin":{"crowdsec":{"crowdsecLapiKey":"`+SecretKept+`"}}}}`))
+	handler.CreateMiddleware(rec, c)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("creating with the stand-in = %d, want 400", rec.Code)
+	}
+	read.Config["plugin"].(map[string]interface{})["crowdsec"].(map[string]interface{})["apiToken"] = SecretKept
+	c, rec = testutil.NewRequest(t, http.MethodPut, "/api/middlewares/cs", put(read.Config))
+	c.SetPathValue("id", "cs")
+	handler.UpdateMiddleware(rec, c)
+	if rec.Code != http.StatusBadRequest {
+		t.Errorf("a stand-in with nothing saved under it = %d, want 400", rec.Code)
+	}
+}
+
+// TestMiddlewareCredentialsAreWriteOnly covers the other places a credential
+// sits in a middleware: request and response headers that carry one, and the
+// hashes in basicAuth and digestAuth user lists. None leaves through create,
+// list or detail; saving what was read keeps every one, also with the users
+// in another order and one added.
+func TestMiddlewareCredentialsAreWriteOnly(t *testing.T) {
+	db := testutil.NewTempDB(t)
+	handler := NewMiddlewareHandler(db.DB)
+
+	create := `{"name":"creds","type":"headers","config":{
+		"customRequestHeaders":{"Authorization":"Bearer zzbearerzz","X-Api-Key":"zzapikeyzz","X-Auth-Token":"zzauthtokenzz",
+			"X-Service-Auth":"zzserviceauthzz","Cookie":"session=zzcookiezz","Proxy-Authorization":"Basic zzproxyzz","X-Golden":"public-value"},
+		"customResponseHeaders":{"Set-Cookie":"zzsetcookiezz"},
+		"basicAuth":{"users":["alice:$apr1$zzalicehashzz","bob:$2y$05$zzbobhashzz"],"realm":"public-realm"},
+		"digestAuth":{"users":["carol:office:zzcarolhashzz"]}}}`
+	noSecret := func(what, body string) {
+		t.Helper()
+		if strings.Contains(body, "zz") {
+			t.Errorf("%s carries a credential: %s", what, body)
+		}
+	}
+
+	c, rec := testutil.NewRequest(t, http.MethodPost, "/api/middlewares", bytes.NewBufferString(create))
+	handler.CreateMiddleware(rec, c)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create = %d: %s", rec.Code, rec.Body.String())
+	}
+	noSecret("the create answer", rec.Body.String())
+	var made struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &made); err != nil || made.ID == "" {
+		t.Fatalf("create answer has no id: %v %s", err, rec.Body.String())
+	}
+
+	c, rec = testutil.NewRequest(t, http.MethodGet, "/api/middlewares", nil)
+	handler.GetMiddlewares(rec, c)
+	noSecret("the list", rec.Body.String())
+
+	c, rec = testutil.NewRequest(t, http.MethodGet, "/api/middlewares/"+made.ID, nil)
+	c.SetPathValue("id", made.ID)
+	handler.GetMiddleware(rec, c)
+	body := rec.Body.String()
+	noSecret("the detail", body)
+	for _, visible := range []string{"public-value", "public-realm", `"alice:` + SecretKept + `"`, `"carol:office:` + SecretKept + `"`} {
+		if !strings.Contains(body, visible) {
+			t.Errorf("the detail should show %s: %s", visible, body)
+		}
+	}
+
+	saved := func() string {
+		var config string
+		if err := db.QueryRow("SELECT config FROM middlewares WHERE id = ?", made.ID).Scan(&config); err != nil {
+			t.Fatalf("reading the saved config: %v", err)
+		}
+		return config
+	}
+	var read struct {
+		Name   string                 `json:"name"`
+		Type   string                 `json:"type"`
+		Config map[string]interface{} `json:"config"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &read); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	put := func() (int, string) {
+		b, _ := json.Marshal(map[string]interface{}{"name": read.Name, "type": read.Type, "config": read.Config})
+		c, rec := testutil.NewRequest(t, http.MethodPut, "/api/middlewares/"+made.ID, bytes.NewBuffer(b))
+		c.SetPathValue("id", made.ID)
+		handler.UpdateMiddleware(rec, c)
+		return rec.Code, rec.Body.String()
+	}
+
+	// The users in another order, with one added.
+	basic := read.Config["basicAuth"].(map[string]interface{})
+	users := basic["users"].([]interface{})
+	basic["users"] = []interface{}{users[1], "dave:$apr1$newdavehash", users[0]}
+	if code, answer := put(); code != http.StatusOK {
+		t.Fatalf("saving what was read = %d: %s", code, answer)
+	} else {
+		noSecret("the save answer", answer)
+	}
+	got := saved()
+	for _, want := range []string{"zzbearerzz", "zzapikeyzz", "zzauthtokenzz", "zzserviceauthzz", "zzcookiezz", "zzproxyzz", "zzsetcookiezz",
+		`bob:$2y$05$zzbobhashzz`, `alice:$apr1$zzalicehashzz`, `carol:office:zzcarolhashzz`, "dave:$apr1$newdavehash"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("saving what was read lost %s: %s", want, got)
+		}
+	}
+
+	// A user who was never saved can't keep a hash.
+	basic["users"] = []interface{}{"erin:" + SecretKept}
+	if code, _ := put(); code != http.StatusBadRequest {
+		t.Errorf("a user kept with nothing saved = %d, want 400", code)
+	}
+}
+
+func TestSecretSettingNames(t *testing.T) {
+	tests := []struct {
+		path []string
+		want bool
+	}{
+		{[]string{"plugin", "crowdsec", "crowdsecLapiKey"}, true},
+		{[]string{"plugin", "crowdsec", "captchaSiteKey"}, false},
+		{[]string{"plugin", "x", "api_key"}, true},
+		{[]string{"customRequestHeaders", "Authorization"}, true},
+		{[]string{"customRequestHeaders", "X-Forwarded-Auth"}, true},
+		{[]string{"customResponseHeaders", "Set-Cookie"}, true},
+		{[]string{"customRequestHeaders", "X-Real-Ip"}, false},
+		{[]string{"plugin", "x", "authorization"}, false},
+		{[]string{"plugin", "x", "defaultAuth"}, false},
+		{nil, false},
+	}
+	for _, tt := range tests {
+		if got := isSecretSetting(tt.path); got != tt.want {
+			t.Errorf("isSecretSetting(%v) = %v, want %v", tt.path, got, tt.want)
+		}
+	}
+	if visible, hash := splitUser("nocolon"); visible != "" || hash != "nocolon" {
+		t.Errorf("splitUser without a colon = %q %q", visible, hash)
 	}
 }

@@ -5,7 +5,7 @@ on:
     branches:
       - main
       - dev
-      - dev-docs
+      - dev-refactor
     paths:
       - 'Dockerfile'
       - 'go.mod'
@@ -18,11 +18,21 @@ on:
       - 'database/**'
       - 'models/**'
       - 'services/**'
+      - 'util/**'
+      - 'internal/**'
+      - 'app/**'
       - 'ui/**'
+      - 'scripts/check-image-version.sh'
 
     tags:
       - 'v*'
   workflow_dispatch:
+
+# The image goes to Docker Hub with its own secret, so the GitHub token only
+# needs to read the repository. Actions are pinned to the commit of the
+# release named beside each, so a moved tag cannot change what runs.
+permissions:
+  contents: read
 
 env:
   DOCKERHUB_IMAGE_NAME: hhftechnology/middleware-manager
@@ -30,10 +40,11 @@ env:
 jobs:
   build-and-push:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.docker_tags.outputs.version }}
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
-
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Debug trigger
         run: |
           echo "Event: ${{ github.event_name }}"
@@ -42,13 +53,11 @@ jobs:
           echo "Branch: ${{ github.ref_type == 'branch' && github.ref_name || 'not a branch' }}"
 
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
-
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Login to DockerHub
-        uses: docker/login-action@v3
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -81,12 +90,16 @@ jobs:
             TAGS="$TAGS,${{ env.DOCKERHUB_IMAGE_NAME }}:sha-${GITHUB_SHA::7}"
           fi
           
-          # Add version tag for tagged releases
+          # Add version tag for tagged releases, and stamp the number, without
+          # its v, into the binary.
           if [[ "${{ github.ref_type }}" == "tag" && "${{ github.ref }}" == refs/tags/v* ]]; then
             VERSION="${{ github.ref_name }}"
             
             # Add full version tag
             TAGS="$TAGS,${{ env.DOCKERHUB_IMAGE_NAME }}:$VERSION"
+            if [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "version=${VERSION#v}" >> $GITHUB_OUTPUT
+            fi
           fi
           
           # Add date tag for all builds
@@ -98,12 +111,78 @@ jobs:
           echo "tags=$TAGS" >> $GITHUB_OUTPUT
           echo "Docker tags: $TAGS"
 
+      # The image context leaves out .git, so the binary cannot read its own
+      # commit; it is passed in, together with the build time.
+      - name: Set the build stamps
+        id: stamps
+        run: echo "build_time=$(date -u +%Y-%m-%dT%H:%M:%SZ)" >> "$GITHUB_OUTPUT"
+
+      # Build the amd64 image first and check that it reports the commit it
+      # was built from, before anything is pushed.
+      - name: Build the image for the version check
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          platforms: linux/amd64
+          tags: middleware-manager:check
+          build-args: |
+            COMMIT=${{ github.sha }}
+            BUILD_TIME=${{ steps.stamps.outputs.build_time }}
+            VERSION=${{ steps.docker_tags.outputs.version }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Check the image reports its commit
+        env:
+          WANT_COMMIT: ${{ github.sha }}
+          WANT_BUILT: ${{ steps.stamps.outputs.build_time }}
+          WANT_VERSION: ${{ steps.docker_tags.outputs.version }}
+        run: ./scripts/check-image-version.sh middleware-manager:check
+
       - name: Build and push
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           push: true
           platforms: linux/amd64,linux/arm64
           tags: ${{ steps.docker_tags.outputs.tags }}
+          build-args: |
+            COMMIT=${{ github.sha }}
+            BUILD_TIME=${{ steps.stamps.outputs.build_time }}
+            VERSION=${{ steps.docker_tags.outputs.version }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.created=${{ steps.stamps.outputs.build_time }}
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  # A version tag, set by the release workflow or pushed by hand, gets a
+  # GitHub release once its image is published. The notes list the pull
+  # requests merged since the previous release; the changelog stays the
+  # written account of each release.
+  release:
+    name: Create the GitHub release
+    needs: [build-and-push]
+    if: github.ref_type == 'tag' && needs.build-and-push.outputs.version != ''
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Create the release with notes from the merged pull requests
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          IMAGE: ${{ env.DOCKERHUB_IMAGE_NAME }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "The release $TAG already exists and is left unchanged." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$TAG" --generate-notes \
+            --notes "Image: \`$IMAGE:$TAG\`. The full list of changes is in CHANGELOG.md."
+          echo "Created the release $TAG." >> "$GITHUB_STEP_SUMMARY"

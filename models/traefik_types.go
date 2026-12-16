@@ -87,44 +87,6 @@ type TCPMiddleware struct {
 	} `json:"ipAllowList,omitempty"`
 }
 
-// HTTPRouter is a type alias for TraefikRouter with SQL driver support
-type HTTPRouter TraefikRouter
-
-// Scan implements sql.Scanner for HTTPRouter (JSON deserialization from DB)
-func (r *HTTPRouter) Scan(value interface{}) error {
-	if value == nil {
-		return nil
-	}
-	bytes, ok := value.([]byte)
-	if !ok {
-		return json.Unmarshal([]byte(value.(string)), r)
-	}
-	return json.Unmarshal(bytes, r)
-}
-
-// Value implements driver.Valuer for HTTPRouter (JSON serialization to DB)
-func (r HTTPRouter) Value() (driver.Value, error) {
-	return json.Marshal(r)
-}
-
-// ToDynamic converts HTTPRouter to TraefikRouter
-func (r *HTTPRouter) ToDynamic() *TraefikRouter {
-	if r == nil {
-		return nil
-	}
-	router := TraefikRouter(*r)
-	return &router
-}
-
-// WrapRouter wraps a TraefikRouter into HTTPRouter
-func WrapRouter(r *TraefikRouter) *HTTPRouter {
-	if r == nil {
-		return nil
-	}
-	router := HTTPRouter(*r)
-	return &router
-}
-
 // Scan implements sql.Scanner for TCPRouter
 func (r *TCPRouter) Scan(value interface{}) error {
 	if value == nil {
@@ -159,44 +121,6 @@ func (r UDPRouter) Value() (driver.Value, error) {
 	return json.Marshal(r)
 }
 
-// HTTPMiddleware is a type alias for TraefikMiddleware with SQL driver support
-type HTTPMiddleware TraefikMiddleware
-
-// Scan implements sql.Scanner for HTTPMiddleware
-func (m *HTTPMiddleware) Scan(value interface{}) error {
-	if value == nil {
-		return nil
-	}
-	bytes, ok := value.([]byte)
-	if !ok {
-		return json.Unmarshal([]byte(value.(string)), m)
-	}
-	return json.Unmarshal(bytes, m)
-}
-
-// Value implements driver.Valuer for HTTPMiddleware
-func (m HTTPMiddleware) Value() (driver.Value, error) {
-	return json.Marshal(m)
-}
-
-// ToDynamic converts HTTPMiddleware to TraefikMiddleware
-func (m *HTTPMiddleware) ToDynamic() *TraefikMiddleware {
-	if m == nil {
-		return nil
-	}
-	middleware := TraefikMiddleware(*m)
-	return &middleware
-}
-
-// WrapMiddleware wraps a TraefikMiddleware into HTTPMiddleware
-func WrapMiddleware(m *TraefikMiddleware) *HTTPMiddleware {
-	if m == nil {
-		return nil
-	}
-	middleware := HTTPMiddleware(*m)
-	return &middleware
-}
-
 // Scan implements sql.Scanner for TCPMiddleware
 func (m *TCPMiddleware) Scan(value interface{}) error {
 	if value == nil {
@@ -212,44 +136,6 @@ func (m *TCPMiddleware) Scan(value interface{}) error {
 // Value implements driver.Valuer for TCPMiddleware
 func (m TCPMiddleware) Value() (driver.Value, error) {
 	return json.Marshal(m)
-}
-
-// HTTPService is a type alias for TraefikService with SQL driver support
-type HTTPService TraefikService
-
-// Scan implements sql.Scanner for HTTPService
-func (s *HTTPService) Scan(value interface{}) error {
-	if value == nil {
-		return nil
-	}
-	bytes, ok := value.([]byte)
-	if !ok {
-		return json.Unmarshal([]byte(value.(string)), s)
-	}
-	return json.Unmarshal(bytes, s)
-}
-
-// Value implements driver.Valuer for HTTPService
-func (s HTTPService) Value() (driver.Value, error) {
-	return json.Marshal(s)
-}
-
-// ToDynamic converts HTTPService to TraefikService
-func (s *HTTPService) ToDynamic() *TraefikService {
-	if s == nil {
-		return nil
-	}
-	service := TraefikService(*s)
-	return &service
-}
-
-// WrapService wraps a TraefikService into HTTPService
-func WrapService(s *TraefikService) *HTTPService {
-	if s == nil {
-		return nil
-	}
-	service := HTTPService(*s)
-	return &service
 }
 
 // Scan implements sql.Scanner for TCPService

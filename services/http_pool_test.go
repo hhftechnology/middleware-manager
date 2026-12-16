@@ -3,8 +3,11 @@ package services
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/hhftechnology/middleware-manager/models"
 )
 
 // TestDefaultHTTPClientConfig tests that default configuration values are sensible
@@ -130,17 +133,19 @@ func TestHTTPClientMakesRequests(t *testing.T) {
 func TestHTTPClientTimeout(t *testing.T) {
 	// Create a slow server
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		time.Sleep(2 * time.Second)
-		w.WriteHeader(http.StatusOK)
+		<-r.Context().Done() // never answers; the client must give up first
 	}))
 	defer server.Close()
 
 	// Create client with very short timeout
 	client := HTTPClientWithTimeout(100 * time.Millisecond)
 
-	_, err := client.Get(server.URL)
+	resp, err := client.Get(server.URL)
 	if err == nil {
-		t.Error("Expected timeout error, got nil")
+		// Unreachable unless the timeout stopped working, but a response here
+		// holds a connection out of the pool until its body is closed.
+		resp.Body.Close()
+		t.Error("client.Get() error = nil, want a timeout")
 	}
 }
 
@@ -157,5 +162,73 @@ func TestHTTPClientConfigZeroValues(t *testing.T) {
 	// Client should still be functional with zero timeout (no timeout)
 	if client.Timeout != 0 {
 		t.Errorf("client.Timeout = %v, want 0", client.Timeout)
+	}
+}
+
+// TestClientFor covers the one place that decides whether an upstream's
+// certificate is verified. The fetchers used to disagree: one built its own
+// client from skip_tls_verify and the others ignored it.
+func TestClientFor(t *testing.T) {
+	verified := ClientFor(models.DataSourceConfig{})
+	if verified != GetHTTPClient() {
+		t.Error("a data source that verifies certificates does not get the shared client")
+	}
+	if transport, ok := verified.Transport.(*http.Transport); !ok {
+		t.Fatal("the shared client's transport is not *http.Transport")
+	} else if transport.TLSClientConfig != nil && transport.TLSClientConfig.InsecureSkipVerify {
+		t.Error("the shared client skips certificate verification")
+	}
+
+	skipping := ClientFor(models.DataSourceConfig{SkipTLSVerify: true})
+	if skipping == verified {
+		t.Fatal("a data source that skips verification shares the verifying client")
+	}
+	transport, ok := skipping.Transport.(*http.Transport)
+	if !ok {
+		t.Fatal("the skipping client's transport is not *http.Transport")
+	}
+	if transport.TLSClientConfig == nil || !transport.TLSClientConfig.InsecureSkipVerify {
+		t.Error("skip_tls_verify did not reach the client's TLS configuration")
+	}
+	if transport.MaxIdleConns != DefaultHTTPClientConfig().MaxIdleConns {
+		t.Error("the skipping client does not share the pool's tuning")
+	}
+
+	if again := ClientFor(models.DataSourceConfig{SkipTLSVerify: true}); again != skipping {
+		t.Error("a second call built a second client instead of reusing one")
+	}
+}
+
+func TestReadUpstreamBody(t *testing.T) {
+	tests := []struct {
+		name    string
+		size    int
+		wantErr bool
+	}{
+		{name: "empty", size: 0},
+		{name: "small", size: 128},
+		{name: "exactly at the cap", size: maxUpstreamResponse},
+		{name: "one byte over the cap", size: maxUpstreamResponse + 1, wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			body, err := readUpstreamBody(strings.NewReader(strings.Repeat("a", tt.size)))
+			if tt.wantErr {
+				if err == nil {
+					t.Fatalf("readUpstreamBody accepted %d bytes", tt.size)
+				}
+				if !strings.Contains(err.Error(), "larger than") {
+					t.Errorf("error = %v, want it to say the response is too large", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("readUpstreamBody() error = %v", err)
+			}
+			if len(body) != tt.size {
+				t.Errorf("read %d bytes, want %d", len(body), tt.size)
+			}
+		})
 	}
 }

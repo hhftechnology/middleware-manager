@@ -13,10 +13,7 @@ func TestGenerateID(t *testing.T) {
 	// Generate multiple IDs and check uniqueness
 	ids := make(map[string]bool)
 	for i := 0; i < 100; i++ {
-		id, err := generateID()
-		if err != nil {
-			t.Fatalf("generateID() error = %v", err)
-		}
+		id := generateID()
 
 		// Should be 16 characters (8 bytes = 16 hex chars)
 		if len(id) != 16 {
@@ -86,88 +83,6 @@ func TestIsValidMiddlewareType(t *testing.T) {
 	}
 }
 
-// TestSanitizeMiddlewareConfig tests config sanitization
-func TestSanitizeMiddlewareConfig(t *testing.T) {
-	tests := []struct {
-		name   string
-		input  map[string]interface{}
-		check  func(t *testing.T, config map[string]interface{})
-	}{
-		{
-			name: "remove extra quotes from duration",
-			input: map[string]interface{}{
-				"checkPeriod": "\"10s\"",
-			},
-			check: func(t *testing.T, config map[string]interface{}) {
-				if config["checkPeriod"] != "10s" {
-					t.Errorf("checkPeriod = %q, want \"10s\"", config["checkPeriod"])
-				}
-			},
-		},
-		{
-			name: "nested config with duration",
-			input: map[string]interface{}{
-				"circuitBreaker": map[string]interface{}{
-					"checkPeriod":      "\"5s\"",
-					"fallbackDuration": "\"30s\"",
-				},
-			},
-			check: func(t *testing.T, config map[string]interface{}) {
-				nested := config["circuitBreaker"].(map[string]interface{})
-				if nested["checkPeriod"] != "5s" {
-					t.Errorf("checkPeriod = %q, want \"5s\"", nested["checkPeriod"])
-				}
-				if nested["fallbackDuration"] != "30s" {
-					t.Errorf("fallbackDuration = %q, want \"30s\"", nested["fallbackDuration"])
-				}
-			},
-		},
-		{
-			name: "array with quoted strings",
-			input: map[string]interface{}{
-				"items": []interface{}{"\"value1\"", "\"value2\""},
-			},
-			check: func(t *testing.T, config map[string]interface{}) {
-				items := config["items"].([]interface{})
-				if items[0] != "value1" {
-					t.Errorf("items[0] = %q, want \"value1\"", items[0])
-				}
-			},
-		},
-		{
-			name: "non-duration field unchanged",
-			input: map[string]interface{}{
-				"name":        "test",
-				"checkPeriod": "10s", // Already clean
-			},
-			check: func(t *testing.T, config map[string]interface{}) {
-				if config["name"] != "test" {
-					t.Errorf("name = %q, want \"test\"", config["name"])
-				}
-				if config["checkPeriod"] != "10s" {
-					t.Errorf("checkPeriod = %q, want \"10s\"", config["checkPeriod"])
-				}
-			},
-		},
-		{
-			name:  "empty config",
-			input: map[string]interface{}{},
-			check: func(t *testing.T, config map[string]interface{}) {
-				if len(config) != 0 {
-					t.Errorf("config should be empty, got %v", config)
-				}
-			},
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			sanitizeMiddlewareConfig(tt.input)
-			tt.check(t, tt.input)
-		})
-	}
-}
-
 // TestResponseWithError tests error response formatting
 func TestResponseWithError(t *testing.T) {
 	tests := []struct {
@@ -194,8 +109,8 @@ func TestResponseWithError(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c, rec := testutil.NewContext(t, http.MethodGet, "/test", nil)
-			ResponseWithError(c, tt.statusCode, tt.message)
+			c, rec := testutil.NewRequest(t, http.MethodGet, "/test", nil)
+			ResponseWithError(rec, c, tt.statusCode, tt.message)
 
 			if rec.Code != tt.statusCode {
 				t.Errorf("status code = %d, want %d", rec.Code, tt.statusCode)
@@ -212,13 +127,4 @@ func TestResponseWithError(t *testing.T) {
 			}
 		})
 	}
-}
-
-// TestLogError tests error logging (mainly for coverage)
-func TestLogError(t *testing.T) {
-	// Should not panic with nil error
-	LogError("test context", nil)
-
-	// Should not panic with actual error
-	LogError("test context", http.ErrBodyNotAllowed)
 }

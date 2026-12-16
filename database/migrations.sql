@@ -150,6 +150,7 @@ CREATE TABLE IF NOT EXISTS security_config (
     secure_headers_referrer_policy TEXT DEFAULT 'strict-origin-when-cross-origin',
     secure_headers_csp TEXT DEFAULT '',
     secure_headers_permissions_policy TEXT DEFAULT '',
+    post_quantum_only INTEGER DEFAULT 0,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );

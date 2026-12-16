@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -20,6 +20,10 @@ type ConfigManager struct {
 	configPath string
 	config     models.SystemConfig
 	mu         sync.RWMutex
+	// created is true when this process wrote the config file because there
+	// was none, so its data source addresses are placeholders and the
+	// configured ones should replace them.
+	created bool
 }
 
 // NewConfigManager creates a new config manager
@@ -57,7 +61,7 @@ func (cm *ConfigManager) loadConfig() error {
 			},
 		}
 
-		// Save default config
+		cm.created = true
 		return cm.saveConfig()
 	}
 
@@ -85,6 +89,13 @@ func (cm *ConfigManager) EnsureDefaultDataSources(pangolinURL, traefikURL string
 		cm.config.DataSources = make(map[string]models.DataSourceConfig)
 	}
 
+	// On a fresh install the stored Pangolin address is a placeholder, and
+	// the configured one is what the operator asked for.
+	if pConfig, exists := cm.config.DataSources["pangolin"]; exists && cm.created && pangolinURL != "" {
+		pConfig.URL = pangolinURL
+		cm.config.DataSources["pangolin"] = pConfig
+	}
+
 	// Add default Pangolin data source if not present
 	if _, exists := cm.config.DataSources["pangolin"]; !exists {
 		cm.config.DataSources["pangolin"] = models.DataSourceConfig{
@@ -100,7 +111,7 @@ func (cm *ConfigManager) EnsureDefaultDataSources(pangolinURL, traefikURL string
 				pConfig.URL = pangolinURL
 			}
 			cm.config.DataSources["pangolin"] = pConfig
-			log.Printf("Fixed missing Type for pangolin data source")
+			slog.Info("the stored pangolin data source had no type, so it is set to pangolin")
 		}
 	}
 
@@ -115,11 +126,11 @@ func (cm *ConfigManager) EnsureDefaultDataSources(pangolinURL, traefikURL string
 		tConfig := cm.config.DataSources["traefik"]
 		if tConfig.Type == "" {
 			tConfig.Type = models.TraefikAPI
-			log.Printf("Fixed missing Type for traefik data source")
+			slog.Info("the stored traefik data source had no type, so it is set to traefik")
 		}
 		// Update Traefik URL if provided (could be auto-discovered)
 		if traefikURL != "" && tConfig.URL != traefikURL {
-			log.Printf("Updating Traefik URL from %s to %s", tConfig.URL, traefikURL)
+			slog.Info("the traefik data source address changed to the configured one", "from", tConfig.URL, "to", traefikURL)
 			tConfig.URL = traefikURL
 		}
 		cm.config.DataSources["traefik"] = tConfig
@@ -130,25 +141,49 @@ func (cm *ConfigManager) EnsureDefaultDataSources(pangolinURL, traefikURL string
 		cm.config.ActiveDataSource = "pangolin"
 	}
 
-	// Try to determine if Traefik is available
+	// Say so when Traefik answers but is not the source in use: the most
+	// common misconfiguration is a deployment that has Traefik and expects
+	// this service to be reading it.
 	if cm.config.ActiveDataSource == "pangolin" {
-		client := HTTPClientWithTimeout(2 * time.Second)
-		traefikConfig := cm.config.DataSources["traefik"]
-
-		// Try the Traefik URL
-		resp, err := client.Get(traefikConfig.URL + "/api/version")
-		if err == nil && resp.StatusCode == http.StatusOK {
-			resp.Body.Close()
-			// Traefik is available, but not active - log a message
-			log.Printf("Note: Traefik API appears to be available at %s but is not the active source", traefikConfig.URL)
-		}
-		if resp != nil {
-			resp.Body.Close()
-		}
+		noteTraefikAvailability(cm.config.DataSources["traefik"])
 	}
 
 	// Save the updated configuration
 	return cm.saveConfig()
+}
+
+// availabilityProbeTimeout bounds the one probe made while the configuration
+// is being written. It is short because nothing depends on the answer: it only
+// decides whether a line is logged, and startup must not wait on an upstream
+// to get there.
+const availabilityProbeTimeout = 2 * time.Second
+
+// noteTraefikAvailability logs one line if the Traefik API answers while
+// something else is the active data source.
+func noteTraefikAvailability(config models.DataSourceConfig) {
+	if config.URL == "" {
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), availabilityProbeTimeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, config.URL+"/api/version", nil)
+	if err != nil {
+		return
+	}
+	applyDataSourceCredentials(req, config)
+
+	resp, err := ClientFor(config).Do(req)
+	if err != nil {
+		return
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusOK {
+		slog.Info("the traefik api answers but is not the active data source",
+			slog.String("url", config.URL))
+	}
 }
 
 // saveConfig saves configuration to file
@@ -228,9 +263,26 @@ func (cm *ConfigManager) SetActiveDataSource(name string) error {
 	cm.config.ActiveDataSource = name
 
 	// Log the change
-	log.Printf("Changed active data source from %s to %s", oldSource, name)
+	slog.Info("active data source changed", "from", oldSource, "to", name)
 
 	return cm.saveConfig()
+}
+
+// ApplyActiveDataSourceOverride points the active data source at name when
+// name is not empty, and does nothing when it is.
+//
+// ACTIVE_DATA_SOURCE used to be read into the application configuration and
+// then never consulted, so setting it changed nothing: the active source came
+// from config.json alone, and a deployment that set the variable silently ran
+// against the other source. The variable now reaches the one component that
+// owns the setting, this manager, and only when it is explicitly set, so a
+// choice made in the UI survives a restart unless the operator has pinned the
+// source in the environment.
+func (cm *ConfigManager) ApplyActiveDataSourceOverride(name string) error {
+	if name == "" {
+		return nil
+	}
+	return cm.SetActiveDataSource(name)
 }
 
 // GetDataSources returns all configured data sources
@@ -247,7 +299,24 @@ func (cm *ConfigManager) GetDataSources() map[string]models.DataSourceConfig {
 	return sources
 }
 
-// UpdateDataSource updates a data source configuration
+// GetDataSource returns one stored data source by name.
+func (cm *ConfigManager) GetDataSource(name string) (models.DataSourceConfig, error) {
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
+
+	source, ok := cm.config.DataSources[name]
+	if !ok {
+		return models.DataSourceConfig{}, fmt.Errorf("data source %q is not configured", name)
+	}
+	return source, nil
+}
+
+// UpdateDataSource updates a data source configuration.
+//
+// A secret the caller did not send is kept, rather than cleared: the API
+// never hands a secret back, so a client that reads a configuration, edits the
+// URL and sends it again has no password to return, and clearing it would
+// silently drop the credential the upstream needs.
 func (cm *ConfigManager) UpdateDataSource(name string, config models.DataSourceConfig) error {
 	cm.mu.Lock()
 	defer cm.mu.Unlock()
@@ -260,13 +329,8 @@ func (cm *ConfigManager) UpdateDataSource(name string, config models.DataSourceC
 		newConfig.URL = strings.TrimSuffix(newConfig.URL, "/")
 	}
 
-	// Test the connection before saving
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	if err := cm.testDataSourceConnection(ctx, newConfig); err != nil {
-		log.Printf("Warning: Data source connection test failed: %v", err)
-		// Continue anyway but log the warning
+	if existing, ok := cm.config.DataSources[name]; ok {
+		newConfig = carryForwardSecrets(newConfig, existing)
 	}
 
 	// Update the config
@@ -274,54 +338,24 @@ func (cm *ConfigManager) UpdateDataSource(name string, config models.DataSourceC
 
 	// If this is the active data source, log a special message
 	if cm.config.ActiveDataSource == name {
-		log.Printf("Updated active data source '%s'", name)
+		slog.Info("active data source settings changed", "data_source", name)
 	}
 
 	return cm.saveConfig()
 }
 
-// testDataSourceConnection tests the connection to a data source
-func (cm *ConfigManager) testDataSourceConnection(ctx context.Context, config models.DataSourceConfig) error {
-	client := HTTPClientWithTimeout(5 * time.Second)
-
-	var url string
-	switch config.Type {
-	case models.PangolinAPI:
-		// Use the same health-check endpoint as API handler; Pangolin does not expose /status
-		url = config.URL + "/traefik-config"
-	case models.TraefikAPI:
-		url = config.URL + "/api/version"
-	default:
-		return fmt.Errorf("unsupported data source type: %s", config.Type)
+// carryForwardSecrets fills in each secret the incoming configuration left
+// empty from the one already stored.
+//
+// The marker the API used to return in place of a password counts as empty: a
+// client that read a configuration from an older release and sent it back
+// would otherwise save a password made of bullet characters.
+func carryForwardSecrets(incoming, existing models.DataSourceConfig) models.DataSourceConfig {
+	if incoming.BasicAuth.Password == "" || incoming.BasicAuth.Password == models.RedactedPassword {
+		incoming.BasicAuth.Password = existing.BasicAuth.Password
 	}
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
-	if err != nil {
-		return fmt.Errorf("failed to create request: %w", err)
+	if incoming.BearerToken == "" {
+		incoming.BearerToken = existing.BearerToken
 	}
-
-	// Add basic auth if configured
-	if config.BasicAuth.Username != "" {
-		req.SetBasicAuth(config.BasicAuth.Username, config.BasicAuth.Password)
-	}
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("connection test failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode >= 400 {
-		return fmt.Errorf("connection test failed with status code: %d", resp.StatusCode)
-	}
-
-	return nil
-}
-
-// TestDataSourceConnection is a public method to test a connection
-func (cm *ConfigManager) TestDataSourceConnection(config models.DataSourceConfig) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	return cm.testDataSourceConnection(ctx, config)
+	return incoming
 }

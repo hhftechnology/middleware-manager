@@ -59,6 +59,21 @@ func TestExtractHostFromRule(t *testing.T) {
 			want: "",
 		},
 		{
+			name: "legacy Host with no name",
+			rule: "Host: PathPrefix:/v1",
+			want: "",
+		},
+		{
+			name: "Host matcher never closed",
+			rule: "Host(`example.com && PathPrefix(`/v1`",
+			want: "",
+		},
+		{
+			name: "legacy Host inside a joined rule",
+			rule: "PathPrefix(`/v1`) && Host:legacy.example.com",
+			want: "legacy.example.com",
+		},
+		{
 			name: "rule without host",
 			rule: "PathPrefix(`/api`)",
 			want: "",
@@ -80,8 +95,8 @@ func TestExtractHostFromRule(t *testing.T) {
 	}
 }
 
-// TestExtractHostFromRegexp tests regex pattern to host extraction
-func TestExtractHostFromRegexp(t *testing.T) {
+// TestHostRegexpPatternsReadAsHosts tests regex pattern to host extraction
+func TestHostRegexpPatternsReadAsHosts(t *testing.T) {
 	tests := []struct {
 		name    string
 		pattern string
@@ -103,6 +118,11 @@ func TestExtractHostFromRegexp(t *testing.T) {
 			want:    "example.com",
 		},
 		{
+			name:    "unescaped dots keep the subdomain cleaned",
+			pattern: `[a-z0-9]+.development.hhf.technology`,
+			want:    "x.development.hhf.technology",
+		},
+		{
 			name:    "pattern without dots",
 			pattern: `localhost`,
 			want:    "localhost",
@@ -111,9 +131,9 @@ func TestExtractHostFromRegexp(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := extractHostFromRegexp(tt.pattern)
+			got := extractHostFromRule("HostRegexp(`" + tt.pattern + "`)")
 			if got != tt.want {
-				t.Errorf("extractHostFromRegexp(%q) = %q, want %q", tt.pattern, got, tt.want)
+				t.Errorf("HostRegexp(%q) read as %q, want %q", tt.pattern, got, tt.want)
 			}
 		})
 	}
@@ -173,74 +193,6 @@ func TestCleanupRegexChars(t *testing.T) {
 			got := cleanupRegexChars(tt.input)
 			if got != tt.want {
 				t.Errorf("cleanupRegexChars(%q) = %q, want %q", tt.input, got, tt.want)
-			}
-		})
-	}
-}
-
-// TestExtractHostSNI tests SNI host extraction
-func TestExtractHostSNI(t *testing.T) {
-	tests := []struct {
-		name string
-		rule string
-		want string
-	}{
-		{
-			name: "simple HostSNI",
-			rule: "HostSNI(`tcp.example.com`)",
-			want: "tcp.example.com",
-		},
-		{
-			name: "HostSNI with wildcard",
-			rule: "HostSNI(`*`)",
-			want: "*",
-		},
-		{
-			name: "no HostSNI",
-			rule: "Host(`example.com`)",
-			want: "",
-		},
-		{
-			name: "empty rule",
-			rule: "",
-			want: "",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := extractHostSNI(tt.rule)
-			if got != tt.want {
-				t.Errorf("extractHostSNI(%q) = %q, want %q", tt.rule, got, tt.want)
-			}
-		})
-	}
-}
-
-// TestExtractHostSNIRegexp tests SNI regexp host extraction
-func TestExtractHostSNIRegexp(t *testing.T) {
-	tests := []struct {
-		name string
-		rule string
-		want string
-	}{
-		{
-			name: "HostSNIRegexp with pattern",
-			rule: "HostSNIRegexp(`.*\\.tcp\\.example\\.com`)",
-			want: "x.tcp.example.com",
-		},
-		{
-			name: "no HostSNIRegexp",
-			rule: "HostSNI(`example.com`)",
-			want: "",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := extractHostSNIRegexp(tt.rule)
-			if got != tt.want {
-				t.Errorf("extractHostSNIRegexp(%q) = %q, want %q", tt.rule, got, tt.want)
 			}
 		})
 	}
@@ -327,98 +279,6 @@ func TestNewResourceFetcher(t *testing.T) {
 			}
 			if !tt.wantErr && fetcher == nil {
 				t.Error("NewResourceFetcher() returned nil fetcher without error")
-			}
-		})
-	}
-}
-
-// TestNewDataFetcher tests data fetcher factory function
-func TestNewDataFetcher(t *testing.T) {
-	tests := []struct {
-		name    string
-		config  models.DataSourceConfig
-		wantErr bool
-	}{
-		{
-			name: "pangolin data fetcher",
-			config: models.DataSourceConfig{
-				Type: models.PangolinAPI,
-				URL:  "http://localhost:8080",
-			},
-			wantErr: false,
-		},
-		{
-			name: "traefik data fetcher",
-			config: models.DataSourceConfig{
-				Type: models.TraefikAPI,
-				URL:  "http://localhost:8080",
-			},
-			wantErr: false,
-		},
-		{
-			name: "unknown type",
-			config: models.DataSourceConfig{
-				Type: "invalid",
-			},
-			wantErr: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			fetcher, err := NewDataFetcher(tt.config)
-			if (err != nil) != tt.wantErr {
-				t.Errorf("NewDataFetcher() error = %v, wantErr %v", err, tt.wantErr)
-				return
-			}
-			if !tt.wantErr && fetcher == nil {
-				t.Error("NewDataFetcher() returned nil fetcher without error")
-			}
-		})
-	}
-}
-
-// TestNewFullDataFetcher tests full data fetcher factory function
-func TestNewFullDataFetcher(t *testing.T) {
-	tests := []struct {
-		name    string
-		config  models.DataSourceConfig
-		wantErr bool
-	}{
-		{
-			name: "pangolin full fetcher",
-			config: models.DataSourceConfig{
-				Type: models.PangolinAPI,
-				URL:  "http://localhost:8080",
-			},
-			wantErr: false,
-		},
-		{
-			name: "traefik full fetcher",
-			config: models.DataSourceConfig{
-				Type: models.TraefikAPI,
-				URL:  "http://localhost:8080",
-			},
-			wantErr: false,
-		},
-		{
-			name: "unknown type",
-			config: models.DataSourceConfig{
-				Type: "invalid",
-			},
-			wantErr: true,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			fetcher, err := NewFullDataFetcher(tt.config)
-			if (err != nil) != tt.wantErr {
-				t.Errorf("NewFullDataFetcher() error = %v, wantErr %v", err, tt.wantErr)
-				return
-			}
-			if !tt.wantErr && fetcher == nil {
-				t.Error("NewFullDataFetcher() returned nil fetcher without error")
 			}
 		})
 	}

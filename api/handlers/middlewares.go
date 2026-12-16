@@ -3,12 +3,13 @@ package handlers
 import (
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"log"
+	"log/slog"
 	"net/http"
 	"time"
 
-	"github.com/gin-gonic/gin"
+	"github.com/hhftechnology/middleware-manager/internal/httpjson"
 )
 
 // MiddlewareHandler handles middleware-related requests
@@ -23,16 +24,18 @@ func NewMiddlewareHandler(db *sql.DB) *MiddlewareHandler {
 
 // GetMiddlewares returns all middleware configurations
 // Supports pagination via ?page=N&page_size=M query parameters
-func (h *MiddlewareHandler) GetMiddlewares(c *gin.Context) {
-	usePagination := IsPaginationRequested(c)
-	params := GetPaginationParams(c)
+func (h *MiddlewareHandler) GetMiddlewares(w http.ResponseWriter, r *http.Request) {
+	usePagination := IsPaginationRequested(r)
+	params, ok := GetPaginationParams(w, r)
+	if !ok {
+		return
+	}
 
 	var total int
 	if usePagination {
 		err := h.DB.QueryRow("SELECT COUNT(*) FROM middlewares").Scan(&total)
 		if err != nil {
-			log.Printf("Error counting middlewares: %v", err)
-			ResponseWithError(c, http.StatusInternalServerError, "Failed to count middlewares")
+			ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to count middlewares", fmt.Errorf("counting middlewares: %w", err))
 			return
 		}
 	}
@@ -49,8 +52,7 @@ func (h *MiddlewareHandler) GetMiddlewares(c *gin.Context) {
 	}
 
 	if err != nil {
-		log.Printf("Error fetching middlewares: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to fetch middlewares")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to fetch middlewares", fmt.Errorf("fetching middlewares: %w", err))
 		return
 	}
 	defer rows.Close()
@@ -59,13 +61,13 @@ func (h *MiddlewareHandler) GetMiddlewares(c *gin.Context) {
 	for rows.Next() {
 		var id, name, typ, configStr string
 		if err := rows.Scan(&id, &name, &typ, &configStr); err != nil {
-			log.Printf("Error scanning middleware row: %v", err)
+			slog.Warn("a middleware row could not be read, so it is left out of the list; check the database file", "error", err)
 			continue
 		}
 
 		var config map[string]interface{}
 		if err := json.Unmarshal([]byte(configStr), &config); err != nil {
-			log.Printf("Error parsing middleware config: %v", err)
+			slog.Warn("a middleware's settings could not be read, so they are shown empty; save the middleware again in the middlewares screen", "id", id, "error", err)
 			config = map[string]interface{}{}
 		}
 
@@ -73,151 +75,131 @@ func (h *MiddlewareHandler) GetMiddlewares(c *gin.Context) {
 			"id":     id,
 			"name":   name,
 			"type":   typ,
-			"config": config,
+			"config": hideSecrets(config),
 		})
 	}
 
 	if err := rows.Err(); err != nil {
-		log.Printf("Error iterating middleware rows: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error while fetching middlewares")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error while fetching middlewares", fmt.Errorf("iterating middleware rows: %w", err))
 		return
 	}
 
 	if usePagination {
-		c.JSON(http.StatusOK, NewPaginatedResponse(middlewares, total, params))
+		httpjson.Write(w, http.StatusOK, NewPaginatedResponse(middlewares, total, params))
 	} else {
-		c.JSON(http.StatusOK, middlewares)
+		httpjson.Write(w, http.StatusOK, middlewares)
 	}
 }
 
 // CreateMiddleware creates a new middleware configuration
-func (h *MiddlewareHandler) CreateMiddleware(c *gin.Context) {
+func (h *MiddlewareHandler) CreateMiddleware(w http.ResponseWriter, r *http.Request) {
 	var middleware struct {
 		Name   string                 `json:"name" binding:"required"`
 		Type   string                 `json:"type" binding:"required"`
 		Config map[string]interface{} `json:"config" binding:"required"`
 	}
 
-	if err := c.ShouldBindJSON(&middleware); err != nil {
-		ResponseWithError(c, http.StatusBadRequest, fmt.Sprintf("Invalid request: %v", err))
+	if err := httpjson.Decode(r, &middleware); err != nil {
+		ResponseWithErrorFor(w, r, http.StatusBadRequest, "The request body is not valid.", err)
 		return
 	}
 
 	// Validate middleware type
 	if !isValidMiddlewareType(middleware.Type) {
-		ResponseWithError(c, http.StatusBadRequest, fmt.Sprintf("Invalid middleware type: %s", middleware.Type))
+		ResponseWithError(w, r, http.StatusBadRequest, fmt.Sprintf("Invalid middleware type: %s", middleware.Type))
+		return
+	}
+
+	// A new middleware has nothing saved to keep.
+	if err := keepSecrets(middleware.Config, nil); err != nil {
+		ResponseWithError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
 
 	// Generate a unique ID
-	id, err := generateID()
-	if err != nil {
-		log.Printf("Error generating ID: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to generate ID")
-		return
-	}
+	id := generateID()
 
 	// Convert config to JSON string
-	configJSON, err := json.Marshal(middleware.Config)
+	configJSON := mustJSON(middleware.Config)
+
+	// Insert into database using a transaction
+	tx, err := h.DB.BeginTx(r.Context(), nil)
 	if err != nil {
-		log.Printf("Error encoding config: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to encode config")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("beginning transaction: %w", err))
 		return
 	}
 
-	// Insert into database using a transaction
-	tx, err := h.DB.Begin()
-	if err != nil {
-		log.Printf("Error beginning transaction: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-	
-	// If something goes wrong, rollback
-	var txErr error
-	defer func() {
-		if txErr != nil {
-			tx.Rollback()
-			log.Printf("Transaction rolled back due to error: %v", txErr)
-		}
-	}()
-	
-	log.Printf("Attempting to insert middleware with ID=%s, name=%s, type=%s", 
-		id, middleware.Name, middleware.Type)
-	
-	result, txErr := tx.Exec(
+	// Every way out of the handler that does not commit rolls back, which is
+	// what releases the connection and the write lock the transaction holds.
+	// After a commit the rollback does nothing.
+	defer func() { _ = tx.Rollback() }()
+
+	_, err = tx.Exec(
 		"INSERT INTO middlewares (id, name, type, config) VALUES (?, ?, ?, ?)",
-		id, middleware.Name, middleware.Type, string(configJSON),
+		id, middleware.Name, middleware.Type, configJSON,
 	)
-	
-	if txErr != nil {
-		log.Printf("Error inserting middleware: %v", txErr)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to save middleware")
+
+	if err != nil {
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to save middleware", fmt.Errorf("inserting middleware: %w", err))
 		return
-	}
-	
-	rowsAffected, err := result.RowsAffected()
-	if err == nil {
-		log.Printf("Insert affected %d rows", rowsAffected)
 	}
 
 	// Remove from deleted_templates if it was previously deleted (user is re-creating it)
-	_, _ = tx.Exec("DELETE FROM deleted_templates WHERE id = ? AND type = 'middleware'", id)
-
-	// Commit the transaction
-	if txErr = tx.Commit(); txErr != nil {
-		log.Printf("Error committing transaction: %v", txErr)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
+	if _, err := tx.Exec("DELETE FROM deleted_templates WHERE id = ? AND type = 'middleware'", id); err != nil {
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to save middleware", fmt.Errorf("clearing the deleted-template mark: %w", err))
 		return
 	}
 
-	log.Printf("Successfully created middleware %s (%s)", middleware.Name, id)
-	c.JSON(http.StatusCreated, gin.H{
+	// Commit the transaction
+	if err = tx.Commit(); err != nil {
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("committing transaction: %w", err))
+		return
+	}
+
+	slog.Info("middleware created", "name", middleware.Name, "id", id)
+	httpjson.Write(w, http.StatusCreated, map[string]interface{}{
 		"id":     id,
 		"name":   middleware.Name,
 		"type":   middleware.Type,
-		"config": middleware.Config,
+		"config": hideSecrets(middleware.Config),
 	})
 }
 
 // GetMiddleware returns a specific middleware configuration
-func (h *MiddlewareHandler) GetMiddleware(c *gin.Context) {
-	id := c.Param("id")
-	if id == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Middleware ID is required")
+func (h *MiddlewareHandler) GetMiddleware(w http.ResponseWriter, r *http.Request) {
+	id, ok := validParam(w, r, "id", "The middleware id")
+	if !ok {
 		return
 	}
 
 	var name, typ, configStr string
 	err := h.DB.QueryRow("SELECT name, type, config FROM middlewares WHERE id = ?", id).Scan(&name, &typ, &configStr)
-	if err == sql.ErrNoRows {
-		ResponseWithError(c, http.StatusNotFound, "Middleware not found")
+	if errors.Is(err, sql.ErrNoRows) {
+		ResponseWithError(w, r, http.StatusNotFound, "Middleware not found")
 		return
 	} else if err != nil {
-		log.Printf("Error fetching middleware: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to fetch middleware")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to fetch middleware", fmt.Errorf("fetching middleware: %w", err))
 		return
 	}
 
 	var config map[string]interface{}
 	if err := json.Unmarshal([]byte(configStr), &config); err != nil {
-		log.Printf("Error parsing middleware config: %v", err)
+		slog.Warn("a middleware's settings could not be read, so they are shown empty; save the middleware again in the middlewares screen", "id", id, "error", err)
 		config = map[string]interface{}{}
 	}
 
-	c.JSON(http.StatusOK, gin.H{
+	httpjson.Write(w, http.StatusOK, map[string]interface{}{
 		"id":     id,
 		"name":   name,
 		"type":   typ,
-		"config": config,
+		"config": hideSecrets(config),
 	})
 }
 
 // UpdateMiddleware updates a middleware configuration
-func (h *MiddlewareHandler) UpdateMiddleware(c *gin.Context) {
-	id := c.Param("id")
-	if id == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Middleware ID is required")
+func (h *MiddlewareHandler) UpdateMiddleware(w http.ResponseWriter, r *http.Request) {
+	id, ok := validParam(w, r, "id", "The middleware id")
+	if !ok {
 		return
 	}
 
@@ -227,108 +209,79 @@ func (h *MiddlewareHandler) UpdateMiddleware(c *gin.Context) {
 		Config map[string]interface{} `json:"config" binding:"required"`
 	}
 
-	if err := c.ShouldBindJSON(&middleware); err != nil {
-		ResponseWithError(c, http.StatusBadRequest, fmt.Sprintf("Invalid request: %v", err))
+	if err := httpjson.Decode(r, &middleware); err != nil {
+		ResponseWithErrorFor(w, r, http.StatusBadRequest, "The request body is not valid.", err)
 		return
 	}
 
 	// Validate middleware type
 	if !isValidMiddlewareType(middleware.Type) {
-		ResponseWithError(c, http.StatusBadRequest, fmt.Sprintf("Invalid middleware type: %s", middleware.Type))
+		ResponseWithError(w, r, http.StatusBadRequest, fmt.Sprintf("Invalid middleware type: %s", middleware.Type))
 		return
 	}
 
-	// Check if middleware exists
-	var exists int
-	err := h.DB.QueryRow("SELECT 1 FROM middlewares WHERE id = ?", id).Scan(&exists)
-	if err == sql.ErrNoRows {
-		ResponseWithError(c, http.StatusNotFound, "Middleware not found")
+	// Check the middleware exists, and read what it has saved so that
+	// secrets sent back as SecretKept keep their saved values.
+	var savedStr string
+	err := h.DB.QueryRow("SELECT config FROM middlewares WHERE id = ?", id).Scan(&savedStr)
+	if errors.Is(err, sql.ErrNoRows) {
+		ResponseWithError(w, r, http.StatusNotFound, "Middleware not found")
 		return
 	} else if err != nil {
-		log.Printf("Error checking middleware existence: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("checking middleware existence: %w", err))
+		return
+	}
+	var saved map[string]interface{}
+	_ = json.Unmarshal([]byte(savedStr), &saved)
+	if err := keepSecrets(middleware.Config, saved); err != nil {
+		ResponseWithError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
 
 	// Convert config to JSON string
-	configJSON, err := json.Marshal(middleware.Config)
-	if err != nil {
-		log.Printf("Error encoding config: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to encode config")
-		return
-	}
+	configJSON := mustJSON(middleware.Config)
 
 	// Update in database using a transaction
-	tx, err := h.DB.Begin()
+	tx, err := h.DB.BeginTx(r.Context(), nil)
 	if err != nil {
-		log.Printf("Error beginning transaction: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
-		return
-	}
-	
-	// If something goes wrong, rollback
-	var txErr error
-	defer func() {
-		if txErr != nil {
-			tx.Rollback()
-			log.Printf("Transaction rolled back due to error: %v", txErr)
-		}
-	}()
-	
-	log.Printf("Attempting to update middleware %s with name=%s, type=%s", 
-		id, middleware.Name, middleware.Type)
-	
-	result, txErr := tx.Exec(
-		"UPDATE middlewares SET name = ?, type = ?, config = ?, updated_at = ? WHERE id = ?",
-		middleware.Name, middleware.Type, string(configJSON), time.Now(), id,
-	)
-	
-	if txErr != nil {
-		log.Printf("Error updating middleware: %v", txErr)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to update middleware")
-		return
-	}
-	
-	rowsAffected, err := result.RowsAffected()
-	if err == nil {
-		log.Printf("Update affected %d rows", rowsAffected)
-		if rowsAffected == 0 {
-			log.Printf("Warning: Update query succeeded but no rows were affected")
-		}
-	}
-	
-	// Commit the transaction
-	if txErr = tx.Commit(); txErr != nil {
-		log.Printf("Error committing transaction: %v", txErr)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("beginning transaction: %w", err))
 		return
 	}
 
-	// Double-check that the middleware was updated
-	var updatedName string
-	err = h.DB.QueryRow("SELECT name FROM middlewares WHERE id = ?", id).Scan(&updatedName)
+	// Every way out of the handler that does not commit rolls back, which is
+	// what releases the connection and the write lock the transaction holds.
+	// After a commit the rollback does nothing.
+	defer func() { _ = tx.Rollback() }()
+
+	_, err = tx.Exec(
+		"UPDATE middlewares SET name = ?, type = ?, config = ?, updated_at = ? WHERE id = ?",
+		middleware.Name, middleware.Type, configJSON, time.Now(), id,
+	)
+
 	if err != nil {
-		log.Printf("Warning: Could not verify middleware update: %v", err)
-	} else if updatedName != middleware.Name {
-		log.Printf("Warning: Name mismatch after update. Expected '%s', got '%s'", middleware.Name, updatedName)
-	} else {
-		log.Printf("Successfully verified middleware update for %s", id)
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to update middleware", fmt.Errorf("updating middleware: %w", err))
+		return
+	}
+
+	// Commit the transaction
+	if err = tx.Commit(); err != nil {
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("committing transaction: %w", err))
+		return
 	}
 
 	// Return the updated middleware
-	c.JSON(http.StatusOK, gin.H{
+	httpjson.Write(w, http.StatusOK, map[string]interface{}{
 		"id":     id,
 		"name":   middleware.Name,
 		"type":   middleware.Type,
-		"config": middleware.Config,
+		"config": hideSecrets(middleware.Config),
 	})
 }
 
 // DeleteMiddleware deletes a middleware configuration
-func (h *MiddlewareHandler) DeleteMiddleware(c *gin.Context) {
-	id := c.Param("id")
-	if id == "" {
-		ResponseWithError(c, http.StatusBadRequest, "Middleware ID is required")
+func (h *MiddlewareHandler) DeleteMiddleware(w http.ResponseWriter, r *http.Request) {
+	id, ok := validParam(w, r, "id", "The middleware id")
+	if !ok {
 		return
 	}
 
@@ -336,70 +289,57 @@ func (h *MiddlewareHandler) DeleteMiddleware(c *gin.Context) {
 	var count int
 	err := h.DB.QueryRow("SELECT COUNT(*) FROM resource_middlewares WHERE middleware_id = ?", id).Scan(&count)
 	if err != nil {
-		log.Printf("Error checking middleware dependencies: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("checking middleware dependencies: %w", err))
 		return
 	}
 
 	if count > 0 {
-		ResponseWithError(c, http.StatusConflict, fmt.Sprintf("Cannot delete middleware because it is used by %d resources", count))
+		ResponseWithError(w, r, http.StatusConflict, fmt.Sprintf("Cannot delete middleware because it is used by %d resources", count))
 		return
 	}
 
 	// Delete from database using a transaction
-	tx, err := h.DB.Begin()
+	tx, err := h.DB.BeginTx(r.Context(), nil)
 	if err != nil {
-		log.Printf("Error beginning transaction: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("beginning transaction: %w", err))
 		return
 	}
-	
-	// If something goes wrong, rollback
-	var txErr error
-	defer func() {
-		if txErr != nil {
-			tx.Rollback()
-			log.Printf("Transaction rolled back due to error: %v", txErr)
-		}
-	}()
-	
-	log.Printf("Attempting to delete middleware %s", id)
 
-	result, txErr := tx.Exec("DELETE FROM middlewares WHERE id = ?", id)
-	if txErr != nil {
-		log.Printf("Error deleting middleware: %v", txErr)
-		ResponseWithError(c, http.StatusInternalServerError, "Failed to delete middleware")
+	// Every way out of the handler that does not commit rolls back, which is
+	// what releases the connection and the write lock the transaction holds.
+	// After a commit the rollback does nothing.
+	defer func() { _ = tx.Rollback() }()
+
+	result, err := tx.Exec("DELETE FROM middlewares WHERE id = ?", id)
+	if err != nil {
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to delete middleware", fmt.Errorf("deleting middleware: %w", err))
 		return
 	}
 
 	rowsAffected, err := result.RowsAffected()
 	if err != nil {
-		log.Printf("Error getting rows affected: %v", err)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("getting rows affected: %w", err))
 		return
 	}
 
 	if rowsAffected == 0 {
-		ResponseWithError(c, http.StatusNotFound, "Middleware not found")
+		ResponseWithError(w, r, http.StatusNotFound, "Middleware not found")
 		return
 	}
 
 	// Track deletion to prevent template from being re-created on restart
-	_, txErr = tx.Exec("INSERT OR REPLACE INTO deleted_templates (id, type) VALUES (?, 'middleware')", id)
-	if txErr != nil {
-		log.Printf("Warning: Failed to track deleted template: %v", txErr)
+	_, err = tx.Exec("INSERT OR REPLACE INTO deleted_templates (id, type) VALUES (?, 'middleware')", id)
+	if err != nil {
+		slog.Warn("a deleted template could not be recorded, so it comes back the next time templates load; delete it again", "error", err)
 		// Continue anyway - this is not critical
 	}
 
-	log.Printf("Delete affected %d rows", rowsAffected)
-
 	// Commit the transaction
-	if txErr = tx.Commit(); txErr != nil {
-		log.Printf("Error committing transaction: %v", txErr)
-		ResponseWithError(c, http.StatusInternalServerError, "Database error")
+	if err = tx.Commit(); err != nil {
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("committing transaction: %w", err))
 		return
 	}
 
-	log.Printf("Successfully deleted middleware %s", id)
-	c.JSON(http.StatusOK, gin.H{"message": "Middleware deleted successfully"})
+	slog.Info("middleware deleted", "id", id)
+	httpjson.Write(w, http.StatusOK, map[string]interface{}{"message": "Middleware deleted successfully"})
 }
