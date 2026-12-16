@@ -20,6 +20,10 @@ type DataSourceHandler struct {
 	// AllowLocalTargets lets an address point at a loopback, link-local or
 	// metadata address. See ServerConfig.AllowLocalDataSources.
 	AllowLocalTargets bool
+	// ProviderTokenSet says whether Traefik must bring a provider token to
+	// read the served configuration. Settings warns when it is not set and
+	// Pangolin's configuration needs a credential.
+	ProviderTokenSet bool
 }
 
 // NewDataSourceHandler creates a new data source handler
@@ -51,8 +55,9 @@ func (h *DataSourceHandler) GetDataSources(w http.ResponseWriter, r *http.Reques
 	// Secrets are write-only: the response says whether one is stored, never
 	// what it is.
 	httpjson.Write(w, http.StatusOK, map[string]interface{}{
-		"active_source": activeSource,
-		"sources":       models.PublicDataSources(sources),
+		"active_source":      activeSource,
+		"sources":            models.PublicDataSources(sources),
+		"provider_token_set": h.ProviderTokenSet,
 	})
 }
 

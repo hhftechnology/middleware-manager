@@ -1,5 +1,5 @@
 import { screen, waitFor, within } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { secureHeaders } from '@/test/api'
 import { findTitle, renderApp } from '@/test/render'
@@ -18,10 +18,12 @@ const laptop = {
   subject: 'CN=Laptop',
   expiry: '2030-01-01T00:00:00Z',
   revoked: false,
+  downloaded: false,
   created_at: '2026-12-12T00:00:00Z',
 }
 const oldPhone = { ...laptop, id: 'c2', name: 'Old phone', revoked: true }
 const expired = { ...laptop, id: 'c3', name: 'Tablet', expiry: '2020-01-01T00:00:00Z' }
+const desktop = { ...laptop, id: 'c4', name: 'Desktop', downloaded: true }
 
 describe('Security: TLS', () => {
   it('turns post-quantum only on', async () => {
@@ -130,19 +132,61 @@ describe('Security: mutual TLS', () => {
   it('lists client certificates with their state and how to get each one', async () => {
     renderApp(PATH, {
       'GET /api/mtls/config': { body: withCA },
-      'GET /api/mtls/clients': { body: [laptop, oldPhone, expired] },
+      'GET /api/mtls/clients': { body: [laptop, oldPhone, expired, desktop] },
     })
     const table = await screen.findByRole('table', { name: 'Client certificates' })
     const row = (name: RegExp) => within(table).getByRole('row', { name })
     expect(within(row(/Laptop/)).getByText('Valid')).toBeInTheDocument()
-    expect(within(row(/Laptop/)).getByRole('link', { name: 'Download Laptop' })).toHaveAttribute(
-      'href',
-      '/api/mtls/clients/c1/download',
-    )
+    expect(within(row(/Laptop/)).getByRole('button', { name: 'Download Laptop' })).toBeInTheDocument()
     expect(within(row(/Old phone/)).getByText('Revoked')).toBeInTheDocument()
-    expect(within(row(/Old phone/)).queryByRole('link', { name: 'Download Old phone' })).not.toBeInTheDocument()
+    expect(within(row(/Old phone/)).queryByRole('button', { name: 'Download Old phone' })).not.toBeInTheDocument()
     expect(within(row(/Tablet/)).getByText('Expired')).toBeInTheDocument()
+    expect(within(row(/Desktop/)).getByText('Downloaded')).toBeInTheDocument()
+    expect(within(row(/Desktop/)).queryByRole('button', { name: 'Download Desktop' })).not.toBeInTheDocument()
     expect(screen.getByText(/2 client certificates issued/)).toBeInTheDocument()
+  })
+
+  it('downloads a bundle once, after saying it is the only download', async () => {
+    const saved: string[] = []
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
+      saved.push(this.download)
+    })
+    const create = URL.createObjectURL
+    URL.createObjectURL = () => 'blob:bundle'
+    const { user, server } = renderApp(PATH, {
+      'GET /api/mtls/config': { body: withCA },
+      'GET /api/mtls/clients': { body: [laptop] },
+      'GET /api/mtls/clients/c1/download': {
+        text: 'p12-bytes',
+        headers: { 'Content-Type': 'application/x-pkcs12', 'Content-Disposition': 'attachment; filename="Laptop.p12"' },
+      },
+    })
+    await user.click(await screen.findByRole('button', { name: 'Download Laptop' }))
+    const dialog = await screen.findByRole('alertdialog', { name: 'Download Laptop?' })
+    expect(within(dialog).getByText(/can be downloaded only once/)).toBeInTheDocument()
+    server.set('GET /api/mtls/clients', { body: [{ ...laptop, downloaded: true }] })
+    await user.click(within(dialog).getByRole('button', { name: 'Download bundle' }))
+    expect(await screen.findByText('Laptop downloaded')).toBeInTheDocument()
+    expect(saved).toEqual(['Laptop.p12'])
+    expect(await screen.findByText('Downloaded')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Download Laptop' })).not.toBeInTheDocument()
+    click.mockRestore()
+    URL.createObjectURL = create
+  })
+
+  it('shows the server message when the bundle was already taken', async () => {
+    const { user } = renderApp(PATH, {
+      'GET /api/mtls/config': { body: withCA },
+      'GET /api/mtls/clients': { body: [laptop] },
+      'GET /api/mtls/clients/c1/download': {
+        status: 409,
+        body: { code: 'conflict', status: 409, message: 'This bundle was already downloaded, and it can be downloaded only once.' },
+      },
+    })
+    await user.click(await screen.findByRole('button', { name: 'Download Laptop' }))
+    const dialog = await screen.findByRole('alertdialog', { name: 'Download Laptop?' })
+    await user.click(within(dialog).getByRole('button', { name: 'Download bundle' }))
+    expect(await within(dialog).findByText(/already downloaded/)).toBeInTheDocument()
   })
 
   it('revokes and deletes a client certificate after asking', async () => {

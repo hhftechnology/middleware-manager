@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-import { anyBody, request } from './client'
+import { anyBody, request, requestFile } from './client'
 
 export const mtlsConfigSchema = z.object({
   enabled: z.boolean(),
@@ -19,6 +19,7 @@ export const clientSchema = z.object({
   expiry: z.string().nullish(),
   revoked: z.boolean(),
   revoked_at: z.string().nullish(),
+  downloaded: z.boolean(),
   created_at: z.string(),
 })
 export type MTLSClient = z.infer<typeof clientSchema>
@@ -57,7 +58,9 @@ export const mtlsApi = {
   createClient: (client: NewClient) => request('POST', '/api/mtls/clients', clientSchema, { body: client }),
   revokeClient: (id: string) => request('PUT', `/api/mtls/clients/${encodeURIComponent(id)}/revoke`, anyBody),
   deleteClient: (id: string) => request('DELETE', `/api/mtls/clients/${encodeURIComponent(id)}`, anyBody),
-  downloadUrl: (id: string) => `/api/mtls/clients/${encodeURIComponent(id)}/download`,
+  /** Takes the client's bundle. The server hands each bundle out once and then forgets its key. */
+  downloadClient: (id: string, name: string) =>
+    requestFile(`/api/mtls/clients/${encodeURIComponent(id)}/download`, `${name}.p12`),
   pluginCheck: () => request('GET', '/api/mtls/plugin/check', pluginCheckSchema),
   whitelistDefaults: () => request('GET', '/api/mtls/middleware/config', whitelistDefaultsSchema),
   setWhitelistDefaults: (config: WhitelistDefaults) =>

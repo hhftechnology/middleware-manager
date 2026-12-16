@@ -113,14 +113,14 @@ func TestCertGenerator_GetClient_NotFound(t *testing.T) {
 	}
 }
 
-// TestCertGenerator_GetClientP12_NotFound tests getting P12 for non-existent client
-func TestCertGenerator_GetClientP12_NotFound(t *testing.T) {
+// TestCertGenerator_TakeClientP12_NotFound tests taking P12 for non-existent client
+func TestCertGenerator_TakeClientP12_NotFound(t *testing.T) {
 	db := newTestSQLDB(t)
 	cg := NewCertGenerator(db)
 
-	_, _, err := cg.GetClientP12("nonexistent-id")
+	_, _, err := cg.TakeClientP12("nonexistent-id")
 	if err == nil {
-		t.Error("GetClientP12() should error for non-existent client")
+		t.Error("TakeClientP12() should error for non-existent client")
 	}
 }
 
@@ -483,9 +483,9 @@ func TestCertGenerator_ClientLifecycle(t *testing.T) {
 	}
 
 	// Get P12
-	p12Data, name, err := cg.GetClientP12(client.ID)
+	p12Data, name, err := cg.TakeClientP12(client.ID)
 	if err != nil {
-		t.Fatalf("GetClientP12() error = %v", err)
+		t.Fatalf("TakeClientP12() error = %v", err)
 	}
 	if len(p12Data) == 0 {
 		t.Error("expected non-empty P12 data")
@@ -514,8 +514,8 @@ func TestCertGenerator_ClientLifecycle(t *testing.T) {
 	if !revoked.Revoked {
 		t.Error("expected client to be revoked")
 	}
-	if p12, _, err := cg.GetClientP12(client.ID); !errors.Is(err, ErrClientRevoked) || p12 != nil {
-		t.Errorf("GetClientP12() of a revoked client = %d bytes, %v; want ErrClientRevoked", len(p12), err)
+	if p12, _, err := cg.TakeClientP12(client.ID); !errors.Is(err, ErrClientRevoked) || p12 != nil {
+		t.Errorf("TakeClientP12() of a revoked client = %d bytes, %v; want ErrClientRevoked", len(p12), err)
 	}
 
 	// Delete client

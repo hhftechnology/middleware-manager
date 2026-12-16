@@ -156,7 +156,7 @@ func (cg *CertGenerator) DeleteCA() error {
 // GetClients retrieves all client certificates
 func (cg *CertGenerator) GetClients() ([]models.MTLSClient, error) {
 	rows, err := cg.db.Query(`
-		SELECT id, name, cert, p12_password_hint, subject, expiry, revoked, revoked_at, created_at
+		SELECT id, name, cert, p12_password_hint, subject, expiry, revoked, revoked_at, created_at, p12 IS NULL
 		FROM mtls_clients
 		ORDER BY created_at DESC
 	`)
@@ -171,7 +171,7 @@ func (cg *CertGenerator) GetClients() ([]models.MTLSClient, error) {
 		var expiry, revokedAt sql.NullTime
 		var revoked int
 
-		err := rows.Scan(&client.ID, &client.Name, &client.Cert, &client.P12PasswordHint, &client.Subject, &expiry, &revoked, &revokedAt, &client.CreatedAt)
+		err := rows.Scan(&client.ID, &client.Name, &client.Cert, &client.P12PasswordHint, &client.Subject, &expiry, &revoked, &revokedAt, &client.CreatedAt, &client.Downloaded)
 		if err != nil {
 			return nil, fmt.Errorf("failed to scan client row: %w", err)
 		}
@@ -200,9 +200,9 @@ func (cg *CertGenerator) GetClient(id string) (*models.MTLSClient, error) {
 	var revoked int
 
 	err := cg.db.QueryRow(`
-		SELECT id, name, cert, p12_password_hint, subject, expiry, revoked, revoked_at, created_at
+		SELECT id, name, cert, p12_password_hint, subject, expiry, revoked, revoked_at, created_at, p12 IS NULL
 		FROM mtls_clients WHERE id = ?
-	`, id).Scan(&client.ID, &client.Name, &client.Cert, &client.P12PasswordHint, &client.Subject, &expiry, &revoked, &revokedAt, &client.CreatedAt)
+	`, id).Scan(&client.ID, &client.Name, &client.Cert, &client.P12PasswordHint, &client.Subject, &expiry, &revoked, &revokedAt, &client.CreatedAt, &client.Downloaded)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get client: %w", err)
 	}
@@ -218,22 +218,47 @@ func (cg *CertGenerator) GetClient(id string) (*models.MTLSClient, error) {
 	return &client, nil
 }
 
-// GetClientP12 retrieves the PKCS#12 data for a client
-func (cg *CertGenerator) GetClientP12(id string) ([]byte, string, error) {
+// TakeClientP12 hands out a client's PKCS#12 bundle once. The bundle holds
+// the client's private key, and nothing here asks who is downloading it, so
+// the bundle and the stored key are removed in the same transaction that
+// reads them: a second request, or one racing the first, gets
+// ErrClientDownloaded and a new client certificate has to be issued.
+func (cg *CertGenerator) TakeClientP12(id string) ([]byte, string, error) {
+	tx, err := cg.db.Begin()
+	if err != nil {
+		return nil, "", fmt.Errorf("failed to begin transaction: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	var p12Data []byte
 	var name string
 	var revoked int
-
-	err := cg.db.QueryRow(`SELECT p12, name, revoked FROM mtls_clients WHERE id = ?`, id).Scan(&p12Data, &name, &revoked)
+	err = tx.QueryRow(`SELECT p12, name, revoked FROM mtls_clients WHERE id = ?`, id).Scan(&p12Data, &name, &revoked)
 	if err != nil {
 		return nil, "", fmt.Errorf("failed to get client P12: %w", err)
 	}
 	if revoked == 1 {
 		return nil, name, ErrClientRevoked
 	}
+	if len(p12Data) == 0 {
+		return nil, name, ErrClientDownloaded
+	}
 
+	result, err := tx.Exec(`UPDATE mtls_clients SET p12 = NULL, key = '' WHERE id = ? AND p12 IS NOT NULL`, id)
+	if err != nil {
+		return nil, name, fmt.Errorf("failed to remove the client bundle: %w", err)
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return nil, name, ErrClientDownloaded
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, name, fmt.Errorf("failed to commit transaction: %w", err)
+	}
 	return p12Data, name, nil
 }
+
+// ErrClientDownloaded is returned for a bundle that was already downloaded.
+var ErrClientDownloaded = errors.New("the client bundle was already downloaded")
 
 // ErrClientRevoked is returned for the download of a revoked certificate.
 var ErrClientRevoked = errors.New("the client certificate is revoked")

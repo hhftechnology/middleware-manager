@@ -104,7 +104,7 @@ providers:
       Authorization: "Bearer <the PROVIDER_TOKEN value>"
 ```
 
-Without `PROVIDER_TOKEN` the endpoint answers anyone who reaches port 3456, as Pangolin's own endpoint does, and Middleware Manager says so in its log at start when Pangolin's data source has a credential.
+Without `PROVIDER_TOKEN` the endpoint answers anyone who reaches port 3456, as Pangolin's own endpoint does, and Middleware Manager says so in its log at start and on the Settings page when Pangolin's data source has a credential.
 
 To take Middleware Manager out again, point the endpoint back at Pangolin (`http://pangolin:3001/api/v1/traefik-config`) and restart Traefik.
 
@@ -513,7 +513,7 @@ The menu folds into a sheet on small screens, and on a desktop the rail collapse
 
 1. Install the `mtlswhitelist` plugin from **Plugins** and restart Traefik.
 2. In **Security**, **Mutual TLS**: set the certificate folder (inside `MTLS_CERTS_ROOT`, and mounted into Traefik at the same path), create the certificate authority, then turn mutual TLS on.
-3. Create a client certificate for each device and download its `.p12` file. Import it as shown in [Importing a client certificate](#importing-a-client-certificate).
+3. Create a client certificate for each device and download its `.p12` file. Each file downloads once, and Middleware Manager then forgets its private key, so keep the file; a lost one is replaced by creating a new client certificate. Import it as shown in [Importing a client certificate](#importing-a-client-certificate).
 4. On the resource's **Security** tab, turn **Mutual TLS** on. A request without a certificate from your authority gets your refusal message instead of the site.
 
 ## How Middleware Manager works
@@ -629,7 +629,7 @@ These steps were checked on Traefik v3.2, v3.6 and v3.8.2 with plugin v1.8.4 and
 <details>
 <summary><b>How to install a <code>.p12</code> client certificate in Firefox, Chrome, Edge, Safari, iOS and Android</b></summary>
 
-Each client certificate downloads as a `.p12` file holding the certificate and its private key, protected by the file password you set when you created it.
+Each client certificate downloads once, as a `.p12` file holding the certificate and its private key, protected by the file password you set when you created it.
 
 Before you start:
 

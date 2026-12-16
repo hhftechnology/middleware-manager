@@ -5,6 +5,7 @@ export interface Answer {
   status?: number
   body?: unknown
   text?: string
+  headers?: Record<string, string>
 }
 
 /** What a route answers with: a fixed answer, or one worked out from the request body. */
@@ -35,7 +36,7 @@ export function fakeServer(routes: Record<string, Route>) {
     if (route === undefined) throw new Error(`No fake route for ${method} ${path}`)
     const answer = typeof route === 'function' ? route(body) : route
     const text = answer.text ?? (answer.body === undefined ? '' : JSON.stringify(answer.body))
-    return new Response(text === '' ? null : text, { status: answer.status ?? 200 })
+    return new Response(text === '' ? null : text, { status: answer.status ?? 200, headers: answer.headers })
   })
   vi.stubGlobal('fetch', fetchMock)
 

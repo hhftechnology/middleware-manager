@@ -46,7 +46,13 @@ export function SettingsScreen() {
           Object.entries(data.sources)
             .toSorted(([a], [b]) => a.localeCompare(b))
             .map(([name, source]) => (
-              <DataSourceBlock key={name} name={name} source={source} active={name === data.active_source} />
+              <DataSourceBlock
+                key={name}
+                name={name}
+                source={source}
+                active={name === data.active_source}
+                providerTokenSet={data.provider_token_set}
+              />
             ))
         }
       </QueryState>

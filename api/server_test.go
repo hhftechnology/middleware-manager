@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -163,6 +164,22 @@ func TestServerProviderToken(t *testing.T) {
 			srv.router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/traefik-config/status", nil))
 			if rec.Code != http.StatusOK {
 				t.Errorf("the status check = %d, want 200 without a token", rec.Code)
+			}
+
+			// Settings reads whether a token is set, never the token.
+			rec = httptest.NewRecorder()
+			srv.router.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/datasource", nil))
+			var sources struct {
+				ProviderTokenSet *bool `json:"provider_token_set"`
+			}
+			if err := json.Unmarshal(rec.Body.Bytes(), &sources); err != nil || sources.ProviderTokenSet == nil {
+				t.Fatalf("GET /api/datasource has no provider_token_set: %v %s", err, rec.Body.String())
+			}
+			if *sources.ProviderTokenSet != (tt.token != "") {
+				t.Errorf("provider_token_set = %v, want %v", *sources.ProviderTokenSet, tt.token != "")
+			}
+			if tt.token != "" && strings.Contains(rec.Body.String(), tt.token) {
+				t.Errorf("the data sources answer holds the provider token: %s", rec.Body.String())
 			}
 		})
 	}

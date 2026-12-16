@@ -20,7 +20,7 @@ afterEach(() => {
 const counts = { total: 1, warnings: 0, errors: 0 }
 const section = { routers: counts, services: counts, middlewares: counts }
 const middleware = { id: 'm1', name: 'auth', type: 'basicAuth', config: {} }
-const client = { id: 'c1', name: 'laptop', subject: 'CN=laptop', revoked: false, created_at: '2026-01-01T00:00:00Z' }
+const client = { id: 'c1', name: 'laptop', subject: 'CN=laptop', revoked: false, downloaded: false, created_at: '2026-01-01T00:00:00Z' }
 const change = { message: 'Restart Traefik', moduleName: 'github.com/x/y' }
 const whitelistInput = {
   rules: [],
@@ -420,7 +420,7 @@ const cases: Case[] = [
     call: () => datasourceApi.list(),
     method: 'GET',
     path: '/api/datasource',
-    answer: { body: { active_source: 'pangolin', sources: { pangolin: makeDataSource() } } },
+    answer: { body: { active_source: 'pangolin', sources: { pangolin: makeDataSource() }, provider_token_set: true } },
   },
   {
     name: 'use a data source',

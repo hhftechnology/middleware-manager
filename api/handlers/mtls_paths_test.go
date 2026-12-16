@@ -141,6 +141,21 @@ func TestMTLSHandler_ClientLifecycle(t *testing.T) {
 		}
 	})
 
+	t.Run("the bundle downloads only once", func(t *testing.T) {
+		again := call(t, handler.DownloadClientP12, http.MethodGet, "/api/mtls/clients/"+id+"/p12", "", params("id", id))
+		wantError(t, again, http.StatusConflict, "conflict")
+		if strings.Contains(again.Header().Get("Content-Type"), "pkcs12") {
+			t.Error("a downloaded bundle was offered a second time")
+		}
+		if !strings.Contains(again.Body.String(), "only once") {
+			t.Errorf("the refusal does not say why: %s", again.Body.String())
+		}
+		detail := wantStatus(t, call(t, handler.GetClient, http.MethodGet, "/api/mtls/clients/"+id, "", params("id", id)), http.StatusOK)
+		if detail["downloaded"] != true {
+			t.Errorf("client after the download = %v, want downloaded", detail)
+		}
+	})
+
 	t.Run("an unknown client has no bundle", func(t *testing.T) {
 		rec := call(t, handler.DownloadClientP12, http.MethodGet, "/api/mtls/clients/missing/p12", "", params("id", "missing"))
 		wantError(t, rec, http.StatusNotFound, "not_found")

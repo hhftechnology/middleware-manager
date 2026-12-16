@@ -82,7 +82,7 @@ describe('Dashboard', () => {
   })
 
   it('says so when the active source has no saved settings', async () => {
-    renderApp('/', { 'GET /api/datasource': { body: { active_source: 'traefik', sources: {} } } })
+    renderApp('/', { 'GET /api/datasource': { body: { active_source: 'traefik', sources: {}, provider_token_set: false } } })
     expect(await screen.findByText('The active source has no saved settings yet.')).toBeInTheDocument()
   })
 

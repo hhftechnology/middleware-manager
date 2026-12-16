@@ -44,8 +44,34 @@ function ConnectionTest({ name }: { name: string }) {
   )
 }
 
+/**
+ * Pangolin's configuration is behind a credential, but this service serves it
+ * to Traefik without one: anyone who reaches the port can read it.
+ */
+function OpenProviderWarning() {
+  return (
+    <Banner type="warning" title="Traefik reads Pangolin's configuration from here without a token">
+      Pangolin asks for a credential, but anyone who reaches port 3456 can read the configuration it protects. Set
+      PROVIDER_TOKEN on Middleware Manager and send the same token from Traefik's HTTP provider, or keep the port
+      private.
+    </Banner>
+  )
+}
+
 /** One place Middleware Manager can read routers from, with its address and sign-in. */
-export function DataSourceBlock({ name, source, active }: { name: string; source: DataSource; active: boolean }) {
+export function DataSourceBlock({
+  name,
+  source,
+  active,
+  providerTokenSet,
+}: {
+  name: string
+  source: DataSource
+  active: boolean
+  providerTokenSet: boolean
+}) {
+  const openProvider =
+    name === 'pangolin' && !providerTokenSet && (source.basic_auth.password_set || source.bearer_token_set)
   const [draft, setDraft] = useState<DataSourceInput>(() => inputFrom(source))
   const save = useChange((input: DataSourceInput) => datasourceApi.save(name, input), {
     invalidate,
@@ -75,6 +101,7 @@ export function DataSourceBlock({ name, source, active }: { name: string; source
       </ContentBlock.Header>
       <ContentBlock.Content>
         <div className="flex flex-col gap-6">
+          {openProvider ? <OpenProviderWarning /> : null}
           <ChangeError error={use.error} />
           <Form
             aria-label={`${label} connection`}

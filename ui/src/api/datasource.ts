@@ -13,6 +13,8 @@ export type DataSource = z.infer<typeof sourceSchema>
 const sourcesSchema = z.object({
   active_source: z.string(),
   sources: z.record(z.string(), sourceSchema),
+  /** Whether Traefik must bring a provider token to read the served configuration. */
+  provider_token_set: z.boolean(),
 })
 export type DataSources = z.infer<typeof sourcesSchema>
 

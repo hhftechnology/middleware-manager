@@ -11,8 +11,22 @@ const twoSources = {
       traefik: makeDataSource({ type: 'traefik', url: 'http://traefik:8080', bearer_token_set: true }),
       pangolin: makeDataSource({ basic_auth: { username: 'admin', password_set: true } }),
     },
+    provider_token_set: true,
   },
 }
+
+/** Pangolin's data source with the given credential and the provider token set or not. */
+function pangolinOnly(credential: boolean, providerTokenSet: boolean) {
+  return {
+    body: {
+      active_source: 'pangolin',
+      sources: { pangolin: makeDataSource({ bearer_token_set: credential }) },
+      provider_token_set: providerTokenSet,
+    },
+  }
+}
+
+const openWarning = 'Traefik reads Pangolin\'s configuration from here without a token'
 
 describe('Settings', () => {
   it('lists each data source and marks the one in use', async () => {
@@ -118,5 +132,21 @@ describe('Settings', () => {
     renderApp('/settings')
     expect(await screen.findByText('5.0.0')).toBeInTheDocument()
     expect(screen.getByText('abc1234')).toBeInTheDocument()
+  })
+  it('warns when Pangolin needs a credential and Traefik reads this service without a token', async () => {
+    renderApp('/settings', { 'GET /api/datasource': pangolinOnly(true, false) })
+    const pangolin = await screen.findByRole('heading', { level: 2, name: 'Pangolin' })
+    expect(pangolin).toBeInTheDocument()
+    expect(await screen.findByText(openWarning)).toBeInTheDocument()
+    expect(screen.getByText(/Set PROVIDER_TOKEN on Middleware Manager/)).toBeInTheDocument()
+  })
+
+  it.each([
+    ['the provider token is set', pangolinOnly(true, true)],
+    ['Pangolin needs no credential', pangolinOnly(false, false)],
+  ])('does not warn when %s', async (_, answer) => {
+    renderApp('/settings', { 'GET /api/datasource': answer })
+    await screen.findByRole('form', { name: 'Pangolin connection' })
+    expect(screen.queryByText(openWarning)).not.toBeInTheDocument()
   })
 })

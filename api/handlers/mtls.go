@@ -203,16 +203,23 @@ func (h *MTLSHandler) GetClient(w http.ResponseWriter, r *http.Request) {
 	httpjson.Write(w, http.StatusOK, client)
 }
 
-// DownloadClientP12 downloads the PKCS#12 file for a client
+// DownloadClientP12 hands out a client's PKCS#12 bundle, once. The bundle
+// carries the private key and this service has no sign-in, so after the first
+// download the bundle is gone and a new client certificate is the way to get
+// another.
 func (h *MTLSHandler) DownloadClientP12(w http.ResponseWriter, r *http.Request) {
 	id, ok := validParam(w, r, "id", "The client id")
 	if !ok {
 		return
 	}
 
-	p12Data, name, err := h.CertGenerator.GetClientP12(id)
+	p12Data, name, err := h.CertGenerator.TakeClientP12(id)
 	if errors.Is(err, services.ErrClientRevoked) {
 		ResponseWithErrorFor(w, r, http.StatusConflict, "This client certificate is revoked, so it can no longer be downloaded.", err)
+		return
+	}
+	if errors.Is(err, services.ErrClientDownloaded) {
+		ResponseWithErrorFor(w, r, http.StatusConflict, "This bundle was already downloaded, and it can be downloaded only once. Create a new client certificate to get another.", err)
 		return
 	}
 	if err != nil {

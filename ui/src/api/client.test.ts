@@ -3,7 +3,7 @@ import { z } from 'zod'
 
 import { fakeServer } from '@/test/server'
 
-import { ApiError, request } from './client'
+import { ApiError, filenameFrom, request, requestFile } from './client'
 
 afterEach(() => {
   vi.unstubAllGlobals()
@@ -108,5 +108,44 @@ describe('request', () => {
     const abort = new DOMException('stopped', 'AbortError')
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(abort))
     await expect(request('GET', '/api/x', thing)).rejects.toBe(abort)
+  })
+})
+
+describe('filenameFrom', () => {
+  it.each([
+    ['attachment; filename="Laptop.p12"', 'Laptop.p12'],
+    ['attachment; filename=plain.p12', 'plain.p12'],
+    ["attachment; filename*=utf-8''Caf%C3%A9.p12", 'Caf\u00e9.p12'],
+    ["attachment; filename*=utf-8''%E0%A4.p12", 'fallback.p12'],
+    ['attachment', 'fallback.p12'],
+    [null, 'fallback.p12'],
+  ])('reads %s', (header, name) => {
+    expect(filenameFrom(header, 'fallback.p12')).toBe(name)
+  })
+})
+
+describe('requestFile', () => {
+  it('returns the file and the name the server gave it', async () => {
+    fakeServer({
+      'GET /api/file': { text: 'bytes', headers: { 'Content-Disposition': 'attachment; filename="a.p12"' } },
+    })
+    const file = await requestFile('/api/file', 'b.p12')
+    expect(file.filename).toBe('a.p12')
+    expect(await file.blob.text()).toBe('bytes')
+  })
+
+  it('raises the server message on a failure', async () => {
+    fakeServer({ 'GET /api/file': { status: 409, body: { code: 'conflict', message: 'taken once' } } })
+    const error = await failure(requestFile('/api/file', 'b.p12'))
+    expect(error.message).toBe('taken once')
+    expect(error.code).toBe('conflict')
+  })
+
+  it('says when the server cannot be reached, and passes an abort through', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('down')))
+    expect((await failure(requestFile('/api/file', 'b.p12'))).code).toBe('network')
+    const abort = new DOMException('stopped', 'AbortError')
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(abort))
+    await expect(requestFile('/api/file', 'b.p12')).rejects.toBe(abort)
   })
 })

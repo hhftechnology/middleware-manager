@@ -101,5 +101,47 @@ export async function request<T>(
   return parsed.data
 }
 
+/** A file the server sent, with the name it asked the browser to save it under. */
+export interface ServerFile {
+  blob: Blob
+  filename: string
+}
+
+/**
+ * Reads the file name from a Content-Disposition header: the encoded
+ * `filename*` form when present, otherwise the plain `filename`.
+ */
+export function filenameFrom(header: string | null, fallback: string): string {
+  if (!header) return fallback
+  const encoded = /filename\*\s*=\s*[^']*'[^']*'([^;]+)/i.exec(header)
+  if (encoded?.[1]) {
+    try {
+      return decodeURIComponent(encoded[1].trim())
+    } catch {
+      return fallback
+    }
+  }
+  const plain = /filename\s*=\s*("([^"]*)"|[^;]+)/i.exec(header)
+  const name = plain?.[2] ?? plain?.[1]
+  return name ? name.trim() : fallback
+}
+
+/**
+ * Fetches a file. A failure is an ApiError read from the server's envelope,
+ * as for every other call, so a screen shows the server's own message.
+ */
+export async function requestFile(path: string, fallbackName: string): Promise<ServerFile> {
+  let response: Response
+  try {
+    response = await fetch(path, { method: 'GET' })
+  } catch (cause) {
+    if (cause instanceof DOMException && cause.name === 'AbortError') throw cause
+    throw new ApiError('Middleware Manager could not be reached.', 0, 'network')
+  }
+  if (!response.ok) throw toError(response.status, await readBody(response))
+  const blob = await response.blob()
+  return { blob, filename: filenameFrom(response.headers.get('Content-Disposition'), fallbackName) }
+}
+
 /** A write whose answer the caller does not read. */
 export const anyBody = z.unknown()

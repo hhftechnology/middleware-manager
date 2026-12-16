@@ -113,6 +113,7 @@ func NewServer(dbWrapper *database.DB, config ServerConfig, configManager *servi
 	resourceHandler := handlers.NewResourceHandler(db)
 	configHandler := handlers.NewConfigHandler(db)
 	dataSourceHandler := handlers.NewDataSourceHandler(configManager, config.AllowLocalDataSources)
+	dataSourceHandler.ProviderTokenSet = config.ProviderToken != ""
 	serviceHandler := handlers.NewServiceHandler(db)
 	// Initialize PluginHandler with ConfigManager for Traefik API access
 	pluginHandler := handlers.NewPluginHandler(db, traefikStaticConfigPath, configManager)

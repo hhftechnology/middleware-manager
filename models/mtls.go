@@ -32,6 +32,8 @@ type MTLSClient struct {
 	Revoked         bool       `json:"revoked"`
 	RevokedAt       *time.Time `json:"revoked_at,omitempty"`
 	CreatedAt       time.Time  `json:"created_at"`
+	// Downloaded says the bundle was handed out; it is offered only once.
+	Downloaded bool `json:"downloaded"`
 }
 
 // CreateCARequest represents the request to create a new Certificate Authority

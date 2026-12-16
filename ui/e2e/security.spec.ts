@@ -184,8 +184,17 @@ test('set up mutual TLS: authority, client certificate, default rules, a resourc
   const row = page.getByRole('table', { name: 'Client certificates' }).getByRole('row', { name: /Laptop/ })
   await expect(row.getByText('Valid')).toBeVisible()
   const download = page.waitForEvent('download')
-  await row.getByRole('link', { name: 'Download Laptop' }).click()
-  expect((await download).suggestedFilename()).toMatch(/\.p12$/)
+  await pressAndConfirm(page, 'Download Laptop', 'Download Laptop?', 'Download bundle')
+  expect((await download).suggestedFilename()).toBe('Laptop.p12')
+  await confirmed(page, 'Laptop downloaded')
+  // The bundle is handed out once: the button gives way to a mark, and the
+  // server refuses a second download.
+  await expect(row.getByText('Downloaded')).toBeVisible()
+  await expect(row.getByRole('button', { name: 'Download Laptop' })).toHaveCount(0)
+  const clients = (await (await page.request.get('/api/mtls/clients')).json()) as { id: string; name: string }[]
+  const laptop = clients.find((one) => one.name === 'Laptop')
+  const again = await page.request.get(`/api/mtls/clients/${laptop?.id ?? ''}/download`)
+  expect(again.status()).toBe(409)
 
   const defaults = page.getByRole('form', { name: 'Default certificate rules' })
   await defaults.getByRole('textbox', { name: 'Rules' }).fill('{"type": "allowAll"}')
@@ -239,7 +248,7 @@ test('set up mutual TLS: authority, client certificate, default rules, a resourc
   await pressAndConfirm(page, 'Revoke Laptop', 'Revoke Laptop?', 'Revoke certificate')
   await confirmed(page, 'Laptop marked revoked')
   await expect(row.getByText('Revoked')).toBeVisible()
-  await expect(row.getByRole('link', { name: 'Download Laptop' })).toHaveCount(0)
+  await expect(row.getByRole('button', { name: 'Download Laptop' })).toHaveCount(0)
   await pressAndConfirm(page, 'Delete Laptop', 'Delete Laptop?', 'Delete certificate')
   await confirmed(page, 'Laptop deleted')
   await expect(page.getByText('No client certificates yet. Make one for each person or device.')).toBeVisible()

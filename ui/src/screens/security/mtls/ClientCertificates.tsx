@@ -8,9 +8,9 @@ import { QueryState } from '@/components/QueryState'
 import { Badge } from '@/design-system/components/Badge'
 import { Button } from '@/design-system/components/Button'
 import { ContentBlock } from '@/design-system/components/ContentBlock'
-import { Link } from '@/design-system/components/Link'
 import { Table, type TableColumn } from '@/design-system/components/Table'
 import { formatDate, isPast } from '@/lib/dates'
+import { saveFile } from '@/lib/download'
 
 import { useChange } from '../../shared/useChange'
 import { NewClientForm } from './NewClientForm'
@@ -26,12 +26,28 @@ function clientState(client: MTLSClient): { label: string; tone: 'green' | 'red'
 function ClientActions({ client }: { client: MTLSClient }) {
   const revoke = useChange(() => mtlsApi.revokeClient(client.id), { invalidate, success: `${client.name} marked revoked` })
   const remove = useChange(() => mtlsApi.deleteClient(client.id), { invalidate, success: `${client.name} deleted` })
+  const download = useChange(
+    async () => {
+      const file = await mtlsApi.downloadClient(client.id, client.name)
+      saveFile(file.blob, file.filename)
+    },
+    { invalidate, success: `${client.name} downloaded` },
+  )
   return (
     <div className="flex items-center justify-end gap-2">
-      {client.revoked ? null : (
-        <Link href={mtlsApi.downloadUrl(client.id)} download aria-label={`Download ${client.name}`}>
-          Download
-        </Link>
+      {!client.revoked && client.downloaded ? <Badge color="neutral">Downloaded</Badge> : null}
+      {client.revoked || client.downloaded ? null : (
+        <ConfirmAction
+          trigger={
+            <Button appearance="ghost" size="small" aria-label={`Download ${client.name}`}>
+              Download
+            </Button>
+          }
+          title={`Download ${client.name}?`}
+          description="The bundle holds this certificate and its private key, and it can be downloaded only once. Middleware Manager forgets the key after this download, so keep the file and its password safe. If the file is lost, create a new client certificate."
+          actionLabel="Download bundle"
+          onConfirm={() => download.mutateAsync(undefined)}
+        />
       )}
       {client.revoked ? null : (
         <ConfirmAction
@@ -41,7 +57,7 @@ function ClientActions({ client }: { client: MTLSClient }) {
             </Button>
           }
           title={`Revoke ${client.name}?`}
-          description="Middleware Manager marks it revoked and stops offering its download. Traefik has no revocation list, so it keeps accepting this certificate until you replace the certificate authority and issue new certificates to your other devices. This cannot be undone."
+          description="Middleware Manager marks it revoked and stops offering its download if it has not been downloaded yet. Traefik has no revocation list, so it keeps accepting this certificate until you replace the certificate authority and issue new certificates to your other devices. This cannot be undone."
           actionLabel="Revoke certificate"
           onConfirm={() => revoke.mutateAsync(undefined)}
         />
