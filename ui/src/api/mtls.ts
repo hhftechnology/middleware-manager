@@ -114,7 +114,12 @@ export const mtlsApi = {
   deleteClient: (id: string) => request('DELETE', `/api/mtls/clients/${encodeURIComponent(id)}`, anyBody),
   /** Takes the client's bundle. The server hands each bundle out once and then forgets its key. */
   downloadClient: (id: string, name: string) =>
-    requestFile(`/api/mtls/clients/${encodeURIComponent(id)}/download`, `${name}.p12`),
+    // The server hands the bundle over only to a request that carries this
+    // header. A script adds it, so a link or an image on another page cannot
+    // use the one download up.
+    requestFile(`/api/mtls/clients/${encodeURIComponent(id)}/download`, `${name}.p12`, {
+      'X-Middleware-Manager-Download': '1',
+    }),
   revocation: () => request('GET', '/api/mtls/revocation', revocationStatusSchema),
   pluginCheck: () => request('GET', '/api/mtls/plugin/check', pluginCheckSchema),
   whitelistDefaults: () => request('GET', '/api/mtls/middleware/config', whitelistDefaultsSchema),

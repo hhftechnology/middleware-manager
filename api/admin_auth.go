@@ -147,6 +147,11 @@ func certificateAuthorityRoute(method, path string) bool {
 }
 
 // guard wraps one route's handler with the check its route needs.
+// DownloadHeader is the header Middleware Manager's own page sends with a
+// client certificate download. A browser adds it only from a script, so a
+// link or an image on another page cannot start the download.
+const DownloadHeader = "X-Middleware-Manager-Download"
+
 func (a *adminAuth) guard(method, path string, next http.HandlerFunc) http.HandlerFunc {
 	if openRoutes[method+" "+path] {
 		return next
@@ -178,6 +183,18 @@ func (a *adminAuth) guard(method, path string, next http.HandlerFunc) http.Handl
 		// change must come from an origin this service trusts. Reads pass.
 		checked, origins := r, a.origins
 		if consumes {
+			// A request from another page on the same site may carry neither
+			// Origin nor Sec-Fetch-Site, as an image or a link does over plain
+			// HTTP, and the origin check lets such a request through. Only a
+			// script can add a header, and a script on another origin must
+			// ask first, which CORS and the origin check refuse. So the
+			// download must carry the header that Middleware Manager's own
+			// page sends.
+			if r.Header.Get(DownloadHeader) != "1" {
+				apierrors.RespondMessage(w, r, apierrors.CodeForbidden,
+					"Start the download from Middleware Manager's own page.", nil)
+				return
+			}
 			checked = r.Clone(r.Context())
 			checked.Method = http.MethodPost
 			origins = a.ownOrigin

@@ -173,13 +173,83 @@ func TestMTLSHandler_RevocationReadBackFromTraefik(t *testing.T) {
 	edge := &fakeTraefik{status: http.StatusOK, body: `[{"name":"mtls-auth@http","status":"enabled","plugin":{"mtlswhitelist":{}}}]`}
 	edgeServer := httptest.NewServer(edge)
 	t.Cleanup(edgeServer.Close)
-	handler.Sources = fakeSources{
-		active: models.DataSourceConfig{Type: models.PangolinAPI, URL: "http://pangolin"},
-		sources: map[string]models.DataSourceConfig{
-			"traefik": {Type: models.TraefikAPI, URL: server.URL},
-			"edge":    {Type: models.TraefikAPI, URL: edgeServer.URL},
-		},
+	twoTraefiks := func(traefikFile, edgeFile string) {
+		handler.Sources = fakeSources{
+			active: models.DataSourceConfig{Type: models.PangolinAPI, URL: "http://pangolin"},
+			sources: map[string]models.DataSourceConfig{
+				"traefik": {Type: models.TraefikAPI, URL: server.URL, StaticConfigPath: traefikFile},
+				"edge":    {Type: models.TraefikAPI, URL: edgeServer.URL, StaticConfigPath: edgeFile},
+			},
+		}
 	}
+
+	// Each Traefik loads its plugin from its own static configuration, so
+	// Middleware Manager's one file cannot speak for two of them: one that
+	// names no file of its own is not counted, even when it lists the serial.
+	edge.set(http.StatusOK, `[{"name":"mtls-auth@http","status":"enabled","plugin":{"mtlswhitelist":{"revokedSerials":["`+serial+`"]}}}]`)
+	twoTraefiks("", "")
+	got = status()
+	wantState(got, services.RevocationPending, revocationUnknownBuildMessage)
+	if !strings.HasSuffix(got["message"].(string), "edge, traefik.") {
+		t.Errorf("message = %q, want it to name both Traefik instances", got["message"])
+	}
+	if pending, _ := got["pending"].([]interface{}); len(pending) != 1 || pending[0] != id {
+		t.Errorf("pending = %v, want the revoked client", got["pending"])
+	}
+	twoTraefiks("traefik.yml", "")
+	got = status()
+	wantState(got, services.RevocationPending, revocationUnknownBuildMessage)
+	if !strings.HasSuffix(got["message"].(string), "Not known: edge.") {
+		t.Errorf("message = %q, want it to name only the edge Traefik", got["message"])
+	}
+
+	// A file outside the static configuration folder, or not a YAML file,
+	// is not read.
+	outside := filepath.Join(t.TempDir(), "edge.yml")
+	if err := os.WriteFile(outside, []byte("experimental:\n  plugins:\n    mtlswhitelist:\n      moduleName: "+services.RevocationPluginModule+"\n      version: v0.5.0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	twoTraefiks("traefik.yml", outside)
+	wantState(status(), services.RevocationPending, revocationUnknownBuildMessage)
+	twoTraefiks("traefik.yml", "../"+filepath.Base(filepath.Dir(outside))+"/edge.yml")
+	wantState(status(), services.RevocationPending, revocationUnknownBuildMessage)
+	notYAML := filepath.Join(root, "edge.json")
+	if err := os.WriteFile(notYAML, []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	twoTraefiks("traefik.yml", notYAML)
+	wantState(status(), services.RevocationPending, revocationUnknownBuildMessage)
+
+	// An edge Traefik whose own static configuration names an older build
+	// keeps accepting the certificate, whatever it echoes, even while the
+	// first Traefik runs HHF Technology's.
+	edgeStatic := filepath.Join(root, "edge.yml")
+	writeEdge := func(module, version string) {
+		t.Helper()
+		if err := os.WriteFile(edgeStatic, []byte("experimental:\n  plugins:\n    mtlswhitelist:\n      moduleName: "+module+"\n      version: "+version+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeEdge(services.OriginalMTLSPluginModule, "v0.4.0")
+	twoTraefiks("traefik.yml", "edge.yml")
+	got = status()
+	wantState(got, services.RevocationRecorded, revocationRecordedOnMessage)
+	if !strings.HasSuffix(got["message"].(string), "v0.5.0 or later: edge.") {
+		t.Errorf("message = %q, want it to name the edge Traefik", got["message"])
+	}
+
+	// Once the edge file names the build, an edge Traefik that started
+	// before that change may still run the old one.
+	writeEdge(services.RevocationPluginModule, "v0.5.0")
+	edge.startAt(time.Now().Add(-time.Hour))
+	got = status()
+	wantState(got, services.RevocationPending, revocationRestartMessage)
+	if !strings.HasSuffix(got["message"].(string), "Traefik instances to restart: edge.") {
+		t.Errorf("message = %q, want it to name only the edge Traefik", got["message"])
+	}
+	edge.startAt(time.Time{})
+
+	edge.set(http.StatusOK, `[{"name":"mtls-auth@http","status":"enabled","plugin":{"mtlswhitelist":{}}}]`)
 	wantState(status(), services.RevocationPending, revocationPendingMessage)
 	edge.set(http.StatusInternalServerError, "")
 	got = status()
@@ -193,6 +263,9 @@ func TestMTLSHandler_RevocationReadBackFromTraefik(t *testing.T) {
 	if !strings.HasSuffix(got["message"].(string), "edge, traefik.") {
 		t.Errorf("message = %q, want it to name both Traefik instances", got["message"])
 	}
+	// Two Traefik instances may load one shared file.
+	twoTraefiks("traefik.yml", "traefik.yml")
+	wantState(status(), services.RevocationEnforced, revocationEnforcedMessage)
 	handler.Sources = fakeSources{
 		active:  models.DataSourceConfig{Type: models.PangolinAPI, URL: "http://pangolin"},
 		sources: map[string]models.DataSourceConfig{"traefik": {Type: models.TraefikAPI, URL: server.URL}},

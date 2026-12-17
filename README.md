@@ -540,6 +540,8 @@ Middleware Manager supports one build of the plugin, HHF Technology's [`github.c
 
 **Upgrading an existing install.** The plugin's name, `mtlswhitelist`, and the settings Middleware Manager writes for it stay the same. Change its `moduleName` and `version` in Traefik's static configuration, or press **Switch to HHF Technology's build** on the **Mutual TLS** tab, then restart Traefik once. If you also set the plugin's two-factor or external policy options by hand on your own middlewares, read the plugin's own upgrade notes first: v0.5.0 changes how those work.
 
+**More than one Traefik.** Give each Traefik data source in Settings the static configuration file that Traefik loads, a `.yml` or `.yaml` file in the same folder as the static configuration Middleware Manager reads. The Mutual TLS tab then checks each Traefik for HHF Technology's build and a restart, and reports revocation as enforced only when all of them refuse revoked certificates. Rolling Middleware Manager back below 5.1.0 turns revocation off; read [SECURITY.md](SECURITY.md) first.
+
 ```yaml
 experimental:
     plugins:

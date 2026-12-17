@@ -13,6 +13,7 @@ import (
 	"github.com/hhftechnology/middleware-manager/internal/httpjson"
 	"github.com/hhftechnology/middleware-manager/models"
 	"github.com/hhftechnology/middleware-manager/services"
+	"github.com/hhftechnology/middleware-manager/util"
 )
 
 // DataSources is the part of the configuration manager that finds Traefik's
@@ -51,6 +52,13 @@ const (
 	revocationFailingMessage   = "Traefik reports these mtlswhitelist middlewares as not working, so they refuse nothing: "
 	revocationRestartMessage   = "Traefik started before its static configuration last changed, so it may still run an older mtlswhitelist build that ignores revocations. Restart Traefik so it loads " + services.RevocationPluginModule + " " + services.RevocationPluginVersion + "."
 	revocationUncheckedMessage = "Traefik's API could not be read, so it is not known whether Traefik has loaded the revocations. Check the Traefik data source."
+	// revocationRecordedOnMessage names the Traefik instances whose own
+	// static configuration loads no build that refuses revoked certificates.
+	revocationRecordedOnMessage = "These Traefik instances keep accepting revoked certificates: their static configuration does not load " + services.RevocationPluginModule + " " + services.RevocationPluginVersion + " or later: "
+	// revocationUnknownBuildMessage names the Traefik instances whose static
+	// configuration Middleware Manager cannot read, so it cannot tell which
+	// plugin build they run.
+	revocationUnknownBuildMessage = "Middleware Manager cannot tell which mtlswhitelist build these Traefik instances run, so it does not count them as refusing revoked certificates. Each Traefik loads its plugin from its own static configuration: in Settings, give each Traefik data source the static configuration file it loads, in the folder of Middleware Manager's own. Not known: "
 )
 
 // GetRevocationStatus reads back from Traefik whether it refuses the revoked
@@ -71,32 +79,83 @@ func (h *MTLSHandler) revocationStatus(ctx context.Context) RevocationStatus {
 		status.State, status.Message = RevocationNone, revocationNoneMessage
 		return status
 	}
-	if !h.pluginEnforcesRevocation() {
-		status.State, status.Message = services.RevocationRecorded, revocationRecordedMessage
+	instances := h.traefikInstances()
+	if len(instances) == 0 {
+		if !h.pluginEnforcesRevocation() {
+			status.State, status.Message = services.RevocationRecorded, revocationRecordedMessage
+			return status
+		}
+		slog.Warn("traefik's middlewares could not be read to confirm a revocation", "error", errNoTraefikSource)
+		status.State, status.Message = services.RevocationUnchecked, revocationUncheckedMessage
 		return status
 	}
-	load, checked, err := h.readRevocationLoad(ctx)
+
+	// Each Traefik loads its plugin build from its own static configuration,
+	// so each is checked against the file it loads.
+	builds := make([]pluginBuild, len(instances))
+	var notLoaded []string
+	for i, instance := range instances {
+		builds[i] = h.pluginBuildOf(instance, len(instances))
+		if builds[i].known && !builds[i].ready {
+			notLoaded = append(notLoaded, instance.Name)
+		}
+	}
+	if len(notLoaded) > 0 {
+		status.State = services.RevocationRecorded
+		status.Message = revocationRecordedMessage
+		if len(instances) > 1 {
+			status.Message = revocationRecordedOnMessage + strings.Join(notLoaded, ", ") + "."
+		}
+		return status
+	}
+
+	loads, checked, err := h.readRevocationLoads(ctx, instances)
 	status.Checked = append(status.Checked, checked...)
 	if err != nil {
 		slog.Warn("traefik's middlewares could not be read to confirm a revocation", "error", err)
 		status.State, status.Message = services.RevocationUnchecked, revocationUncheckedMessage
 		return status
 	}
+	var load services.RevocationLoad
+	for _, one := range loads {
+		load.Add(one)
+	}
 	status.Middlewares = load.Middlewares
 	status.Failing = append(status.Failing, load.Failing...)
 
 	owners := h.revokedClientsBySerial()
-	// Traefik loads a plugin build only when it starts. A Traefik that
-	// started before its static configuration last changed may still run
-	// the build named before, which echoes the serials and refuses none.
-	if changed, ok := h.staticConfigChangedAt(); !ok || load.StartedBefore(changed) {
+	pendAll := func(state, message string) RevocationStatus {
 		for _, serial := range serials {
 			if id, ok := owners[serial]; ok {
 				status.Pending = append(status.Pending, id)
 			}
 		}
-		status.State, status.Message = services.RevocationPending, revocationRestartMessage
+		status.State, status.Message = state, message
 		return status
+	}
+	// A Traefik whose static configuration is not known may run any build,
+	// and an older build echoes the serials while refusing none.
+	var unknown, stale []string
+	for i, instance := range instances {
+		switch {
+		case !builds[i].known:
+			unknown = append(unknown, instance.Name)
+		// Traefik loads a plugin build only when it starts. A Traefik that
+		// started before its static configuration last changed may still
+		// run the build named before.
+		case loads[i].StartedBefore(builds[i].changed):
+			stale = append(stale, instance.Name)
+		}
+	}
+	if len(unknown) > 0 {
+		return pendAll(services.RevocationPending, revocationUnknownBuildMessage+strings.Join(unknown, ", ")+".")
+	}
+	if len(stale) > 0 {
+		message := revocationRestartMessage
+		if len(instances) > 1 {
+			message += " Traefik instances to restart: " + strings.Join(stale, ", ") + "."
+		}
+		return pendAll(services.RevocationPending, message)
 	}
 	for _, serial := range serials {
 		if load.Carries(serial) {
@@ -120,24 +179,71 @@ func (h *MTLSHandler) revocationStatus(ctx context.Context) RevocationStatus {
 	return status
 }
 
-// readRevocationLoad asks every Traefik data source which serials its
-// mtlswhitelist middlewares list, and names the ones it read. One Traefik
-// that cannot be read leaves the answer unknown, since it may be the one
-// still accepting a certificate.
-func (h *MTLSHandler) readRevocationLoad(ctx context.Context) (services.RevocationLoad, []string, error) {
-	var load services.RevocationLoad
+// traefikInstances lists every data source that reads a Traefik's own API.
+// An active source that cannot be read is not a Traefik to check; the named
+// sources still are.
+func (h *MTLSHandler) traefikInstances() []services.TraefikInstance {
 	if h.Sources == nil {
-		return load, nil, errNoTraefikSource
+		return nil
 	}
-	// An active source that cannot be read is not a Traefik to check; the
-	// named sources still are.
 	active, _ := h.Sources.GetActiveDataSourceConfig()
-	instances := services.TraefikAPISources(active, h.Sources.GetDataSources())
-	if len(instances) == 0 {
-		return load, nil, errNoTraefikSource
+	return services.TraefikAPISources(active, h.Sources.GetDataSources())
+}
+
+// pluginBuild is what one Traefik's static configuration says about the
+// mtlswhitelist build it loads.
+type pluginBuild struct {
+	// known: the file was found and read, so the build is known.
+	known bool
+	// ready: the file loads HHF Technology's build, new enough to refuse
+	// revoked certificates.
+	ready bool
+	// changed is when the file last changed.
+	changed time.Time
+}
+
+// pluginBuildOf reads the static configuration one Traefik loads. A data
+// source names its own file; with a single Traefik, Middleware Manager's own
+// static configuration counts as that Traefik's. With several, one file
+// cannot speak for all of them, so a Traefik that names none is not known.
+func (h *MTLSHandler) pluginBuildOf(instance services.TraefikInstance, instances int) pluginBuild {
+	path, shared := "", false
+	switch own := strings.TrimSpace(instance.Source.StaticConfigPath); {
+	case own != "":
+		resolved, err := util.ContainedPath(h.staticConfigRoot, own)
+		if err != nil || !util.HasExtension(resolved, staticConfigExtensions...) {
+			slog.Warn("a data source's static configuration file is not in the static configuration folder", "data_source", instance.Name)
+			return pluginBuild{}
+		}
+		path = resolved
+	case instances == 1:
+		path, shared = h.TraefikStaticConfigPath, true
+	default:
+		return pluginBuild{}
 	}
+	info, err := os.Stat(filepath.Clean(path))
+	if err != nil {
+		// Middleware Manager's own static configuration is the one it
+		// installs the plugin into: without it, no build that refuses
+		// revoked certificates is set up.
+		return pluginBuild{known: shared}
+	}
+	installed, version, module := pluginInStaticConfig(path, "mtlswhitelist")
+	return pluginBuild{
+		known:   true,
+		ready:   services.MTLSPluginState(installed, module, version) == services.MTLSPluginReady,
+		changed: info.ModTime(),
+	}
+}
+
+// readRevocationLoads asks every Traefik which serials its mtlswhitelist
+// middlewares list, one answer per Traefik in order, and names the ones it
+// read. One Traefik that cannot be read leaves the answer unknown, since it
+// may be the one still accepting a certificate.
+func (h *MTLSHandler) readRevocationLoads(ctx context.Context, instances []services.TraefikInstance) ([]services.RevocationLoad, []string, error) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
+	loads := make([]services.RevocationLoad, 0, len(instances))
 	checked := make([]string, 0, len(instances))
 	for _, instance := range instances {
 		client := h.Client
@@ -146,26 +252,12 @@ func (h *MTLSHandler) readRevocationLoad(ctx context.Context) (services.Revocati
 		}
 		one, err := services.ReadRevocationLoad(ctx, client, instance.Source)
 		if err != nil {
-			return load, checked, fmt.Errorf("the Traefik data source %q: %w", instance.Name, err)
+			return nil, checked, fmt.Errorf("the Traefik data source %q: %w", instance.Name, err)
 		}
-		load.Add(one)
+		loads = append(loads, one)
 		checked = append(checked, instance.Name)
 	}
-	return load, checked, nil
-}
-
-// staticConfigChangedAt is when Traefik's static configuration file last
-// changed. It is false when the file cannot be read, and then nothing shows
-// which build Traefik runs.
-func (h *MTLSHandler) staticConfigChangedAt() (time.Time, bool) {
-	if h.TraefikStaticConfigPath == "" {
-		return time.Time{}, false
-	}
-	info, err := os.Stat(filepath.Clean(h.TraefikStaticConfigPath))
-	if err != nil {
-		return time.Time{}, false
-	}
-	return info.ModTime(), true
+	return loads, checked, nil
 }
 
 // revokedClientsBySerial maps each revoked client still listed to its id.

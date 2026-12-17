@@ -100,6 +100,32 @@ describe('Settings', () => {
     expect(within(form).getByLabelText(/Bearer token/)).toBeEnabled()
   })
 
+  it('names the static configuration file a Traefik loads', async () => {
+    const { user, server } = renderApp('/settings', {
+      'GET /api/datasource': twoSources,
+      'PUT /api/datasource/traefik': { body: {} },
+    })
+    const pangolin = await screen.findByRole('form', { name: 'Pangolin connection' })
+    expect(within(pangolin).queryByLabelText(/Static configuration file/)).not.toBeInTheDocument()
+    const form = await screen.findByRole('form', { name: 'Traefik connection' })
+    await user.type(within(form).getByLabelText(/Static configuration file/), ' edge.yml ')
+    await user.click(within(form).getByRole('button', { name: 'Save Traefik settings' }))
+    expect(await screen.findByText('Traefik settings saved')).toBeInTheDocument()
+    expect(server.writes()).toEqual([
+      {
+        method: 'PUT',
+        path: '/api/datasource/traefik',
+        body: {
+          type: 'traefik',
+          url: 'http://traefik:8080',
+          basic_auth: { username: '', password: '' },
+          bearer_token: '',
+          static_config_path: 'edge.yml',
+        },
+      },
+    ])
+  })
+
   it('locks the token while a save runs, so nothing typed then is lost', async () => {
     const { user } = renderApp('/settings', {
       'GET /api/datasource': twoSources,

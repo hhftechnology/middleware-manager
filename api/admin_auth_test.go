@@ -249,11 +249,24 @@ func TestClientDownloadNeedsThisOrigin(t *testing.T) {
 	from := func(site string) func(*http.Request) {
 		return func(r *http.Request) {
 			withCookie(session)(r)
-			r.Header.Set("Sec-Fetch-Site", site)
+			r.Header.Set(DownloadHeader, "1")
+			if site != "" {
+				r.Header.Set("Sec-Fetch-Site", site)
+			}
 		}
 	}
 	if rec := serve(srv, http.MethodGet, path, "", from("same-site")); rec.Code != http.StatusForbidden {
 		t.Errorf("a sibling page's download with the session = %d, want 403", rec.Code)
+	}
+	// Over plain HTTP a link or an image on a sibling page sends the cookie
+	// with neither Origin nor Sec-Fetch-Site, and cannot add a header.
+	if rec := serve(srv, http.MethodGet, path, "", withCookie(session)); rec.Code != http.StatusForbidden {
+		t.Errorf("a download with the session and no headers = %d, want 403", rec.Code)
+	}
+	// The admin's own page over plain HTTP sends no Sec-Fetch-Site either,
+	// but its script adds the header.
+	if rec := serve(srv, http.MethodGet, path, "", from("")); rec.Code == http.StatusForbidden || rec.Code == http.StatusUnauthorized {
+		t.Errorf("the admin's own page over plain HTTP = %d, want the download to reach the handler", rec.Code)
 	}
 	if rec := serve(srv, http.MethodGet, path, "", from("same-origin")); rec.Code == http.StatusForbidden || rec.Code == http.StatusUnauthorized {
 		t.Errorf("the admin's own page = %d, want the download to reach the handler", rec.Code)
@@ -269,6 +282,7 @@ func TestClientDownloadNeedsThisOrigin(t *testing.T) {
 	session, _ = trusted.auth.session()
 	fromTrusted := func(r *http.Request) {
 		withCookie(session)(r)
+		r.Header.Set(DownloadHeader, "1")
 		r.Header.Set("Origin", "https://ui.example.com")
 		r.Header.Set("Sec-Fetch-Site", "cross-site")
 	}
