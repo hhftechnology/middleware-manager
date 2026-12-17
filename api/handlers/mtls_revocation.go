@@ -11,7 +11,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 
 	"github.com/hhftechnology/middleware-manager/internal/httpjson"
 	"github.com/hhftechnology/middleware-manager/models"
@@ -51,7 +54,7 @@ const (
 	revocationRecordedMessage  = "Traefik keeps accepting revoked certificates: its static configuration does not load " + services.RevocationPluginModule + " " + services.RevocationPluginVersion + " or later, the only mtlswhitelist build that refuses them."
 	revocationEnforcedMessage  = "Traefik refuses every revoked certificate on the instances checked: each mtlswhitelist middleware they run lists them. A Traefik that is not a data source here is not checked: "
 	revocationPendingMessage   = "Traefik has not loaded every revocation yet. It usually does within a few seconds of the next configuration refresh."
-	revocationNoMiddleware     = "Traefik runs no mtlswhitelist middleware, so nothing refuses revoked certificates yet. Turn on mutual TLS for a resource."
+	revocationNoMiddleware     = "Traefik runs no mtlswhitelist middleware, so nothing refuses revoked certificates yet. Turn on mutual TLS for a resource. If it is on already, check that Traefik's static configuration loads the plugin under the key mtlswhitelist in experimental.plugins: a middleware is found only under that name."
 	revocationFailingMessage   = "Traefik reports these mtlswhitelist middlewares as not working, so they refuse nothing: "
 	revocationRestartMessage   = "Traefik started before its static configuration last changed, so it may still run an older mtlswhitelist build that ignores revocations. Restart Traefik so it loads " + services.RevocationPluginModule + " " + services.RevocationPluginVersion + "."
 	revocationUncheckedMessage = "Traefik's API could not be read, so it is not known whether Traefik has loaded the revocations. Check the Traefik data source."
@@ -67,7 +70,56 @@ const (
 // GetRevocationStatus reads back from Traefik whether it refuses the revoked
 // certificates, so a revocation is shown as done only once it is.
 func (h *MTLSHandler) GetRevocationStatus(w http.ResponseWriter, r *http.Request) {
-	httpjson.Write(w, http.StatusOK, h.revocationStatus(r.Context()))
+	httpjson.Write(w, http.StatusOK, h.cachedRevocationStatus(r.Context()))
+}
+
+// revocationStatusTTL is how long one answer is reused. Each answer reads
+// Traefik's API once per instance and its static configuration, so a page
+// that polls, or many open at once, would otherwise turn every request into
+// that many calls to Traefik.
+const revocationStatusTTL = 3 * time.Second
+
+// revocationCache holds the last answer and lets requests that arrive while
+// one is being worked out share it.
+type revocationCache struct {
+	mu      sync.Mutex
+	answer  RevocationStatus
+	at      time.Time
+	valid   bool
+	flights singleflight.Group
+}
+
+// cachedRevocationStatus answers from the last status when it is recent and
+// otherwise works it out once for every request waiting on it.
+func (h *MTLSHandler) cachedRevocationStatus(ctx context.Context) RevocationStatus {
+	c := &h.revocation
+	c.mu.Lock()
+	if c.valid && time.Since(c.at) < revocationStatusTTL {
+		answer := c.answer
+		c.mu.Unlock()
+		return answer
+	}
+	c.mu.Unlock()
+
+	// Detached from the request that happens to start the work, so one
+	// caller going away does not fail the others waiting on the same answer.
+	work := context.WithoutCancel(ctx)
+	value, _, _ := c.flights.Do("status", func() (any, error) {
+		answer := h.revocationStatus(work)
+		c.mu.Lock()
+		c.answer, c.at, c.valid = answer, time.Now(), true
+		c.mu.Unlock()
+		return answer, nil
+	})
+	return value.(RevocationStatus)
+}
+
+// forgetRevocationStatus drops the cached answer, after a change that makes
+// it wrong: a revocation, a new authority or a deleted one.
+func (h *MTLSHandler) forgetRevocationStatus() {
+	h.revocation.mu.Lock()
+	h.revocation.valid = false
+	h.revocation.mu.Unlock()
 }
 
 func (h *MTLSHandler) revocationStatus(ctx context.Context) RevocationStatus {

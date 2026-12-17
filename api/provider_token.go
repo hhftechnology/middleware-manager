@@ -1,6 +1,7 @@
 package api
 
 import (
+	"crypto/sha256"
 	"crypto/subtle"
 	"net/http"
 	"strings"
@@ -18,10 +19,13 @@ func requireProviderToken(token string, next http.HandlerFunc) http.HandlerFunc 
 	if token == "" {
 		return next
 	}
-	want := []byte("Bearer " + token)
+	// Both sides are hashed before the constant-time compare, which is
+	// constant only for inputs of equal length: hashing first keeps the
+	// token's length from showing in the time a wrong guess takes.
+	want := sha256.Sum256([]byte("Bearer " + token))
 	return func(w http.ResponseWriter, r *http.Request) {
-		got := []byte(strings.TrimSpace(r.Header.Get("Authorization")))
-		if subtle.ConstantTimeCompare(got, want) != 1 {
+		got := sha256.Sum256([]byte(strings.TrimSpace(r.Header.Get("Authorization"))))
+		if subtle.ConstantTimeCompare(got[:], want[:]) != 1 {
 			apierrors.RespondMessage(w, r, apierrors.CodeUnauthorized,
 				"This endpoint needs the provider token as a bearer token.", nil)
 			return

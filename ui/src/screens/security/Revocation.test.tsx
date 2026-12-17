@@ -108,4 +108,14 @@ describe('Security: revocation read back from Traefik', () => {
     expect(await screen.findByText('Traefik still accepts revoked certificates')).toBeInTheDocument()
     expect(screen.queryByText('Middleware Manager could not check the revocations')).not.toBeInTheDocument()
   })
+
+  it('asks for a sign-in when the revocation check needs the admin token', async () => {
+    renderApp(PATH, {
+      'GET /api/mtls/config': { body: withCA },
+      'GET /api/mtls/clients': { body: [laptop] },
+      'GET /api/mtls/revocation': { status: 403, body: { message: 'need an admin token' } },
+    })
+    expect(await screen.findByText('Sign in to check the revocations')).toBeInTheDocument()
+    expect(screen.queryByText('Middleware Manager could not check the revocations')).not.toBeInTheDocument()
+  })
 })

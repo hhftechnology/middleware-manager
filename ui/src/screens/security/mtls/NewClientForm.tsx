@@ -14,6 +14,21 @@ import { NumberInput } from '@/design-system/components/NumberInput'
 import { useChange } from '../../shared/useChange'
 
 const TWO_YEARS = 730
+/** The server refuses longer validity, shorter passwords and other names. */
+const MAX_VALIDITY_DAYS = 1095
+const MIN_PASSWORD_LENGTH = 12
+const MAX_NAME_LENGTH = 64
+const SAFE_NAME = /^[A-Za-z0-9._@-]+$/
+
+/** Why the name would be refused, or nothing when it would be taken. */
+function nameProblem(name: string): string | undefined {
+  const trimmed = name.trim()
+  if (trimmed === '') return undefined
+  if (trimmed.length > MAX_NAME_LENGTH) return `Use at most ${MAX_NAME_LENGTH} characters.`
+  if (!SAFE_NAME.test(trimmed) || trimmed === '.' || trimmed === '..')
+    return 'Use only letters, digits, dots, hyphens, underscores and @.'
+  return undefined
+}
 const EMPTY: NewClient = { name: '', validity_days: TWO_YEARS, p12_password: '', legacy_p12: false }
 
 /**
@@ -30,7 +45,14 @@ export function NewClientForm() {
     <K extends keyof NewClient>(key: K) =>
     (value: NewClient[K]) =>
       setDraft((d) => ({ ...d, [key]: value }))
-  const ready = draft.name.trim() !== '' && draft.p12_password !== ''
+  const badName = nameProblem(draft.name)
+  const shortPassword = draft.p12_password !== '' && draft.p12_password.length < MIN_PASSWORD_LENGTH
+  const ready =
+    draft.name.trim() !== '' &&
+    badName === undefined &&
+    draft.p12_password.length >= MIN_PASSWORD_LENGTH &&
+    draft.validity_days >= 1 &&
+    draft.validity_days <= MAX_VALIDITY_DAYS
 
   return (
     <Form
@@ -42,12 +64,19 @@ export function NewClientForm() {
     >
       <ChangeError error={create.error} />
       <FieldRow>
-        <Field name="client-name" label="Name" description="Who or what it is for, such as Laptop.">
-          <Input value={draft.name} onValueChange={set('name')} required />
+        <Field
+          name="client-name"
+          label="Name"
+          description="Who or what it is for, such as laptop or alice@example.com. Letters, digits, dots, hyphens, underscores and @."
+          error={badName}
+          invalid={badName !== undefined}
+        >
+          <Input value={draft.name} onValueChange={set('name')} maxLength={MAX_NAME_LENGTH} required />
         </Field>
-        <Field name="client-validity" label="Valid for, in days">
+        <Field name="client-validity" label="Valid for, in days" description="Up to 3 years (1095 days).">
           <NumberInput
             min={1}
+            max={MAX_VALIDITY_DAYS}
             value={draft.validity_days}
             onValueChange={(v) => set('validity_days')(v ?? TWO_YEARS)}
           />
@@ -56,13 +85,16 @@ export function NewClientForm() {
       <Field
         name="client-password"
         label="File password"
-        description="Protects the .p12 file you download. You type it once when you import the certificate."
+        description="Protects the .p12 file you download, at least 12 characters. You type it once when you import the certificate."
+        error={shortPassword ? `Use at least ${MIN_PASSWORD_LENGTH} characters.` : undefined}
+        invalid={shortPassword}
       >
         <Input
           type="password"
           autoComplete="new-password"
           value={draft.p12_password}
           onValueChange={set('p12_password')}
+          minLength={MIN_PASSWORD_LENGTH}
           required
         />
       </Field>

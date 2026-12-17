@@ -107,9 +107,16 @@ func TestMTLSHandler_ClientLifecycle(t *testing.T) {
 	}
 
 	// A name with a quote and a semicolon is what would rewrite an unquoted
-	// Content-Disposition header.
-	name := `laptop"; filename=evil.sh`
-	request, err := json.Marshal(map[string]interface{}{"name": name, "p12_password": "secret", "validity_days": 1})
+	// Content-Disposition header. Such a name is refused when the client is
+	// made, so it never reaches the header.
+	unsafe, err := json.Marshal(map[string]interface{}{"name": `laptop"; filename=evil.sh`, "p12_password": "secret-passphrase", "validity_days": 1})
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	wantError(t, call(t, handler.CreateClient, http.MethodPost, "/api/mtls/clients", string(unsafe), nil), http.StatusBadRequest, "invalid_request")
+
+	name := "laptop.home@example_1"
+	request, err := json.Marshal(map[string]interface{}{"name": name, "p12_password": "secret-passphrase", "validity_days": 1})
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)
 	}

@@ -60,7 +60,7 @@ func TestMTLSHandler_AuditHardening(t *testing.T) {
 	wantStatus(t, call(t, handler.CreateCA, http.MethodPost, "/api/mtls/ca", `{"common_name":"Test CA","validity_days":2}`, nil), http.StatusCreated)
 	wantError(t, call(t, required.RolloverCA, http.MethodPost, "/api/mtls/ca/rollover", `{"common_name":"Next"}`, nil), http.StatusConflict, "conflict")
 
-	client := wantStatus(t, call(t, handler.CreateClient, http.MethodPost, "/api/mtls/clients", `{"name":"laptop","p12_password":"secret","validity_days":1}`, nil), http.StatusCreated)
+	client := wantStatus(t, call(t, handler.CreateClient, http.MethodPost, "/api/mtls/clients", `{"name":"laptop","p12_password":"secret-passphrase","validity_days":1}`, nil), http.StatusCreated)
 	id, _ := client["id"].(string)
 	download := call(t, handler.DownloadClientP12, http.MethodGet, "/api/mtls/clients/"+id+"/p12", "", params("id", id))
 	if download.Code != http.StatusOK || download.Header().Get("Cache-Control") != "no-store" {

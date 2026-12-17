@@ -7,9 +7,11 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -47,6 +49,17 @@ type CertGenerator struct {
 	// after it, so it may miss a revocation. Neither is served. Guarded by mu.
 	crlUntil time.Time
 	crlStale bool
+	// protection remembers the answer keyProtection last worked out for a
+	// sealed key. Opening one runs the key derivation, which is slow on
+	// purpose, and GET /api/mtls/config asks on every read.
+	protection protectionCache
+}
+
+// protectionCache holds one keyProtection answer for one stored value.
+type protectionCache struct {
+	mu     sync.Mutex
+	stored string
+	answer string
 }
 
 // NewCertGenerator creates a new certificate generator
@@ -133,12 +146,6 @@ func (cg *CertGenerator) readConfig(tx *sql.Tx) (*models.MTLSConfig, error) {
 		config.IssuerExpiry = &notAfter
 	}
 	config.KeyProtection = cg.keyProtection(state.issuerKey)
-	if state.rootKey != "" {
-		// The weaker of the two is reported.
-		if root := cg.keyProtection(state.rootKey); root != KeyProtectionEncrypted {
-			config.KeyProtection = root
-		}
-	}
 	// The replaced CA is shown until the change that stops trusting it is
 	// saved, even past its deadline, because Traefik still trusts it.
 	if state.retirementPending() {
@@ -208,7 +215,10 @@ func (cg *CertGenerator) DisableMTLS() error {
 	return nil
 }
 
-// DeleteCA removes the CA and all client certificates
+// DeleteCA removes the CA and all client certificates, and the CA and CRL
+// files it wrote for Traefik. A trust file left on disk would let anything
+// that still names it, such as a hand-written Traefik file or a second
+// install on the same volume, keep accepting the deleted CA's certificates.
 func (cg *CertGenerator) DeleteCA() error {
 	cg.mu.Lock()
 	defer cg.mu.Unlock()
@@ -219,6 +229,11 @@ func (cg *CertGenerator) DeleteCA() error {
 		return fmt.Errorf("failed to begin transaction: %w", err)
 	}
 	defer tx.Rollback()
+
+	var basePath sql.NullString
+	if err := tx.QueryRow(`SELECT certs_base_path FROM mtls_config WHERE id = 1`).Scan(&basePath); err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("failed to read the certificates folder: %w", err)
+	}
 
 	// Delete all clients
 	_, err = tx.Exec(`DELETE FROM mtls_clients`)
@@ -255,7 +270,61 @@ func (cg *CertGenerator) DeleteCA() error {
 		return fmt.Errorf("failed to commit transaction: %w", err)
 	}
 
+	// The database is what counts: a file that cannot be removed is reported
+	// and does not undo the delete.
+	if basePath.String != "" {
+		if err := cg.removeCAFiles(basePath.String); err != nil {
+			slog.Warn("the CA was deleted, but its files could not all be removed; remove the ca folder in the certificates folder so nothing still trusts it", "error", err)
+		}
+	}
 	return nil
+}
+
+// removeCAFiles removes the CA bundles and the CRLs from a certificates
+// folder: every content-addressed ca-*.crt, ca/ca.crt, and both CRL files.
+func (cg *CertGenerator) removeCAFiles(basePath string) error {
+	basePath, err := cg.certsDir(basePath)
+	if err != nil {
+		return err
+	}
+	rel, err := util.RootRelative(cg.certsRoot, basePath)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrCertsPathRefused, err)
+	}
+	root, err := os.OpenRoot(cg.certsRoot)
+	if err != nil {
+		return fmt.Errorf("failed to open the certificates folder: %w", err)
+	}
+	defer root.Close()
+	dir := filepath.Join(rel, "ca")
+	entries, err := fs.ReadDir(root.FS(), filepath.ToSlash(dir))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("failed to read the ca folder: %w", err)
+	}
+	var failed []error
+	for _, entry := range entries {
+		name := entry.Name()
+		if entry.IsDir() || !isCAFileName(name) {
+			continue
+		}
+		if err := root.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			failed = append(failed, fmt.Errorf("failed to remove %s: %w", name, err))
+		}
+	}
+	return errors.Join(failed...)
+}
+
+// isCAFileName reports whether name is a file this service writes in the ca
+// folder: a CA bundle or a CRL.
+func isCAFileName(name string) bool {
+	switch name {
+	case "ca.crt", crlFileName, previousCRLFileName:
+		return true
+	}
+	return strings.HasPrefix(name, "ca-") && strings.HasSuffix(name, ".crt")
 }
 
 // GetClients retrieves all client certificates
@@ -600,13 +669,27 @@ func (cg *CertGenerator) UpdateCertsBasePath(ctx context.Context, basePath strin
 	if n, _ := result.RowsAffected(); n == 0 {
 		return "", errors.New("the certificate authority changed while the folder was being moved; try again")
 	}
+	// The ca folders are compared, not the folders above them: a new folder
+	// whose ca is a link to the old one holds the very lists just written.
+	moved := true
+	if old, err := cg.certsDir(state.basePath); state.basePath == "" || err != nil || sameDir(filepath.Join(old, "ca"), filepath.Join(dir, "ca")) {
+		moved = false
+	}
 	if err := cg.refreshCRLLocked(); err != nil {
 		slog.Warn("the mTLS certificate revocation list could not be written under the new folder", "error", err)
+		// A list that was already in the new folder was not written by this
+		// move and may miss revocations, so it is removed rather than left
+		// looking current to a reader switched to this folder.
+		if moved {
+			if err := cg.retireCRLFiles(dir); err != nil {
+				slog.Warn("an old revocation list in the new certificates folder could not be removed; remove crl.pem and crl-previous.pem there", "error", err)
+			}
+		}
 	}
 	// The CRLs left in the old folder would stop changing while still
 	// looking valid, so anything still reading them would miss every later
 	// revocation. They are removed, and such a reader finds no list at all.
-	if old, err := cg.certsDir(state.basePath); state.basePath != "" && err == nil && !sameDir(old, dir) {
+	if moved {
 		if err := cg.retireCRLFiles(state.basePath); err != nil {
 			slog.Warn("the revocation lists in the old certificates folder could not be removed; remove crl.pem and crl-previous.pem there", "error", err)
 		}

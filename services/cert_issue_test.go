@@ -39,7 +39,7 @@ func TestClientCertificatesCarryTheirCA(t *testing.T) {
 		{"legacy", true, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			client, err := cg.GenerateClientCert(models.CreateClientRequest{Name: "phone-" + tt.name, ValidityDays: 30, P12Password: "pass-" + tt.name, LegacyP12: tt.legacy})
+			client, err := cg.GenerateClientCert(models.CreateClientRequest{Name: "phone-" + tt.name, ValidityDays: 30, P12Password: "passphrase-" + tt.name, LegacyP12: tt.legacy})
 			if err != nil {
 				t.Fatalf("GenerateClientCert() error = %v", err)
 			}
@@ -58,7 +58,7 @@ func TestClientCertificatesCarryTheirCA(t *testing.T) {
 				t.Errorf("certificate subject = %v, want the CA's organisation and country", cert.Subject)
 			}
 
-			key, leaf, chain, err := pkcs12.DecodeChain(client.P12, "pass-"+tt.name)
+			key, leaf, chain, err := pkcs12.DecodeChain(client.P12, "passphrase-"+tt.name)
 			if err != nil {
 				t.Fatalf("the .p12 file does not open with its password: %v", err)
 			}
@@ -105,7 +105,7 @@ func TestCertificatesAreNotReportedWhenTheyCannotBeSaved(t *testing.T) {
 			t.Fatal(err)
 		}
 		refuseWrites(t, db, "INSERT", "mtls_clients")
-		if _, err := cg.GenerateClientCert(models.CreateClientRequest{Name: "phone", P12Password: "x"}); err == nil || !strings.Contains(err.Error(), "failed to save client") {
+		if _, err := cg.GenerateClientCert(models.CreateClientRequest{Name: "phone", P12Password: "x-long-password"}); err == nil || !strings.Contains(err.Error(), "failed to save client") {
 			t.Fatalf("GenerateClientCert() error = %v, want the save failure", err)
 		}
 		if count, err := cg.GetClientCount(); err != nil || count != 0 {
@@ -128,7 +128,7 @@ func TestNoNewCAWhenTraefiksCopyCannotBeWritten(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client, err := cg.GenerateClientCert(models.CreateClientRequest{Name: "phone", P12Password: "x"})
+	client, err := cg.GenerateClientCert(models.CreateClientRequest{Name: "phone", P12Password: "x-long-password"})
 	if err != nil {
 		t.Fatal(err)
 	}

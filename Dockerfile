@@ -80,7 +80,8 @@ RUN mkdir -p /data /conf
 ENV PANGOLIN_API_URL=http://pangolin:3001/api/v1 \
     TRAEFIK_CONF_DIR=/conf \
     DB_PATH=/data/middleware.db \
-    PORT=3456
+    PORT=3456 \
+    LISTEN_ADDR=0.0.0.0
 
 # Expose the port
 EXPOSE 3456

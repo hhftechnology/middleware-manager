@@ -1,6 +1,8 @@
 package services
 
 import (
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -43,10 +45,15 @@ func TestANewCAGivesTraefikANewPath(t *testing.T) {
 		if !strings.HasPrefix(filepath.Base(ca.CACertPath), "ca-") {
 			t.Errorf("CA path %s is not named after its content", ca.CACertPath)
 		}
-		got, err := os.ReadFile(ca.CACertPath)
-		if err != nil || !strings.Contains(string(got), ca.CACert) {
-			t.Errorf("%s = %q, %v; want its CA", ca.CACertPath, got, err)
-		}
+	}
+	got, err := os.ReadFile(second.CACertPath)
+	if err != nil || !strings.Contains(string(got), second.CACert) {
+		t.Errorf("%s = %q, %v; want its CA", second.CACertPath, got, err)
+	}
+	// Deleting the first authority removed its file, so nothing reading the
+	// folder trusts it any more.
+	if _, err := os.Stat(first.CACertPath); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the deleted CA's file %s is still there: %v", first.CACertPath, err)
 	}
 	legacy, err := os.ReadFile(filepath.Join(base, "ca", "ca.crt"))
 	if err != nil || !strings.Contains(string(legacy), second.CACert) || strings.Contains(string(legacy), first.CACert) {

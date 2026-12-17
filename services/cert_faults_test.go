@@ -262,7 +262,7 @@ func TestDamagedOrOldStoredCAs(t *testing.T) {
 
 	// A stored key that is not a key is not sealed, and is reported.
 	cg.SetKeyPassphrase([]byte("passphrase"))
-	set(`UPDATE mtls_config SET ca_root_key = 'junk' WHERE id = 1`)
+	set(`UPDATE mtls_config SET previous_ca_key = 'junk' WHERE id = 1`)
 	if _, err := cg.SealStoredKeys(); err == nil {
 		t.Error("SealStoredKeys() sealed text that is not a key")
 	}

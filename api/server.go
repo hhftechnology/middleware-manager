@@ -54,7 +54,9 @@ type Route struct {
 
 // ServerConfig contains configuration options for the server
 type ServerConfig struct {
-	Port        string
+	Port string
+	// ListenAddr is the address Start listens on; every address when empty.
+	ListenAddr  string
 	UIPath      string
 	Debug       bool
 	AllowCORS   bool
@@ -72,6 +74,9 @@ type ServerConfig struct {
 	// MTLSKeyPassphraseUnreadable says a passphrase file was configured but
 	// could not be read, so no new CA key may be stored in plain.
 	MTLSKeyPassphraseUnreadable bool
+	// MTLSKeyPassphrasePrevious is the passphrase the CA keys were encrypted
+	// with before MTLSKeyPassphrase. Keys it opens are re-encrypted at start.
+	MTLSKeyPassphrasePrevious []byte
 	// PluginCatalogueURL is where the plugin catalogue is read. Empty means
 	// the public Traefik catalogue.
 	PluginCatalogueURL string
@@ -149,6 +154,11 @@ func NewServer(dbWrapper *database.DB, config ServerConfig, configManager *servi
 	if config.MTLSKeyPassphraseUnreadable {
 		mtlsHandler.CertGenerator.RequireKeyPassphrase()
 	}
+	if resealed, err := mtlsHandler.CertGenerator.ResealStoredKeys(config.MTLSKeyPassphrasePrevious); err != nil {
+		slog.Error("the mTLS CA keys could not all be re-encrypted with the new passphrase", "error", err, "re_encrypted", resealed)
+	} else if resealed > 0 {
+		slog.Info("the mTLS CA private keys were re-encrypted with the new passphrase; MTLS_CA_KEY_PASSPHRASE_PREVIOUS can be removed", "keys", resealed)
+	}
 	if sealed, err := mtlsHandler.CertGenerator.SealStoredKeys(); err != nil {
 		slog.Error("the mTLS CA keys could not all be encrypted; those left are still plain in the database", "error", err, "encrypted", sealed)
 	} else if sealed > 0 {
@@ -180,7 +190,7 @@ func NewServer(dbWrapper *database.DB, config ServerConfig, configManager *servi
 		traefikStaticConfigPath: traefikStaticConfigPath,
 		auth:                    newAdminAuth(config.AdminToken, trustedOrigins(config)),
 		srv: &http.Server{
-			Addr:              ":" + config.Port,
+			Addr:              net.JoinHostPort(config.ListenAddr, config.Port),
 			Handler:           router,
 			ReadTimeout:       15 * time.Second,
 			WriteTimeout:      15 * time.Second,

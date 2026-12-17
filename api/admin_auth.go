@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -45,6 +46,8 @@ type adminAuth struct {
 	// ownOrigin trusts no other origin: the client certificate download
 	// passes it only from this service's own page.
 	ownOrigin *http.CrossOriginProtection
+	// failures holds back an address that keeps sending wrong tokens.
+	failures *failureLimiter
 }
 
 // newAdminAuth takes the admin token and the origins, besides this service's
@@ -59,7 +62,9 @@ func newAdminAuth(token string, trustedOrigins []string) *adminAuth {
 		// it trusts nothing and is left out.
 		_ = origins.AddTrustedOrigin(origin)
 	}
-	return &adminAuth{token: []byte(token), key: key, now: time.Now, delay: failedSignInDelay, origins: origins, ownOrigin: http.NewCrossOriginProtection()}
+	a := &adminAuth{token: []byte(token), key: key, now: time.Now, delay: failedSignInDelay, origins: origins, ownOrigin: http.NewCrossOriginProtection()}
+	a.failures = newFailureLimiter(func() time.Time { return a.now() })
+	return a
 }
 
 func (a *adminAuth) required() bool { return len(a.token) > 0 }
@@ -108,8 +113,14 @@ func (a *adminAuth) authenticated(r *http.Request) bool {
 // bearer says whether the request carries the admin token itself. A browser
 // adds no Authorization header on its own, so another site cannot borrow it.
 func (a *adminAuth) bearer(r *http.Request) bool {
+	token, ok := bearerToken(r)
+	return ok && a.tokenMatches(token)
+}
+
+// bearerToken returns the bearer token the request carries, if any.
+func bearerToken(r *http.Request) (string, bool) {
 	token, ok := strings.CutPrefix(strings.TrimSpace(r.Header.Get("Authorization")), "Bearer ")
-	return ok && a.tokenMatches(strings.TrimSpace(token))
+	return strings.TrimSpace(token), ok
 }
 
 // hasSession says whether the request brings a session signed by this
@@ -138,10 +149,15 @@ var openRoutes = map[string]bool{
 
 // certificateAuthorityRoute says whether a route changes the certificate
 // authority or hands out a client certificate: every change under /api/mtls
-// and the download.
+// and the download. The revocation check is counted with them: each answer
+// makes this service call every Traefik it knows, so without an admin token
+// anyone who can reach the port could make it do that at will.
 func certificateAuthorityRoute(method, path string) bool {
 	if !strings.HasPrefix(path, "/api/mtls/") {
 		return false
+	}
+	if method == http.MethodGet && path == "/api/mtls/revocation" {
+		return true
 	}
 	return method != http.MethodGet || strings.HasSuffix(path, "/download")
 }
@@ -162,7 +178,7 @@ func (a *adminAuth) guard(method, path string, next http.HandlerFunc) http.Handl
 		}
 		return func(w http.ResponseWriter, r *http.Request) {
 			apierrors.RespondMessage(w, r, apierrors.CodeForbidden,
-				"Certificate authority changes and certificate downloads need an admin token. Set ADMIN_TOKEN on Middleware Manager and sign in.", nil)
+				"Certificate authority changes, certificate downloads and the revocation check need an admin token. Set ADMIN_TOKEN on Middleware Manager and sign in.", nil)
 		}
 	}
 	// A client certificate download hands the bundle over once and then
@@ -171,7 +187,17 @@ func (a *adminAuth) guard(method, path string, next http.HandlerFunc) http.Handl
 	// CORS_ORIGIN trusts for ordinary changes may not use it up.
 	consumes := method == http.MethodGet && strings.HasPrefix(path, "/api/mtls/clients/") && strings.HasSuffix(path, "/download")
 	return func(w http.ResponseWriter, r *http.Request) {
-		if a.bearer(r) {
+		if _, sent := bearerToken(r); sent {
+			// A token in the header is a guess until it matches, so an
+			// address that keeps sending wrong ones is held back.
+			if a.failures.refuseWhileWaiting(w, r) {
+				return
+			}
+			if !a.bearer(r) {
+				a.failures.fail(clientAddress(r))
+				apierrors.RespondMessage(w, r, apierrors.CodeUnauthorized, "That admin token is not right.", nil)
+				return
+			}
 			next(w, r)
 			return
 		}
@@ -231,11 +257,19 @@ func (a *adminAuth) login(w http.ResponseWriter, r *http.Request) {
 		apierrors.RespondMessage(w, r, apierrors.CodeInvalidRequest, "Send the admin token as {\"token\": \"...\"}.", err)
 		return
 	}
+	if a.failures.refuseWhileWaiting(w, r) {
+		return
+	}
+	address := clientAddress(r)
 	if !a.tokenMatches(strings.TrimSpace(body.Token)) {
+		a.failures.fail(address)
 		time.Sleep(a.delay)
 		apierrors.RespondMessage(w, r, apierrors.CodeUnauthorized, "That admin token is not right.", nil)
 		return
 	}
+	a.failures.succeed(address)
+	// No part of the token is logged, only where the sign-in came from.
+	slog.InfoContext(r.Context(), "admin signed in", "address", address)
 	value, until := a.session()
 	http.SetCookie(w, a.cookie(r, value, until))
 	httpjson.Write(w, http.StatusOK, sessionStatus{Required: true, Authenticated: true})
@@ -260,6 +294,17 @@ func (a *adminAuth) cookie(r *http.Request, value string, until time.Time) *http
 		MaxAge:   maxAge,
 		HttpOnly: true,
 		SameSite: http.SameSiteStrictMode,
-		Secure:   r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https"),
+		Secure:   a.secureCookie(r),
 	}
+}
+
+// secureCookie says whether the session cookie must only travel over https:
+// when this request came over TLS, when a proxy says it did, or when the
+// page that sent it is https. A proxy that ends TLS without setting
+// X-Forwarded-Proto is still covered by the page's own origin, which a
+// browser sends with the sign-in.
+func (a *adminAuth) secureCookie(r *http.Request) bool {
+	return r.TLS != nil ||
+		strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") ||
+		strings.HasPrefix(strings.ToLower(r.Header.Get("Origin")), "https://")
 }

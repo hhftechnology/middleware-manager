@@ -350,6 +350,22 @@ describe('Security: mutual TLS', () => {
     expect(password).toHaveValue('')
   })
 
+  it('holds back a name or a password the server would refuse', async () => {
+    const { user, server } = renderApp(PATH, { 'GET /api/mtls/config': { body: withCA } })
+    const form = await screen.findByRole('form', { name: 'New client certificate' })
+    const create = within(form).getByRole('button', { name: 'Create certificate' })
+    const name = within(form).getByRole('textbox', { name: 'Name' })
+    await user.type(name, 'my laptop')
+    expect(await within(form).findByText('Use only letters, digits, dots, hyphens, underscores and @.')).toBeInTheDocument()
+    await user.type(within(form).getByLabelText('File password'), 'short')
+    expect(within(form).getByText('Use at least 12 characters.')).toBeInTheDocument()
+    expect(create).toBeDisabled()
+    await user.clear(name)
+    await user.type(name, 'laptop')
+    expect(create).toBeDisabled()
+    expect(server.writes()).toEqual([])
+  })
+
   it('turns mutual TLS off, moves the certificate folder and deletes the authority', async () => {
     const { user, server } = renderApp(PATH, {
       'GET /api/mtls/config': { body: withCA },

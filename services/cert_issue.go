@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/big"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -22,9 +23,11 @@ import (
 // caPair is a new root and the intermediate it signed, which signs the client
 // certificates. Keeping them apart means the root key is only used to sign an
 // intermediate, and a replaced intermediate does not need every trust store
-// changed.
+// changed. The root key signs the intermediate in memory and is then thrown
+// away: it is never stored, so the running service cannot be made to sign
+// with it.
 type caPair struct {
-	rootPEM, rootKeyPEM     []byte
+	rootPEM                 []byte
 	issuerPEM, issuerKeyPEM []byte
 	notAfter                time.Time
 	subject                 string
@@ -35,6 +38,9 @@ type caPair struct {
 func newCAPair(req models.CreateCARequest) (*caPair, error) {
 	if req.ValidityDays <= 0 {
 		req.ValidityDays = 1825 // 5 years
+	}
+	if err := checkCAValidity(req.ValidityDays); err != nil {
+		return nil, err
 	}
 	subject := pkix.Name{CommonName: req.CommonName}
 	if req.Organization != "" {
@@ -109,7 +115,6 @@ func newCAPair(req models.CreateCARequest) (*caPair, error) {
 
 	return &caPair{
 		rootPEM:      pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: rootDER}),
-		rootKeyPEM:   pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(rootKey)}),
 		issuerPEM:    pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: issuerDER}),
 		issuerKeyPEM: pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(issuerKey)}),
 		notAfter:     notAfter,
@@ -138,10 +143,6 @@ func (cg *CertGenerator) GenerateCA(req models.CreateCARequest, basePath string)
 	}
 
 	pair, err := newCAPair(req)
-	if err != nil {
-		return nil, err
-	}
-	rootKey, err := cg.sealKey(pair.rootKeyPEM)
 	if err != nil {
 		return nil, err
 	}
@@ -193,7 +194,7 @@ func (cg *CertGenerator) GenerateCA(req models.CreateCARequest, basePath string)
 			ca_cert = ?,
 			ca_key = ?,
 			ca_root_cert = ?,
-			ca_root_key = ?,
+			ca_root_key = '',
 			previous_ca_cert = '',
 			previous_ca_key = '',
 			previous_ca_until = NULL,
@@ -203,7 +204,7 @@ func (cg *CertGenerator) GenerateCA(req models.CreateCARequest, basePath string)
 			certs_base_path = ?,
 			updated_at = ?
 		WHERE id = 1
-	`, config.CACert, issuerKey, string(pair.rootPEM), rootKey, config.CACertPath, config.CASubject, config.CAExpiry, config.CertsBasePath, config.UpdatedAt)
+	`, config.CACert, issuerKey, string(pair.rootPEM), config.CACertPath, config.CASubject, config.CAExpiry, config.CertsBasePath, config.UpdatedAt)
 	if err != nil {
 		return nil, fmt.Errorf("failed to save CA to database: %w", err)
 	}
@@ -304,14 +305,25 @@ var ErrIssuerExpired = errors.New("the certificate authority that signs client c
 
 // GenerateClientCert creates a new client certificate signed by the CA
 func (cg *CertGenerator) GenerateClientCert(req models.CreateClientRequest) (*models.MTLSClient, error) {
+	if err := checkClientRequest(req); err != nil {
+		return nil, err
+	}
 	// Set defaults
 	if req.ValidityDays <= 0 {
 		req.ValidityDays = 730 // 2 years
 	}
-
 	caCert, caKey, chain, caPEM, err := cg.issuingCA()
 	if err != nil {
 		return nil, err
+	}
+	// Checked before the key is made, so the most common mistake costs
+	// nothing; the insert below catches one that lands meanwhile.
+	var taken int
+	if err := cg.db.QueryRow(`SELECT COUNT(*) FROM mtls_clients WHERE name = ?`, req.Name).Scan(&taken); err != nil {
+		return nil, fmt.Errorf("failed to check the client name: %w", err)
+	}
+	if taken > 0 {
+		return nil, ErrClientNameTaken
 	}
 
 	// Generate client private key
@@ -400,11 +412,9 @@ func (cg *CertGenerator) GenerateClientCert(req models.CreateClientRequest) (*mo
 	// Generate unique ID
 	clientID := uuid.New().String()
 
-	// Create password hint (first and last character)
+	// No hint of the password is kept: any part of it stored next to the
+	// bundle it protects makes the bundle easier to open.
 	passwordHint := ""
-	if len(req.P12Password) >= 2 {
-		passwordHint = string(req.P12Password[0]) + "***" + string(req.P12Password[len(req.P12Password)-1])
-	}
 
 	// Create client record
 	client := &models.MTLSClient{
@@ -433,6 +443,9 @@ func (cg *CertGenerator) GenerateClientCert(req models.CreateClientRequest) (*mo
 		WHERE EXISTS (SELECT 1 FROM mtls_config WHERE id = 1 AND ca_cert = ?)
 	`, client.ID, client.Name, client.Cert, client.P12, client.P12PasswordHint, client.Subject, client.Serial, client.Expiry, 0, client.CreatedAt, caPEM)
 	if err != nil {
+		if isUniqueViolation(err) {
+			return nil, ErrClientNameTaken
+		}
 		return nil, fmt.Errorf("failed to save client to database: %w", err)
 	}
 	if n, _ := result.RowsAffected(); n != 1 {
@@ -440,6 +453,12 @@ func (cg *CertGenerator) GenerateClientCert(req models.CreateClientRequest) (*mo
 	}
 
 	return client, nil
+}
+
+// isUniqueViolation reports whether err is SQLite refusing a duplicate in a
+// UNIQUE column.
+func isUniqueViolation(err error) bool {
+	return strings.Contains(err.Error(), "UNIQUE constraint failed")
 }
 
 // issuerKey names a certificate's issuer the way mtls_revoked keeps it.

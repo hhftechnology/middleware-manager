@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sort"
@@ -80,9 +81,46 @@ const revocationPageSize = 100
 const maxRevocationPages = 1000
 
 // ReadRevocationLoad reads every page of the HTTP middlewares from Traefik's
-// API and keeps the mtlswhitelist ones, then reads when that Traefik started,
-// since a plugin build is loaded only at start.
+// API and keeps the mtlswhitelist ones, with when that Traefik started, since
+// a plugin build is loaded only at start.
+//
+// The start is read before the middlewares and again after them, and the two
+// must agree. Otherwise a restart in between, which is how a plugin upgrade
+// is loaded, could pair the old process's middlewares with the new process's
+// start, and the answer would describe a Traefik that never ran. A restart in
+// between is read again, a few times, before it is reported.
 func ReadRevocationLoad(ctx context.Context, client *http.Client, source models.DataSourceConfig) (RevocationLoad, error) {
+	for range maxRevocationReads {
+		before, err := readTraefikStart(ctx, client, source)
+		if err != nil {
+			return RevocationLoad{}, err
+		}
+		load, err := readRevocationPages(ctx, client, source)
+		if err != nil {
+			return RevocationLoad{}, err
+		}
+		after, err := readTraefikStart(ctx, client, source)
+		if err != nil {
+			return RevocationLoad{}, err
+		}
+		if before.Equal(after) {
+			load.StartedAt = after
+			return load, nil
+		}
+	}
+	return RevocationLoad{}, errTraefikRestarting
+}
+
+// maxRevocationReads is how many times the middlewares are read while
+// Traefik keeps restarting under the read.
+const maxRevocationReads = 3
+
+// errTraefikRestarting reports a Traefik that restarted during every read.
+var errTraefikRestarting = errors.New("traefik restarted while its middlewares were being read; ask again once it has started")
+
+// readRevocationPages reads every page of the HTTP middlewares and keeps the
+// mtlswhitelist ones.
+func readRevocationPages(ctx context.Context, client *http.Client, source models.DataSourceConfig) (RevocationLoad, error) {
 	var load RevocationLoad
 	for page := 1; ; page++ {
 		if page > maxRevocationPages {
@@ -99,17 +137,19 @@ func ReadRevocationLoad(ctx context.Context, client *http.Client, source models.
 		load.Add(one)
 		// Traefik names page 1 again on the last page; a next page that is
 		// missing or not further on ends the list.
-		if n, err := strconv.Atoi(strings.TrimSpace(next)); err != nil || n <= page {
+		if !laterPage(next, page) {
 			break
 		}
 	}
 	sort.Strings(load.Failing)
-	started, err := readTraefikStart(ctx, client, source)
-	if err != nil {
-		return RevocationLoad{}, err
-	}
-	load.StartedAt = started
 	return load, nil
+}
+
+// laterPage reports whether Traefik's next-page header names a page after
+// this one.
+func laterPage(next string, page int) bool {
+	n, err := strconv.Atoi(strings.TrimSpace(next))
+	return err == nil && n > page
 }
 
 // readTraefikStart reads when Traefik started, from /api/version.
