@@ -106,9 +106,9 @@ describe('Settings', () => {
       'PUT /api/datasource/traefik': { body: {} },
     })
     const answer = globalThis.fetch
-    let release = () => {}
+    const gate: { release?: () => void } = {}
     const held = new Promise<void>((resolve) => {
-      release = resolve
+      gate.release = resolve
     })
     vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
       if (init?.method === 'PUT') await held
@@ -121,7 +121,7 @@ describe('Settings', () => {
     expect(token).toBeDisabled()
     // Base UI's checkbox is a span: it marks itself disabled with data-disabled.
     expect(within(form).getByRole('checkbox', { name: /Remove the saved token/ })).toHaveAttribute('data-disabled')
-    release()
+    gate.release?.()
     expect(await screen.findByText('Traefik settings saved')).toBeInTheDocument()
     await waitFor(() => expect(token).toBeEnabled())
     expect(token).toHaveValue('')
