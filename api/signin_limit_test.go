@@ -135,11 +135,11 @@ func TestClientAddressIgnoresForwardedHeaders(t *testing.T) {
 	r, _ := http.NewRequest(http.MethodGet, "/", nil)
 	r.RemoteAddr = "192.0.2.1:5555"
 	r.Header.Set("X-Forwarded-For", "10.9.9.9")
-	if got := clientAddress(r); got != "192.0.2.1" {
+	if got := TrustedProxies(nil).address(r); got != "192.0.2.1" {
 		t.Errorf("clientAddress = %q, want the connection's own address", got)
 	}
 	r.RemoteAddr = "no-port"
-	if got := clientAddress(r); got != "no-port" {
+	if got := TrustedProxies(nil).address(r); got != "no-port" {
 		t.Errorf("clientAddress = %q, want the address as given", got)
 	}
 }

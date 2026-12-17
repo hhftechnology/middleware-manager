@@ -134,13 +134,6 @@ func (p TrustedProxies) address(r *http.Request) string {
 	return nearest.WithZone("").String()
 }
 
-// clientAddress is the address a request came from when no proxy is
-// trusted: the connection's own. Forwarded headers are not read, since
-// anyone can set them.
-func clientAddress(r *http.Request) string {
-	return TrustedProxies(nil).address(r)
-}
-
 // wait returns how long the address must still wait before it may try again.
 func (l *failureLimiter) wait(address string) time.Duration {
 	l.mu.Lock()
