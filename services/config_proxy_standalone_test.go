@@ -599,8 +599,11 @@ func TestStandaloneTLSOption(t *testing.T) {
 				if option == mtlsVerifyOption || option == tlsHardenedOption {
 					t.Errorf("the copy names %s, which would clash with the original", option)
 				}
-				if strings.Contains(string(middlewares), "mtlsauth") {
-					t.Errorf("the copy has an mTLS middleware it cannot enforce: %s", middlewares)
+				// With mTLS asked for, the copy keeps the whitelist's request
+				// rules; hardening alone adds no middleware.
+				wantMiddleware := tt.wantCode == "" && strings.Contains(strings.Join(tt.statements, ";"), "mtls_enabled")
+				if got := strings.Contains(string(middlewares), "mtlsauth"); got != wantMiddleware {
+					t.Errorf("the copy's mTLS middleware present = %v, want %v: %s", got, wantMiddleware, middlewares)
 				}
 				return
 			}

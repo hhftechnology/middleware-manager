@@ -261,4 +261,24 @@ func TestClientDownloadNeedsThisOrigin(t *testing.T) {
 	if rec := serve(srv, http.MethodGet, path, "", bearer(testAdminToken)); rec.Code == http.StatusForbidden || rec.Code == http.StatusUnauthorized {
 		t.Errorf("the bearer token = %d, want the download to reach the handler", rec.Code)
 	}
+
+	// An origin CORS_ORIGIN trusts may make ordinary changes, but not use the
+	// bundle up: the download stays with this service's own page.
+	trusted := NewServer(testutil.NewTempDB(t), ServerConfig{Port: "0", AdminToken: testAdminToken, AllowCORS: true, CORSOrigin: "https://ui.example.com"},
+		testutil.NewTestConfigManager(t), filepath.Join(t.TempDir(), "traefik.yml"))
+	session, _ = trusted.auth.session()
+	fromTrusted := func(r *http.Request) {
+		withCookie(session)(r)
+		r.Header.Set("Origin", "https://ui.example.com")
+		r.Header.Set("Sec-Fetch-Site", "cross-site")
+	}
+	if rec := serve(trusted, http.MethodGet, path, "", fromTrusted); rec.Code != http.StatusForbidden {
+		t.Errorf("a trusted CORS origin's download = %d, want 403", rec.Code)
+	}
+	if rec := serve(trusted, http.MethodPost, "/api/middlewares", "{}", fromTrusted); rec.Code == http.StatusForbidden || rec.Code == http.StatusUnauthorized {
+		t.Errorf("a trusted CORS origin's change = %d, want it to reach the handler", rec.Code)
+	}
+	if rec := serve(trusted, http.MethodGet, path, "", from("same-origin")); rec.Code == http.StatusForbidden || rec.Code == http.StatusUnauthorized {
+		t.Errorf("the admin's own page with CORS on = %d, want the download to reach the handler", rec.Code)
+	}
 }

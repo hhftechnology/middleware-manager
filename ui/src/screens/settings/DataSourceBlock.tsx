@@ -112,7 +112,9 @@ export function DataSourceBlock({
                 { ...draft, url: draft.url.trim() },
                 {
                   // A removal that went through is done: the next save should
-                  // keep whatever token is typed, not remove it again.
+                  // keep whatever token is typed, not remove it again. Both
+                  // token controls are locked while the save runs, so this
+                  // clears only what was sent.
                   onSuccess: () => setDraft((d) => ({ ...d, bearer_token: '', clear_bearer_token: undefined })),
                 },
               )
@@ -158,7 +160,7 @@ export function DataSourceBlock({
                 type="password"
                 autoComplete="new-password"
                 value={draft.bearer_token}
-                disabled={draft.clear_bearer_token === true}
+                disabled={save.isPending || draft.clear_bearer_token === true}
                 onValueChange={(bearer_token) => setDraft((d) => ({ ...d, bearer_token }))}
               />
             </Field>
@@ -167,6 +169,7 @@ export function DataSourceBlock({
                 label="Remove the saved token"
                 description="For an API that no longer asks for one."
                 checked={draft.clear_bearer_token === true}
+                disabled={save.isPending}
                 onCheckedChange={(checked) =>
                   setDraft((d) => ({ ...d, bearer_token: '', clear_bearer_token: checked === true }))
                 }
