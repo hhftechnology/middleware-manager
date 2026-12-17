@@ -57,6 +57,9 @@ type caState struct {
 	basePath         string
 	certPath         string
 	crlNumber        int64
+	// foreignRootPEM is a stored root that did not sign the issuing CA, set
+	// aside by dropForeignCA.
+	foreignRootPEM string
 }
 
 type rowScanner interface {
@@ -77,7 +80,57 @@ func loadCAState(db rowScanner) (*caState, error) {
 	}
 	s.certPath = certPath.String
 	s.basePath = basePath.String
+	s.dropForeignCA()
 	return &s, nil
+}
+
+// dropForeignCA forgets a root and a replaced CA that do not belong with the
+// issuing CA. A release before 5.1.0 writes only the issuing CA, so one that
+// made a new CA on this database leaves this release's root and replaced CA
+// behind. Trusting them beside the new CA would trust two unrelated
+// generations, the one meant to be gone among them. foreign records that
+// they were dropped, so upkeep can clear them from the database too.
+func (s *caState) dropForeignCA() {
+	if s.issuerPEM == "" || s.rootPEM == "" || issuedBy(s.issuerPEM, s.rootPEM) {
+		return
+	}
+	s.foreignRootPEM = s.rootPEM
+	s.rootPEM, s.rootKey = "", ""
+	s.prevPEM, s.prevKey = "", ""
+	s.prevUntil = sql.NullTime{}
+}
+
+// issuedBy reports whether rootPEM signed issuerPEM.
+func issuedBy(issuerPEM, rootPEM string) bool {
+	issuer, err := parseCertPEM(issuerPEM)
+	if err != nil {
+		return false
+	}
+	root, err := parseCertPEM(rootPEM)
+	if err != nil {
+		return false
+	}
+	return issuer.CheckSignatureFrom(root) == nil
+}
+
+// clearForeignCALocked removes from the database the root and replaced CA
+// that dropForeignCA set aside, and writes the trust bundle without them. It
+// matches both certificates, so a CA saved in the meantime is left alone.
+// The caller holds cg.mu.
+func (cg *CertGenerator) clearForeignCALocked(state *caState) error {
+	result, err := cg.db.Exec(`
+		UPDATE mtls_config SET ca_root_cert = '', ca_root_key = '', previous_ca_cert = '', previous_ca_key = '',
+		       previous_ca_until = NULL, updated_at = ?
+		WHERE id = 1 AND ca_cert = ? AND ca_root_cert = ?
+	`, time.Now(), state.issuerPEM, state.foreignRootPEM)
+	if err != nil {
+		return fmt.Errorf("failed to clear the root and replaced CA left by an older release: %w", err)
+	}
+	if n, _ := result.RowsAffected(); n == 0 {
+		return nil
+	}
+	slog.Warn("the certificate authority was replaced by a release before 5.1.0; the root and replaced CA it left behind are no longer trusted")
+	return cg.publishTrustLocked()
 }
 
 // overlapActive reports whether the replaced CA is still trusted.
@@ -459,6 +512,12 @@ func (cg *CertGenerator) maintain() time.Duration {
 	}
 	if state.issuerPEM == "" {
 		return maintenanceInterval
+	}
+	if state.foreignRootPEM != "" {
+		if err := cg.clearForeignCALocked(state); err != nil {
+			slog.Warn("mTLS maintenance could not clear the CA an older release left behind; it will try again", "error", err)
+			return maintenanceRetry
+		}
 	}
 	now := time.Now()
 	if state.prevPEM != "" && !state.overlapActive(now) {

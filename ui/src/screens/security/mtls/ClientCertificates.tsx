@@ -66,8 +66,11 @@ function ClientActions({ client, enforced }: { client: MTLSClient; enforced: boo
   const revoke = useChange(() => mtlsApi.revokeClient(client.id), {
     invalidate,
     success: (_args, result) => {
-      if (result?.supported === false || result?.state === 'recorded') {
+      if (result?.state === 'recorded') {
         return `${client.name} marked revoked, but Traefik still accepts it`
+      }
+      if (result?.supported === false) {
+        return `${client.name} revoked. Middleware Manager cannot confirm yet that every Traefik refuses it.`
       }
       return result?.state === 'pending' ? `${client.name} revoked. Waiting for Traefik to load it.` : `${client.name} revoked`
     },

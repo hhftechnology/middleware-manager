@@ -2,7 +2,10 @@ package handlers
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -157,8 +160,16 @@ func (h *MTLSHandler) revocationStatus(ctx context.Context) RevocationStatus {
 		}
 		return pendAll(services.RevocationPending, message)
 	}
+	// Each Traefik must list every serial itself: a Traefik with no working
+	// mtlswhitelist middleware refuses nothing, whatever another one lists.
+	var bare []string
+	for i, instance := range instances {
+		if loads[i].Middlewares == 0 {
+			bare = append(bare, instance.Name)
+		}
+	}
 	for _, serial := range serials {
-		if load.Carries(serial) {
+		if carriedByAll(loads, serial) {
 			continue
 		}
 		if id, ok := owners[serial]; ok {
@@ -171,12 +182,42 @@ func (h *MTLSHandler) revocationStatus(ctx context.Context) RevocationStatus {
 		status.State, status.Message = services.RevocationEnforced, revocationEnforcedMessage+strings.Join(status.Checked, ", ")+"."
 	case len(load.Failing) > 0:
 		status.Message = revocationFailingMessage + strings.Join(load.Failing, ", ") + ". Check Traefik's log."
-	case load.Middlewares == 0:
+	case len(bare) > 0:
 		status.Message = revocationNoMiddleware
+		if len(instances) > 1 {
+			status.Message += " Traefik instances without one: " + strings.Join(bare, ", ") + "."
+		}
 	default:
 		status.Message = revocationPendingMessage
 	}
 	return status
+}
+
+// carriedByAll reports whether every Traefik lists the serial.
+func carriedByAll(loads []services.RevocationLoad, serial string) bool {
+	for _, one := range loads {
+		if !one.Carries(serial) {
+			return false
+		}
+	}
+	return len(loads) > 0
+}
+
+// revocationCapable reports whether every Traefik loads a build that refuses
+// revoked certificates, judged from the same static configuration files as
+// the revocation status. With no Traefik data source, Middleware Manager's
+// own static configuration is the one asked.
+func (h *MTLSHandler) revocationCapable() bool {
+	instances := h.traefikInstances()
+	if len(instances) == 0 {
+		return h.pluginEnforcesRevocation()
+	}
+	for _, instance := range instances {
+		if build := h.pluginBuildOf(instance, len(instances)); !build.known || !build.ready {
+			return false
+		}
+	}
+	return true
 }
 
 // traefikInstances lists every data source that reads a Traefik's own API.
@@ -221,19 +262,55 @@ func (h *MTLSHandler) pluginBuildOf(instance services.TraefikInstance, instances
 	default:
 		return pluginBuild{}
 	}
-	info, err := os.Stat(filepath.Clean(path))
-	if err != nil {
+	content, changed, err := readStable(filepath.Clean(path))
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
 		// Middleware Manager's own static configuration is the one it
 		// installs the plugin into: without it, no build that refuses
 		// revoked certificates is set up.
 		return pluginBuild{known: shared}
+	case err != nil:
+		slog.Warn("a Traefik static configuration could not be read for the revocation check", "data_source", instance.Name, "error", err)
+		return pluginBuild{}
 	}
-	installed, version, module := pluginInStaticConfig(path, "mtlswhitelist")
+	installed, version, module := pluginInYAML(content, "mtlswhitelist")
 	return pluginBuild{
 		known:   true,
 		ready:   services.MTLSPluginState(installed, module, version) == services.MTLSPluginReady,
-		changed: info.ModTime(),
+		changed: changed,
 	}
+}
+
+// errFileChanged is returned when a file changed while it was being read.
+var errFileChanged = errors.New("the file changed while it was read")
+
+// readStable reads a file and the time it last changed from one open file,
+// and checks that the path still names the same, unchanged file afterwards.
+// A file replaced or rewritten during the read gives errFileChanged, so the
+// build it declares is never paired with the time of another version.
+func readStable(path string) ([]byte, time.Time, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	defer func() { _ = f.Close() }()
+	before, err := f.Stat()
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	content, err := io.ReadAll(f)
+	if err != nil {
+		return nil, time.Time{}, err
+	}
+	after, err := os.Stat(path)
+	if err != nil {
+		return nil, time.Time{}, errFileChanged
+	}
+	if !os.SameFile(before, after) || !after.ModTime().Equal(before.ModTime()) ||
+		after.Size() != before.Size() || int64(len(content)) != before.Size() {
+		return nil, time.Time{}, errFileChanged
+	}
+	return content, before.ModTime(), nil
 }
 
 // readRevocationLoads asks every Traefik which serials its mtlswhitelist

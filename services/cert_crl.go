@@ -272,6 +272,30 @@ func (cg *CertGenerator) writeCRLFiles(basePath string, files map[string][]byte)
 	return nil
 }
 
+// retireCRLFiles removes the CRL files from a certificates folder that is no
+// longer used. A folder or file that is not there is not an error.
+func (cg *CertGenerator) retireCRLFiles(basePath string) error {
+	basePath, err := cg.certsDir(basePath)
+	if err != nil {
+		return err
+	}
+	rel, err := util.RootRelative(cg.certsRoot, basePath)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrCertsPathRefused, err)
+	}
+	root, err := os.OpenRoot(cg.certsRoot)
+	if err != nil {
+		return fmt.Errorf("failed to open the certificates folder: %w", err)
+	}
+	defer root.Close()
+	for _, name := range []string{crlFileName, previousCRLFileName} {
+		if err := root.Remove(filepath.Join(rel, "ca", name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return fmt.Errorf("failed to remove the CRL %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
 // ErrNoCRL is returned when no CRL could be signed, because there is no CA
 // or its key cannot be opened.
 var ErrNoCRL = errors.New("no certificate revocation list is available")

@@ -67,9 +67,14 @@ Deploy accordingly:
 **Rolling back below 5.1.0 turns revocation off.** Older releases do not
 publish the revoked serial numbers, so Traefik accepts a revoked client
 certificate again as soon as it loads an older release's configuration. Before
-rolling back, make sure revoked clients cannot reach the protected routes:
-roll the certificate authority over and end the overlap, or close those routes
-by other means. With more than one Traefik, name each one's static
+rolling back, make sure revoked clients cannot reach the protected routes.
+Rolling the certificate authority over and ending the overlap removes trust in
+every certificate the replaced authority signed, so it covers only
+certificates revoked before the rollover; a certificate revoked from the
+authority in use is accepted again. Roll over only when that authority has no
+revoked certificates, or turn mutual TLS off for those routes and close them
+by other means. When you upgrade again after an older release replaced the
+authority, 5.1.0 drops the root and replaced authority it kept from before. With more than one Traefik, name each one's static
 configuration file on its data source, so the Mutual TLS tab can tell whether
 every instance runs HHF Technology's build of the plugin.
 
