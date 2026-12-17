@@ -168,6 +168,18 @@ func TestMTLSHandler_RevocationReadBackFromTraefik(t *testing.T) {
 	traefik.startAt(time.Time{})
 	wantState(status(), services.RevocationEnforced, revocationEnforcedMessage)
 
+	// A file copied in with an old date, as cp -p or rsync -a leave it, still
+	// changed when it was copied: the kernel's change time counts, which no
+	// copy can set back.
+	copied := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(static, copied, copied); err != nil {
+		t.Fatal(err)
+	}
+	traefik.startAt(time.Now().Add(-time.Hour))
+	wantState(status(), services.RevocationPending, revocationRestartMessage)
+	traefik.startAt(time.Time{})
+	wantState(status(), services.RevocationEnforced, revocationEnforcedMessage)
+
 	// A second Traefik counts too: until it lists the serial, the revocation
 	// is pending, and once both do the answer names both.
 	edge := &fakeTraefik{status: http.StatusOK, body: `[{"name":"mtls-auth@http","status":"enabled","plugin":{"mtlswhitelist":{}}}]`}

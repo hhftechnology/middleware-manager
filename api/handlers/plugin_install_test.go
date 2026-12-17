@@ -10,6 +10,7 @@ import (
 
 	"github.com/hhftechnology/middleware-manager/internal/testutil"
 	"github.com/hhftechnology/middleware-manager/models"
+	"github.com/hhftechnology/middleware-manager/services"
 	"gopkg.in/yaml.v3"
 )
 
@@ -290,5 +291,29 @@ func TestGetPluginKey(t *testing.T) {
 		if got := getPluginKey(tt.module); got != tt.want {
 			t.Errorf("getPluginKey(%q) = %q, want %q", tt.module, got, tt.want)
 		}
+	}
+}
+
+// TestRevocationFollowsTheStaticConfigPathInSettings pins that a static
+// configuration path saved in Settings is the one the revocation check reads,
+// not the one set at start.
+func TestRevocationFollowsTheStaticConfigPathInSettings(t *testing.T) {
+	plugins, startPath := newPluginHandlerAt(t, "experimental:\n  plugins: {}\n")
+	moved := filepath.Join(filepath.Dir(startPath), "moved.yml")
+	if err := os.WriteFile(moved, []byte("experimental:\n  plugins:\n    mtlswhitelist:\n      moduleName: "+services.RevocationPluginModule+"\n      version: v0.5.0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mtls := NewMTLSHandler(testutil.NewTempDB(t).DB)
+	mtls.SetTraefikConfigPath(startPath)
+	if mtls.pluginEnforcesRevocation() {
+		t.Fatal("the file set at start names no plugin, yet it counts as refusing revoked certificates")
+	}
+	mtls.StaticConfigPath = plugins.CurrentStaticConfigPath
+	wantStatus(t, call(t, plugins.UpdateTraefikStaticConfigPath, http.MethodPut, "/api/plugins/configpath", `{"path":"`+moved+`"}`, nil), http.StatusOK)
+	if got := plugins.CurrentStaticConfigPath(); got != moved {
+		t.Errorf("CurrentStaticConfigPath() = %q, want %q", got, moved)
+	}
+	if !mtls.pluginEnforcesRevocation() || !mtls.revocationCapable() {
+		t.Error("the path saved in Settings names HHF Technology's build, but the revocation check still reads the file set at start")
 	}
 }

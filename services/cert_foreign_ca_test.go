@@ -164,6 +164,21 @@ func TestMovingTheCertificatesRetiresTheOldCRL(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(next, "ca", crlFileName)); err != nil {
 		t.Errorf("no CRL under the folder moved to: %v", err)
 	}
+	// A link back to the folder in use names the same folder, so a move to
+	// it keeps the lists it has just written.
+	alias := filepath.Join(filepath.Dir(next), "alias")
+	if err := os.Symlink(filepath.Base(next), alias); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cg.UpdateCertsBasePath(context.Background(), "alias"); err != nil {
+		t.Fatalf("UpdateCertsBasePath() to a link to the folder in use = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(next, "ca", crlFileName)); err != nil {
+		t.Errorf("moving to a link to the folder in use removed its CRL: %v", err)
+	}
+	if sameDir(next, filepath.Join(next, "missing")) {
+		t.Error("sameDir() with a folder that is not there = true")
+	}
 	// A folder outside the certificates root is refused, and one with no
 	// CRL is not an error.
 	if err := cg.retireCRLFiles("/elsewhere"); !errors.Is(err, ErrCertsPathRefused) {

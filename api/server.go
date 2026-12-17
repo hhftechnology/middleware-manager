@@ -138,6 +138,9 @@ func NewServer(dbWrapper *database.DB, config ServerConfig, configManager *servi
 	// Initialize MTLSHandler for mTLS certificate management
 	mtlsHandler := handlers.NewMTLSHandler(db)
 	mtlsHandler.SetTraefikConfigPath(traefikStaticConfigPath)
+	// The revocation check reads the static configuration the plugin is
+	// installed into, including a path changed in Settings since start.
+	mtlsHandler.StaticConfigPath = pluginHandler.CurrentStaticConfigPath
 	if configManager != nil {
 		mtlsHandler.Sources = configManager
 	}
