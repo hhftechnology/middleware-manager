@@ -1,5 +1,5 @@
-import { screen, within } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { screen, waitFor, within } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
 
 import { makeDataSource } from '@/test/fixtures'
 import { findTitle, renderApp } from '@/test/render'
@@ -98,6 +98,33 @@ describe('Settings', () => {
     ])
     expect(within(form).getByRole('checkbox', { name: /Remove the saved token/ })).not.toBeChecked()
     expect(within(form).getByLabelText(/Bearer token/)).toBeEnabled()
+  })
+
+  it('locks the token while a save runs, so nothing typed then is lost', async () => {
+    const { user } = renderApp('/settings', {
+      'GET /api/datasource': twoSources,
+      'PUT /api/datasource/traefik': { body: {} },
+    })
+    const answer = globalThis.fetch
+    let release = () => {}
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'PUT') await held
+      return answer(input, init)
+    })
+    const form = await screen.findByRole('form', { name: 'Traefik connection' })
+    const token = within(form).getByLabelText(/Bearer token/)
+    await user.type(token, 'first-token')
+    await user.click(within(form).getByRole('button', { name: 'Save Traefik settings' }))
+    expect(token).toBeDisabled()
+    // Base UI's checkbox is a span: it marks itself disabled with data-disabled.
+    expect(within(form).getByRole('checkbox', { name: /Remove the saved token/ })).toHaveAttribute('data-disabled')
+    release()
+    expect(await screen.findByText('Traefik settings saved')).toBeInTheDocument()
+    await waitFor(() => expect(token).toBeEnabled())
+    expect(token).toHaveValue('')
   })
 
   it('keeps the removal asked for when saving fails', async () => {

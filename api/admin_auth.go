@@ -42,6 +42,9 @@ type adminAuth struct {
 	now     func() time.Time
 	delay   time.Duration
 	origins *http.CrossOriginProtection
+	// ownOrigin trusts no other origin: the client certificate download
+	// passes it only from this service's own page.
+	ownOrigin *http.CrossOriginProtection
 }
 
 // newAdminAuth takes the admin token and the origins, besides this service's
@@ -56,7 +59,7 @@ func newAdminAuth(token string, trustedOrigins []string) *adminAuth {
 		// it trusts nothing and is left out.
 		_ = origins.AddTrustedOrigin(origin)
 	}
-	return &adminAuth{token: []byte(token), key: key, now: time.Now, delay: failedSignInDelay, origins: origins}
+	return &adminAuth{token: []byte(token), key: key, now: time.Now, delay: failedSignInDelay, origins: origins, ownOrigin: http.NewCrossOriginProtection()}
 }
 
 func (a *adminAuth) required() bool { return len(a.token) > 0 }
@@ -158,8 +161,9 @@ func (a *adminAuth) guard(method, path string, next http.HandlerFunc) http.Handl
 		}
 	}
 	// A client certificate download hands the bundle over once and then
-	// deletes it, so it is checked like a change: another page on the same
-	// site must not be able to use it up with the admin's cookie.
+	// deletes it, so it is checked like a change, and more strictly: only
+	// this service's own page may start it with the admin's cookie. An origin
+	// CORS_ORIGIN trusts for ordinary changes may not use it up.
 	consumes := method == http.MethodGet && strings.HasPrefix(path, "/api/mtls/clients/") && strings.HasSuffix(path, "/download")
 	return func(w http.ResponseWriter, r *http.Request) {
 		if a.bearer(r) {
@@ -172,12 +176,13 @@ func (a *adminAuth) guard(method, path string, next http.HandlerFunc) http.Handl
 		}
 		// The browser sends the cookie for any page on the same site, so a
 		// change must come from an origin this service trusts. Reads pass.
-		checked := r
+		checked, origins := r, a.origins
 		if consumes {
 			checked = r.Clone(r.Context())
 			checked.Method = http.MethodPost
+			origins = a.ownOrigin
 		}
-		if err := a.origins.Check(checked); err != nil {
+		if err := origins.Check(checked); err != nil {
 			apierrors.RespondMessage(w, r, apierrors.CodeForbidden,
 				"This change came from a page on another origin, so it was refused. Make it from Middleware Manager's own page.", err)
 			return
