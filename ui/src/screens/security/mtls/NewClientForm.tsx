@@ -17,6 +17,10 @@ const TWO_YEARS = 730
 /** The server refuses longer validity, shorter passwords and other names. */
 const MAX_VALIDITY_DAYS = 1095
 const MIN_PASSWORD_LENGTH = 12
+
+// characters counts what the server counts: Unicode code points, so an emoji
+// is one character, not the two UTF-16 units .length gives.
+const characters = (value: string) => Array.from(value).length
 const MAX_NAME_LENGTH = 64
 const SAFE_NAME = /^[A-Za-z0-9._@-]+$/
 
@@ -46,11 +50,11 @@ export function NewClientForm() {
     (value: NewClient[K]) =>
       setDraft((d) => ({ ...d, [key]: value }))
   const badName = nameProblem(draft.name)
-  const shortPassword = draft.p12_password !== '' && draft.p12_password.length < MIN_PASSWORD_LENGTH
+  const shortPassword = draft.p12_password !== '' && characters(draft.p12_password) < MIN_PASSWORD_LENGTH
   const ready =
     draft.name.trim() !== '' &&
     badName === undefined &&
-    draft.p12_password.length >= MIN_PASSWORD_LENGTH &&
+    characters(draft.p12_password) >= MIN_PASSWORD_LENGTH &&
     draft.validity_days >= 1 &&
     draft.validity_days <= MAX_VALIDITY_DAYS
 

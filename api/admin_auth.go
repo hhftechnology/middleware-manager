@@ -48,6 +48,9 @@ type adminAuth struct {
 	ownOrigin *http.CrossOriginProtection
 	// failures holds back an address that keeps sending wrong tokens.
 	failures *failureLimiter
+	// proxies are the reverse proxies whose forwarded header names the
+	// client, so each client behind one is counted on its own.
+	proxies TrustedProxies
 }
 
 // newAdminAuth takes the admin token and the origins, besides this service's
@@ -64,6 +67,14 @@ func newAdminAuth(token string, trustedOrigins []string) *adminAuth {
 	}
 	a := &adminAuth{token: []byte(token), key: key, now: time.Now, delay: failedSignInDelay, origins: origins, ownOrigin: http.NewCrossOriginProtection()}
 	a.failures = newFailureLimiter(func() time.Time { return a.now() })
+	return a
+}
+
+// newAdminAuthBehind is newAdminAuth for a service behind the given reverse
+// proxies.
+func newAdminAuthBehind(token string, trustedOrigins []string, proxies TrustedProxies) *adminAuth {
+	a := newAdminAuth(token, trustedOrigins)
+	a.proxies = proxies
 	return a
 }
 
@@ -190,11 +201,12 @@ func (a *adminAuth) guard(method, path string, next http.HandlerFunc) http.Handl
 		if _, sent := bearerToken(r); sent {
 			// A token in the header is a guess until it matches, so an
 			// address that keeps sending wrong ones is held back.
-			if a.failures.refuseWhileWaiting(w, r) {
+			address := a.proxies.address(r)
+			if a.failures.refuseWhileWaiting(w, r, address) {
 				return
 			}
 			if !a.bearer(r) {
-				a.failures.fail(clientAddress(r))
+				a.failures.fail(address)
 				apierrors.RespondMessage(w, r, apierrors.CodeUnauthorized, "That admin token is not right.", nil)
 				return
 			}
@@ -257,10 +269,10 @@ func (a *adminAuth) login(w http.ResponseWriter, r *http.Request) {
 		apierrors.RespondMessage(w, r, apierrors.CodeInvalidRequest, "Send the admin token as {\"token\": \"...\"}.", err)
 		return
 	}
-	if a.failures.refuseWhileWaiting(w, r) {
+	address := a.proxies.address(r)
+	if a.failures.refuseWhileWaiting(w, r, address) {
 		return
 	}
-	address := clientAddress(r)
 	if !a.tokenMatches(strings.TrimSpace(body.Token)) {
 		a.failures.fail(address)
 		time.Sleep(a.delay)

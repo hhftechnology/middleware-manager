@@ -3,7 +3,9 @@ package api
 import (
 	"net"
 	"net/http"
+	"net/netip"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -44,15 +46,99 @@ func newFailureLimiter(now func() time.Time) *failureLimiter {
 	return &failureLimiter{now: now, records: map[string]*failureRecord{}}
 }
 
-// clientAddress is the address a request came from. Forwarded headers are
-// not read: anyone can set them, so trusting them would let one client
-// spread its guesses over as many addresses as it likes.
-func clientAddress(r *http.Request) string {
+// TrustedProxies are the reverse proxies whose X-Forwarded-For header is
+// believed. Every client of a proxy reaches this service from the proxy's
+// address, so without this each would share one failure count.
+type TrustedProxies []netip.Prefix
+
+// ParseTrustedProxies reads a comma-separated list of addresses and CIDR
+// ranges. It returns the entries it understood and the ones it did not.
+func ParseTrustedProxies(list string) (TrustedProxies, []string) {
+	var proxies TrustedProxies
+	var bad []string
+	for _, entry := range strings.Split(list, ",") {
+		entry = strings.TrimSpace(entry)
+		if entry == "" {
+			continue
+		}
+		if prefix, err := netip.ParsePrefix(entry); err == nil {
+			proxies = append(proxies, prefix.Masked())
+			continue
+		}
+		if addr, err := netip.ParseAddr(entry); err == nil {
+			addr = addr.Unmap().WithZone("")
+			proxies = append(proxies, netip.PrefixFrom(addr, addr.BitLen()))
+			continue
+		}
+		bad = append(bad, entry)
+	}
+	return proxies, bad
+}
+
+func (p TrustedProxies) trusts(addr netip.Addr) bool {
+	addr = addr.Unmap().WithZone("")
+	for _, prefix := range p {
+		if prefix.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
+
+// parseHop reads one address: a bare IP, or an IP with a port.
+func parseHop(value string) (netip.Addr, bool) {
+	value = strings.TrimSpace(value)
+	if addr, err := netip.ParseAddr(value); err == nil {
+		return addr.Unmap(), true
+	}
+	if host, _, err := net.SplitHostPort(value); err == nil {
+		if addr, err := netip.ParseAddr(host); err == nil {
+			return addr.Unmap(), true
+		}
+	}
+	return netip.Addr{}, false
+}
+
+// address is the client a request came from. A forwarded header is read only
+// when the connection comes from a trusted proxy, and then only from the
+// right: each trusted proxy appends the address it was reached from, so the
+// first entry from the right that is not a trusted proxy is the client. What
+// lies further left was sent by the client itself and is ignored, so one
+// client cannot spread its guesses over addresses it makes up.
+func (p TrustedProxies) address(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
-		return r.RemoteAddr
+		host = r.RemoteAddr
 	}
-	return host
+	peer, ok := parseHop(host)
+	if !ok || len(p) == 0 || !p.trusts(peer) {
+		return host
+	}
+	var hops []string
+	for _, value := range r.Header.Values("X-Forwarded-For") {
+		hops = append(hops, strings.Split(value, ",")...)
+	}
+	nearest := peer
+	for i := len(hops) - 1; i >= 0; i-- {
+		hop, ok := parseHop(hops[i])
+		if !ok {
+			// A trusted proxy wrote something that is not an address, so
+			// nothing further left can be believed.
+			break
+		}
+		if !p.trusts(hop) {
+			return hop.WithZone("").String()
+		}
+		nearest = hop
+	}
+	return nearest.WithZone("").String()
+}
+
+// clientAddress is the address a request came from when no proxy is
+// trusted: the connection's own. Forwarded headers are not read, since
+// anyone can set them.
+func clientAddress(r *http.Request) string {
+	return TrustedProxies(nil).address(r)
 }
 
 // wait returns how long the address must still wait before it may try again.
@@ -124,8 +210,8 @@ func (l *failureLimiter) pruneLocked(now time.Time) {
 
 // refuseWhileWaiting answers 429 when the request's address must still wait,
 // and reports whether it did.
-func (l *failureLimiter) refuseWhileWaiting(w http.ResponseWriter, r *http.Request) bool {
-	left := l.wait(clientAddress(r))
+func (l *failureLimiter) refuseWhileWaiting(w http.ResponseWriter, r *http.Request, address string) bool {
+	left := l.wait(address)
 	if left <= 0 {
 		return false
 	}

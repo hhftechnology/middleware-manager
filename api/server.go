@@ -91,6 +91,9 @@ type ServerConfig struct {
 	// open, except that certificate authority changes and certificate
 	// downloads are refused.
 	AdminToken string
+	// TrustedProxies are the reverse proxies whose X-Forwarded-For header
+	// names the client for the sign-in limit. Empty trusts none.
+	TrustedProxies TrustedProxies
 }
 
 // NewServer creates a new API server
@@ -155,7 +158,7 @@ func NewServer(dbWrapper *database.DB, config ServerConfig, configManager *servi
 		mtlsHandler.CertGenerator.RequireKeyPassphrase()
 	}
 	if resealed, err := mtlsHandler.CertGenerator.ResealStoredKeys(config.MTLSKeyPassphrasePrevious); err != nil {
-		slog.Error("the mTLS CA keys could not all be re-encrypted with the new passphrase", "error", err, "re_encrypted", resealed)
+		slog.Error("the mTLS CA keys could not all be re-encrypted with the new passphrase; keep MTLS_CA_KEY_PASSPHRASE_PREVIOUS set and restart to try again", "error", err, "re_encrypted", resealed)
 	} else if resealed > 0 {
 		slog.Info("the mTLS CA private keys were re-encrypted with the new passphrase; MTLS_CA_KEY_PASSPHRASE_PREVIOUS can be removed", "keys", resealed)
 	}
@@ -188,7 +191,7 @@ func NewServer(dbWrapper *database.DB, config ServerConfig, configManager *servi
 		configManager:           configManager,
 		configProxy:             configProxy,
 		traefikStaticConfigPath: traefikStaticConfigPath,
-		auth:                    newAdminAuth(config.AdminToken, trustedOrigins(config)),
+		auth:                    newAdminAuthBehind(config.AdminToken, trustedOrigins(config), config.TrustedProxies),
 		srv: &http.Server{
 			Addr:              net.JoinHostPort(config.ListenAddr, config.Port),
 			Handler:           router,

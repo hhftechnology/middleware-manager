@@ -67,6 +67,9 @@ type Config struct {
 	// AdminTokenUnreadable says ADMIN_TOKEN_FILE is set but could not be
 	// read. The service then refuses to start rather than run unprotected.
 	AdminTokenUnreadable bool
+	// TrustedProxies is TRUSTED_PROXIES: the reverse proxies, by address or
+	// CIDR range, whose X-Forwarded-For header the sign-in limit believes.
+	TrustedProxies string
 }
 
 // minAdminTokenLength is the shortest admin token accepted, so the token
@@ -219,6 +222,10 @@ func Run(ctx context.Context, cfg Config, listener net.Listener) error {
 	configGenerator := services.NewConfigGenerator(db, cfg.TraefikConfDir, configManager, cfg.EnableFileConfig)
 	go configGenerator.Start(cfg.GenerateInterval)
 
+	proxies, badProxies := api.ParseTrustedProxies(cfg.TrustedProxies)
+	if len(badProxies) > 0 {
+		slog.Warn("TRUSTED_PROXIES entries that are not an address or a CIDR range are ignored", "entries", badProxies)
+	}
 	server := api.NewServer(db, api.ServerConfig{
 		Port:        cfg.Port,
 		ListenAddr:  cfg.ListenAddr,
@@ -237,6 +244,7 @@ func Run(ctx context.Context, cfg Config, listener net.Listener) error {
 		FileConfigEnabled:           cfg.EnableFileConfig,
 		ProviderToken:               cfg.ProviderToken,
 		AdminToken:                  cfg.AdminToken,
+		TrustedProxies:              proxies,
 	}, configManager, cfg.TraefikStaticConfigPath)
 	serverStopped := make(chan error, 1)
 	go func() { serverStopped <- server.Serve(listener) }()
@@ -387,6 +395,7 @@ func LoadConfig(lookup func(string) (string, bool), debug bool) Config {
 		ProviderToken:               strings.TrimSpace(getEnv("PROVIDER_TOKEN", "")),
 		AdminToken:                  adminToken,
 		AdminTokenUnreadable:        adminTokenUnreadable,
+		TrustedProxies:              strings.TrimSpace(getEnv("TRUSTED_PROXIES", "")),
 	}
 }
 

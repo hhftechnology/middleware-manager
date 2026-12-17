@@ -1,9 +1,13 @@
 package services
 
 import (
+	"context"
 	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"sync"
 	"testing"
 )
 
@@ -102,4 +106,112 @@ func TestGuardedDialUsesTheProxyExemption(t *testing.T) {
 		t.Fatalf("the proxy on this host was refused: %v", err)
 	}
 	conn.Close()
+}
+
+// recordingProxy answers every request itself and remembers each one, so a
+// test can tell whether a request ever reached the proxy.
+type recordingProxy struct {
+	mu   sync.Mutex
+	seen []string
+}
+
+func (p *recordingProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	p.mu.Lock()
+	p.seen = append(p.seen, r.URL.String())
+	p.mu.Unlock()
+	w.WriteHeader(http.StatusOK)
+}
+
+func (p *recordingProxy) requests() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]string(nil), p.seen...)
+}
+
+func TestProxiedRequestsToLocalAddressesAreRefused(t *testing.T) {
+	restoreLocalTargets(t)
+	recorder := &recordingProxy{}
+	proxy := httptest.NewServer(recorder)
+	defer proxy.Close()
+	proxyURL, _ := url.Parse(proxy.URL)
+	t.Setenv("HTTP_PROXY", proxy.URL)
+	SetAllowLocalTargets(false)
+
+	client := NewHTTPClient(DefaultHTTPClientConfig())
+	client.Transport.(*http.Transport).Proxy = guardedProxy(http.ProxyURL(proxyURL))
+
+	previous := lookupIP
+	t.Cleanup(func() { lookupIP = previous })
+	lookupIP = func(_ context.Context, host string) ([]net.IPAddr, error) {
+		switch host {
+		case "metadata.example":
+			return []net.IPAddr{{IP: net.ParseIP("169.254.169.254")}}, nil
+		case "public.example":
+			return []net.IPAddr{{IP: net.ParseIP("93.184.216.34")}}, nil
+		}
+		return nil, errors.New("no such host")
+	}
+
+	for _, target := range []string{"http://169.254.169.254/latest/meta-data/", "http://[fe80::1%25eth0]/", "http://metadata.example/"} {
+		resp, err := client.Get(target)
+		if resp != nil {
+			resp.Body.Close()
+		}
+		if !errors.Is(err, errLocalTarget) {
+			t.Errorf("%s through the proxy: %v, want it refused", target, err)
+		}
+	}
+	if seen := recorder.requests(); len(seen) != 0 {
+		t.Fatalf("refused requests reached the proxy: %v", seen)
+	}
+
+	// A public destination, and a name only the proxy can resolve, still go
+	// through the proxy.
+	for _, target := range []string{"http://93.184.216.34/", "http://public.example/", "http://only-the-proxy-knows.internal/"} {
+		resp, err := client.Get(target)
+		if err != nil {
+			t.Fatalf("%s through the proxy was refused: %v", target, err)
+		}
+		resp.Body.Close()
+	}
+	if seen := recorder.requests(); len(seen) != 3 {
+		t.Errorf("the proxy saw %d requests, want 3: %v", len(seen), seen)
+	}
+
+	// With local targets allowed, nothing is checked.
+	SetAllowLocalTargets(true)
+	resp, err := client.Get("http://169.254.169.254/latest/meta-data/")
+	if err != nil {
+		t.Fatalf("an allowed local target was refused: %v", err)
+	}
+	resp.Body.Close()
+}
+
+func TestSocksProxyDefaultsToItsOwnPort(t *testing.T) {
+	restoreLocalTargets(t)
+	t.Setenv("HTTP_PROXY", "socks5://127.0.0.1")
+	t.Setenv("HTTPS_PROXY", "socks5h://proxy.local")
+	SetAllowLocalTargets(false)
+	if !isProxyAddress("127.0.0.1:1080") || !isProxyAddress("proxy.local:1080") {
+		t.Fatal("a SOCKS proxy with no port was not given port 1080")
+	}
+	if isProxyAddress("127.0.0.1:80") {
+		t.Fatal("a SOCKS proxy was given the HTTP port")
+	}
+}
+
+func TestZonedIPv6AddressesAreJudgedWithoutTheZone(t *testing.T) {
+	restoreLocalTargets(t)
+	SetAllowLocalTargets(false)
+	if err := checkDialAddress("[fd00::1%eth0]:8080"); err != nil {
+		t.Errorf("a zoned private address was refused: %v", err)
+	}
+	for _, address := range []string{"[fe80::1%eth0]:80", "[::1%lo]:80"} {
+		if !errors.Is(checkDialAddress(address), errLocalTarget) {
+			t.Errorf("%s was allowed", address)
+		}
+	}
+	if parseIP("not-an-ip") != nil {
+		t.Error("a name was read as an address")
+	}
 }

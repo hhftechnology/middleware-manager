@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"strings"
@@ -74,7 +75,7 @@ func GetHTTPClient() *http.Client {
 // NewHTTPClient creates a new HTTP client with the given configuration
 func NewHTTPClient(config HTTPClientConfig) *http.Client {
 	transport := &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
+		Proxy:                 guardedProxy(http.ProxyFromEnvironment),
 		DialContext:           guardedDialContext,
 		MaxIdleConns:          config.MaxIdleConns,
 		MaxIdleConnsPerHost:   config.MaxIdleConnsPerHost,
@@ -126,16 +127,26 @@ func SetAllowLocalTargets(allow bool) {
 		if u, err := url.Parse(raw); err == nil && u.Hostname() != "" {
 			port := u.Port()
 			if port == "" {
-				port = "80"
-				if strings.EqualFold(u.Scheme, "https") {
-					port = "443"
-				}
+				port = defaultProxyPort(u.Scheme)
 			}
 			hosts[net.JoinHostPort(strings.ToLower(u.Hostname()), port)] = struct{}{}
 		}
 	}
 	proxyHosts.Store(&hosts)
 	allowLocalTargets.Store(allow)
+}
+
+// defaultProxyPort is the port Go's transport dials for a proxy URL that
+// names none.
+func defaultProxyPort(scheme string) string {
+	switch strings.ToLower(scheme) {
+	case "https":
+		return "443"
+	case "socks5", "socks5h":
+		return "1080"
+	default:
+		return "80"
+	}
 }
 
 // errLocalTarget is returned when a connection to a local address is refused.
@@ -164,9 +175,63 @@ func checkDialAddress(address string) error {
 	if err != nil {
 		host = address
 	}
-	ip := net.ParseIP(host)
+	ip := parseIP(host)
 	if ip == nil || util.IsLocalAddress(ip) {
 		return fmt.Errorf("%w (%s)", errLocalTarget, address)
+	}
+	return nil
+}
+
+// parseIP reads an IP address, an IPv6 one with a zone included, and drops
+// the zone, so fd00::1%eth0 is judged as fd00::1 and fe80::1%eth0 is still
+// link-local. It returns nil for anything that is not an address.
+func parseIP(host string) net.IP {
+	addr, err := netip.ParseAddr(host)
+	if err != nil {
+		return nil
+	}
+	return net.IP(addr.Unmap().WithZone("").AsSlice())
+}
+
+// guardedProxy wraps the transport's choice of proxy. A request sent through
+// a proxy is dialled to the proxy, not to its destination, so the dial-time
+// check never sees where it is going. When local targets are not allowed,
+// the destination is checked here instead, before anything is sent: an
+// address as it is, and a name by what it resolves to on this host. A name
+// this host cannot resolve is left to the proxy, which may know names this
+// host does not.
+func guardedProxy(next func(*http.Request) (*url.URL, error)) func(*http.Request) (*url.URL, error) {
+	return func(req *http.Request) (*url.URL, error) {
+		proxy, err := next(req)
+		if err != nil || proxy == nil || allowLocalTargets.Load() {
+			return proxy, err
+		}
+		if err := checkProxiedDestination(req.Context(), req.URL.Hostname()); err != nil {
+			return nil, err
+		}
+		return proxy, nil
+	}
+}
+
+// lookupIP resolves a name for checkProxiedDestination.
+var lookupIP = net.DefaultResolver.LookupIPAddr
+
+// checkProxiedDestination refuses a proxied request whose host is, or
+// resolves to, a local address.
+func checkProxiedDestination(ctx context.Context, host string) error {
+	if ip := parseIP(host); ip != nil {
+		if util.IsLocalAddress(ip) {
+			return fmt.Errorf("%w (%s, through a proxy)", errLocalTarget, host)
+		}
+		return nil
+	}
+	// A name this host cannot resolve gives no addresses and is left to the
+	// proxy.
+	addrs, _ := lookupIP(ctx, host)
+	for _, addr := range addrs {
+		if util.IsLocalAddress(addr.IP) {
+			return fmt.Errorf("%w (%s resolves to %s, through a proxy)", errLocalTarget, host, addr.IP)
+		}
 	}
 	return nil
 }
