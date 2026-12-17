@@ -252,7 +252,9 @@ func (cg *CertGenerator) issuingCA() (*x509.Certificate, crypto.Signer, []*x509.
 		return nil, nil, nil, "", err
 	}
 	chain := []*x509.Certificate{caCert}
-	if rootPEM != "" {
+	// A root that did not sign this CA was left by an older release that
+	// replaced the CA; see dropForeignCA.
+	if rootPEM != "" && issuedBy(caCertPEM, rootPEM) {
 		root, err := parseCertPEM(rootPEM)
 		if err != nil {
 			return nil, nil, nil, "", fmt.Errorf("failed to parse the root CA certificate: %w", err)

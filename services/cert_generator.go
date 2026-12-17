@@ -603,6 +603,14 @@ func (cg *CertGenerator) UpdateCertsBasePath(ctx context.Context, basePath strin
 	if err := cg.refreshCRLLocked(); err != nil {
 		slog.Warn("the mTLS certificate revocation list could not be written under the new folder", "error", err)
 	}
+	// The CRLs left in the old folder would stop changing while still
+	// looking valid, so anything still reading them would miss every later
+	// revocation. They are removed, and such a reader finds no list at all.
+	if old, err := cg.certsDir(state.basePath); state.basePath != "" && err == nil && old != dir {
+		if err := cg.retireCRLFiles(state.basePath); err != nil {
+			slog.Warn("the revocation lists in the old certificates folder could not be removed; remove crl.pem and crl-previous.pem there", "error", err)
+		}
+	}
 	return dir, nil
 }
 

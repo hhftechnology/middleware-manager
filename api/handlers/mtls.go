@@ -292,11 +292,16 @@ func (h *MTLSHandler) RevokeClient(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	supported := h.pluginEnforcesRevocation()
+	// Both answers come from the static configuration each Traefik loads,
+	// so the message never contradicts the state.
 	status := h.revocationStatus(r.Context())
+	supported := h.revocationCapable()
 	message := RevokedEnforced
-	if !supported {
+	switch {
+	case status.State == services.RevocationRecorded:
 		message = RevokedNotEnforced
+	case !supported:
+		message = RevokedUnconfirmed + status.Message
 	}
 	httpjson.Write(w, http.StatusOK, map[string]interface{}{
 		"message":   message,
@@ -311,6 +316,7 @@ func (h *MTLSHandler) RevokeClient(w http.ResponseWriter, r *http.Request) {
 // cannot refuse the certificate, what it cannot do.
 const (
 	RevokedEnforced    = "Client certificate revoked. Traefik refuses it once it loads the new configuration, usually within a few seconds."
+	RevokedUnconfirmed = "Client certificate revoked. Middleware Manager cannot confirm yet that every Traefik refuses it: "
 	RevokedNotEnforced = "Client certificate marked revoked and its download removed, but Traefik keeps accepting it: Traefik's static configuration does not load " + services.RevocationPluginModule + " " + services.RevocationPluginVersion + " or later, the only mtlswhitelist build that refuses revoked certificates. Install it from the Mutual TLS tab and restart Traefik once."
 )
 
@@ -469,14 +475,16 @@ func (h *MTLSHandler) CheckPlugin(w http.ResponseWriter, r *http.Request) {
 	state := services.MTLSPluginState(installed, module, version)
 
 	httpjson.Write(w, http.StatusOK, map[string]interface{}{
-		"installed":           installed,
-		"plugin_name":         "mtlswhitelist",
-		"version":             version,
-		"module":              module,
-		"status":              state,
-		"revocation_module":   services.RevocationPluginModule,
-		"required_version":    services.RevocationPluginVersion,
-		"supports_revocation": state == services.MTLSPluginReady,
+		"installed":         installed,
+		"plugin_name":       "mtlswhitelist",
+		"version":           version,
+		"module":            module,
+		"status":            state,
+		"revocation_module": services.RevocationPluginModule,
+		"required_version":  services.RevocationPluginVersion,
+		// Whether revoked certificates are refused depends on the build each
+		// Traefik loads, not only on the file Middleware Manager installs into.
+		"supports_revocation": h.revocationCapable(),
 	})
 }
 
@@ -499,7 +507,12 @@ func pluginInStaticConfig(path, pluginName string) (bool, string, string) {
 		slog.Warn("the traefik static configuration could not be read for the plugin check", "error", err)
 		return false, "", ""
 	}
+	return pluginInYAML(yamlFile, pluginName)
+}
 
+// pluginInYAML says whether a Traefik static configuration loads the named
+// plugin, and which version and module.
+func pluginInYAML(yamlFile []byte, pluginName string) (bool, string, string) {
 	var config map[string]interface{}
 	if err := yaml.Unmarshal(yamlFile, &config); err != nil {
 		slog.Warn("the traefik static configuration could not be parsed for the plugin check", "error", err)

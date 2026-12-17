@@ -306,6 +306,21 @@ describe('Security: mutual TLS', () => {
     expect(await screen.findByText('Laptop marked revoked, but Traefik still accepts it')).toBeInTheDocument()
   })
 
+  it('says when it cannot confirm that every Traefik refuses a revoked certificate', async () => {
+    const { user, server } = renderApp(PATH, {
+      'GET /api/mtls/config': { body: withCA },
+      'GET /api/mtls/clients': { body: [laptop] },
+      'PUT /api/mtls/clients/c1/revoke': { body: { supported: false, enforced: false, state: 'pending' } },
+    })
+    await user.click(await screen.findByRole('button', { name: 'Revoke Laptop' }))
+    const dialog = await screen.findByRole('alertdialog', { name: 'Revoke Laptop?' })
+    server.set('GET /api/mtls/clients', { body: [{ ...laptop, revoked: true }] })
+    await user.click(within(dialog).getByRole('button', { name: 'Revoke certificate' }))
+    expect(
+      await screen.findByText('Laptop revoked. Middleware Manager cannot confirm yet that every Traefik refuses it.'),
+    ).toBeInTheDocument()
+  })
+
   it('warns when the private keys are not encrypted', async () => {
     renderApp(PATH, { 'GET /api/mtls/config': { body: { ...withCA, key_protection: 'unencrypted' } } })
     expect(await screen.findByText('The private keys are stored unencrypted')).toBeInTheDocument()

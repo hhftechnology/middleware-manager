@@ -266,6 +266,62 @@ func TestMTLSHandler_RevocationReadBackFromTraefik(t *testing.T) {
 	// Two Traefik instances may load one shared file.
 	twoTraefiks("traefik.yml", "traefik.yml")
 	wantState(status(), services.RevocationEnforced, revocationEnforcedMessage)
+
+	// Each Traefik must list the serial itself: one with no mtlswhitelist
+	// middleware refuses nothing, whatever the other one lists.
+	edge.set(http.StatusOK, `[]`)
+	got = status()
+	wantState(got, services.RevocationPending, revocationNoMiddleware)
+	if !strings.HasSuffix(got["message"].(string), "Traefik instances without one: edge.") {
+		t.Errorf("message = %q, want it to name the edge Traefik", got["message"])
+	}
+	if pending, _ := got["pending"].([]interface{}); len(pending) != 1 || pending[0] != id {
+		t.Errorf("pending = %v, want the revoked client", got["pending"])
+	}
+	edge.set(http.StatusOK, `[{"name":"mtls-auth@http","status":"enabled","plugin":{"mtlswhitelist":{"revokedSerials":["`+serial+`"]}}}]`)
+
+	// A static configuration that cannot be read, here a folder, leaves the
+	// build not known.
+	if err := os.Mkdir(filepath.Join(root, "folder.yml"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	twoTraefiks("traefik.yml", "folder.yml")
+	wantState(status(), services.RevocationPending, revocationUnknownBuildMessage)
+
+	// Whether a revocation is refused comes from the files each Traefik
+	// loads, not from the one Middleware Manager installs into: with both
+	// Traefik instances on edge.yml, the original build in traefik.yml does
+	// not make the answer say Traefik still accepts the certificate.
+	if err := os.WriteFile(static, []byte("experimental:\n  plugins:\n    mtlswhitelist:\n      moduleName: "+services.OriginalMTLSPluginModule+"\n      version: v0.4.0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	twoTraefiks("edge.yml", "edge.yml")
+	plugin := wantStatus(t, call(t, handler.CheckPlugin, http.MethodGet, "/api/mtls/plugin/check", "", nil), http.StatusOK)
+	if plugin["supports_revocation"] != true || plugin["status"] == services.MTLSPluginReady {
+		t.Errorf("plugin check = %v, want revocation supported while the manager's own file still needs the switch", plugin)
+	}
+	second := wantStatus(t, call(t, handler.CreateClient, http.MethodPost, "/api/mtls/clients", `{"name":"phone","p12_password":"secret","validity_days":1}`, nil), http.StatusCreated)
+	secondID, _ := second["id"].(string)
+	answer := wantStatus(t, call(t, handler.RevokeClient, http.MethodPut, "/api/mtls/clients/"+secondID+"/revoke", "", params("id", secondID)), http.StatusOK)
+	if answer["supported"] != true || answer["message"] != RevokedEnforced {
+		t.Errorf("revoke = %v, want it supported, as the Traefik instances' own files say", answer)
+	}
+	// With builds that cannot be told, the answer says so instead.
+	twoTraefiks("", "")
+	plugin = wantStatus(t, call(t, handler.CheckPlugin, http.MethodGet, "/api/mtls/plugin/check", "", nil), http.StatusOK)
+	if plugin["supports_revocation"] != false {
+		t.Errorf("plugin check = %v, want revocation not supported while the builds are not known", plugin)
+	}
+	third := wantStatus(t, call(t, handler.CreateClient, http.MethodPost, "/api/mtls/clients", `{"name":"tablet","p12_password":"secret","validity_days":1}`, nil), http.StatusCreated)
+	thirdID, _ := third["id"].(string)
+	answer = wantStatus(t, call(t, handler.RevokeClient, http.MethodPut, "/api/mtls/clients/"+thirdID+"/revoke", "", params("id", thirdID)), http.StatusOK)
+	if answer["supported"] != false || !strings.HasPrefix(answer["message"].(string), RevokedUnconfirmed) || answer["state"] != services.RevocationPending {
+		t.Errorf("revoke = %v, want it unconfirmed and pending", answer)
+	}
+	if err := os.WriteFile(static, []byte("experimental:\n  plugins:\n    mtlswhitelist:\n      moduleName: "+services.RevocationPluginModule+"\n      version: v0.5.0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	testutil.MustExec(t, db, `DELETE FROM mtls_revoked WHERE serial <> ?`, serial)
 	handler.Sources = fakeSources{
 		active:  models.DataSourceConfig{Type: models.PangolinAPI, URL: "http://pangolin"},
 		sources: map[string]models.DataSourceConfig{"traefik": {Type: models.TraefikAPI, URL: server.URL}},
