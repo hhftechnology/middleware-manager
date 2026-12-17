@@ -29,6 +29,9 @@ type MTLSHandler struct {
 	DB                      *sql.DB
 	CertGenerator           *services.CertGenerator
 	TraefikStaticConfigPath string
+	// StaticConfigPath, when set, gives the static configuration path as it
+	// stands now, so a path changed in Settings is the one read back.
+	StaticConfigPath func() string
 	// Sources finds Traefik's API, to read back whether Traefik has loaded a
 	// revocation. Without it a revocation's state is left unchecked.
 	Sources DataSources
@@ -54,6 +57,16 @@ func (h *MTLSHandler) SetTraefikConfigPath(path string) {
 	if h.staticConfigRoot == "" {
 		h.staticConfigRoot = staticConfigRootFor(path)
 	}
+}
+
+// staticConfigPath is Middleware Manager's own static configuration: the
+// path last saved in Settings when StaticConfigPath is set, else the one set
+// at start.
+func (h *MTLSHandler) staticConfigPath() string {
+	if h.StaticConfigPath != nil {
+		return h.StaticConfigPath()
+	}
+	return h.TraefikStaticConfigPath
 }
 
 // GetConfig returns the current mTLS configuration
@@ -491,7 +504,7 @@ func (h *MTLSHandler) CheckPlugin(w http.ResponseWriter, r *http.Request) {
 // isPluginInstalled checks if a specific plugin is installed in Traefik
 // static config, and returns its version and its module name.
 func (h *MTLSHandler) isPluginInstalled(pluginName string) (bool, string, string) {
-	return pluginInStaticConfig(h.TraefikStaticConfigPath, pluginName)
+	return pluginInStaticConfig(h.staticConfigPath(), pluginName)
 }
 
 // pluginInStaticConfig reads one Traefik static configuration file and says

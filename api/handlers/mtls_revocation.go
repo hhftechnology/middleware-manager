@@ -258,7 +258,7 @@ func (h *MTLSHandler) pluginBuildOf(instance services.TraefikInstance, instances
 		}
 		path = resolved
 	case instances == 1:
-		path, shared = h.TraefikStaticConfigPath, true
+		path, shared = h.staticConfigPath(), true
 	default:
 		return pluginBuild{}
 	}
@@ -284,10 +284,17 @@ func (h *MTLSHandler) pluginBuildOf(instance services.TraefikInstance, instances
 // errFileChanged is returned when a file changed while it was being read.
 var errFileChanged = errors.New("the file changed while it was read")
 
+// errNoChangeTime is returned where the platform does not tell when a file's
+// status last changed.
+var errNoChangeTime = errors.New("the file's change time cannot be read on this platform")
+
 // readStable reads a file and the time it last changed from one open file,
 // and checks that the path still names the same, unchanged file afterwards.
 // A file replaced or rewritten during the read gives errFileChanged, so the
-// build it declares is never paired with the time of another version.
+// build it declares is never paired with the time of another version. The
+// time is the later of the modification time and the status change time:
+// tools such as cp -p, rsync -a and tar set an older modification time, but
+// none can set the status change time.
 func readStable(path string) ([]byte, time.Time, error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -306,11 +313,19 @@ func readStable(path string) ([]byte, time.Time, error) {
 	if err != nil {
 		return nil, time.Time{}, errFileChanged
 	}
-	if !os.SameFile(before, after) || !after.ModTime().Equal(before.ModTime()) ||
+	changed, ok := statusChangeTime(before)
+	if !ok {
+		return nil, time.Time{}, errNoChangeTime
+	}
+	changedAfter, _ := statusChangeTime(after)
+	if !os.SameFile(before, after) || !after.ModTime().Equal(before.ModTime()) || !changedAfter.Equal(changed) ||
 		after.Size() != before.Size() || int64(len(content)) != before.Size() {
 		return nil, time.Time{}, errFileChanged
 	}
-	return content, before.ModTime(), nil
+	if before.ModTime().After(changed) {
+		changed = before.ModTime()
+	}
+	return content, changed, nil
 }
 
 // readRevocationLoads asks every Traefik which serials its mtlswhitelist

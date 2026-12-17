@@ -40,6 +40,14 @@ func (h *PluginHandler) GetTraefikStaticConfigPath(w http.ResponseWriter, r *htt
 	httpjson.Write(w, http.StatusOK, map[string]interface{}{"path": path})
 }
 
+// CurrentStaticConfigPath is the static configuration path as it stands now,
+// including a change saved in Settings since start.
+func (h *PluginHandler) CurrentStaticConfigPath() string {
+	h.staticMu.Lock()
+	defer h.staticMu.Unlock()
+	return h.TraefikStaticConfigPath
+}
+
 // UpdatePathBody defines the request body for updating config path
 type UpdatePathBody struct {
 	Path string `json:"path" binding:"required"`
