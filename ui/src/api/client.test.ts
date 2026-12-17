@@ -151,6 +151,15 @@ describe('requestFile', () => {
     expect(await file.blob.text()).toBe('bytes')
   })
 
+  it('sends the headers it is given, such as the client bundle download header', async () => {
+    fakeServer({ 'GET /api/file': { text: 'bytes' } })
+    await requestFile('/api/file', 'b.p12', { 'X-Middleware-Manager-Download': '1' })
+    expect(globalThis.fetch).toHaveBeenCalledWith('/api/file', {
+      method: 'GET',
+      headers: { 'X-Middleware-Manager-Download': '1' },
+    })
+  })
+
   it('raises the server message on a failure', async () => {
     fakeServer({ 'GET /api/file': { status: 409, body: { code: 'conflict', message: 'taken once' } } })
     const error = await failure(requestFile('/api/file', 'b.p12'))

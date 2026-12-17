@@ -64,6 +64,15 @@ Deploy accordingly:
   whenever this service reaches Traefik or Pangolin over a network you do not
   control.
 
+**Rolling back below 5.1.0 turns revocation off.** Older releases do not
+publish the revoked serial numbers, so Traefik accepts a revoked client
+certificate again as soon as it loads an older release's configuration. Before
+rolling back, make sure revoked clients cannot reach the protected routes:
+roll the certificate authority over and end the overlap, or close those routes
+by other means. With more than one Traefik, name each one's static
+configuration file on its data source, so the Mutual TLS tab can tell whether
+every instance runs HHF Technology's build of the plugin.
+
 What 5.1.0 does harden, so that exposure is survivable rather than catastrophic:
 
 - CORS stays disabled unless `ALLOW_CORS=true`, and credentialed CORS is never

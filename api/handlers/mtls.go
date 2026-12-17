@@ -34,6 +34,10 @@ type MTLSHandler struct {
 	Sources DataSources
 	// Client reads Traefik's API; the shared pool when nil.
 	Client *http.Client
+	// staticConfigRoot is the folder of the static configuration first set,
+	// the only folder a data source's own static configuration file may be
+	// read from.
+	staticConfigRoot string
 }
 
 // NewMTLSHandler creates a new mTLS handler
@@ -47,6 +51,9 @@ func NewMTLSHandler(db *sql.DB) *MTLSHandler {
 // SetTraefikConfigPath sets the Traefik static config path
 func (h *MTLSHandler) SetTraefikConfigPath(path string) {
 	h.TraefikStaticConfigPath = path
+	if h.staticConfigRoot == "" {
+		h.staticConfigRoot = staticConfigRootFor(path)
+	}
 }
 
 // GetConfig returns the current mTLS configuration
@@ -476,11 +483,17 @@ func (h *MTLSHandler) CheckPlugin(w http.ResponseWriter, r *http.Request) {
 // isPluginInstalled checks if a specific plugin is installed in Traefik
 // static config, and returns its version and its module name.
 func (h *MTLSHandler) isPluginInstalled(pluginName string) (bool, string, string) {
-	if h.TraefikStaticConfigPath == "" {
+	return pluginInStaticConfig(h.TraefikStaticConfigPath, pluginName)
+}
+
+// pluginInStaticConfig reads one Traefik static configuration file and says
+// whether it loads the named plugin, and which version and module.
+func pluginInStaticConfig(path, pluginName string) (bool, string, string) {
+	if path == "" {
 		return false, "", ""
 	}
 
-	cleanPath := filepath.Clean(h.TraefikStaticConfigPath)
+	cleanPath := filepath.Clean(path)
 	yamlFile, err := os.ReadFile(cleanPath)
 	if err != nil {
 		slog.Warn("the traefik static configuration could not be read for the plugin check", "error", err)

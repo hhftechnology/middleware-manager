@@ -7,6 +7,8 @@ const sourceSchema = z.object({
   url: z.string(),
   basic_auth: z.object({ username: z.string(), password_set: z.boolean() }),
   bearer_token_set: z.boolean(),
+  /** The static configuration file this Traefik loads, when one was named. */
+  static_config_path: z.string().optional(),
 })
 export type DataSource = z.infer<typeof sourceSchema>
 
@@ -26,6 +28,8 @@ export interface DataSourceInput {
   bearer_token: string
   /** Removes the saved bearer token; a blank one otherwise keeps it. */
   clear_bearer_token?: boolean
+  /** The static configuration file this Traefik loads, so a revocation is checked against its plugin build. */
+  static_config_path?: string
 }
 
 const testSchema = z.discriminatedUnion('success', [

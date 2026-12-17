@@ -108,8 +108,9 @@ export function DataSourceBlock({
             aria-label={`${label} connection`}
             onSubmit={(event) => {
               event.preventDefault()
+              const file = draft.static_config_path?.trim()
               save.mutate(
-                { ...draft, url: draft.url.trim() },
+                { ...draft, url: draft.url.trim(), ...(file === undefined ? {} : { static_config_path: file }) },
                 {
                   // A removal that went through is done: the next save should
                   // keep whatever token is typed, not remove it again. Both
@@ -174,6 +175,20 @@ export function DataSourceBlock({
                   setDraft((d) => ({ ...d, bearer_token: '', clear_bearer_token: checked === true }))
                 }
               />
+            ) : null}
+            {source.type === 'traefik' ? (
+              <Field
+                name={`${name}-static-config`}
+                label="Static configuration file"
+                description="The file this Traefik loads its plugins from, in the folder of Middleware Manager's own Traefik static configuration. With more than one Traefik, revocations are counted as enforced only on those whose file loads HHF Technology's mtlswhitelist."
+              >
+                <Input
+                  className="font-mono"
+                  placeholder="traefik.yml"
+                  value={draft.static_config_path ?? ''}
+                  onValueChange={(static_config_path) => setDraft((d) => ({ ...d, static_config_path }))}
+                />
+              </Field>
             ) : null}
             <Form.Actions>
               <Button type="submit" disabled={save.isPending || draft.url.trim() === ''}>
