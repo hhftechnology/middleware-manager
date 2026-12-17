@@ -108,7 +108,14 @@ export function DataSourceBlock({
             aria-label={`${label} connection`}
             onSubmit={(event) => {
               event.preventDefault()
-              save.mutate({ ...draft, url: draft.url.trim() })
+              save.mutate(
+                { ...draft, url: draft.url.trim() },
+                {
+                  // A removal that went through is done: the next save should
+                  // keep whatever token is typed, not remove it again.
+                  onSuccess: () => setDraft((d) => ({ ...d, bearer_token: '', clear_bearer_token: undefined })),
+                },
+              )
             }}
           >
             <ChangeError error={save.error} />
