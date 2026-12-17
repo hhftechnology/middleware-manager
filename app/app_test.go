@@ -288,6 +288,7 @@ func TestRunRefusesWhatItCannotOpen(t *testing.T) {
 		{name: "a database it cannot create", change: func(cfg *Config) { cfg.DBPath = filepath.Join(blocker, "mm.db") }},
 		{name: "a config folder it cannot create", change: func(cfg *Config) { cfg.ConfigDir = filepath.Join(blocker, "config") }},
 		{name: "a port already in use", change: func(cfg *Config) { cfg.Port = busyPort }},
+		{name: "an address this machine does not have", change: func(cfg *Config) { cfg.ListenAddr = "203.0.113.1" }},
 		{name: "an admin token file it cannot read", change: func(cfg *Config) { cfg.AdminTokenUnreadable = true }},
 		{name: "an admin token too short to keep out a guess", change: func(cfg *Config) { cfg.AdminToken = "short" }},
 		{name: "an admin token equal to the provider token", change: func(cfg *Config) {
@@ -456,5 +457,63 @@ func TestCheckAdminToken(t *testing.T) {
 				t.Errorf("checkAdminToken() = %v, want error %v", err, tt.wantErr)
 			}
 		})
+	}
+}
+
+func TestDiscoveryCandidatesFollowTheLocalSetting(t *testing.T) {
+	all := TraefikDiscoveryAddresses()
+	if got := discoveryCandidates(true); len(got) != len(all) {
+		t.Fatalf("with local data sources allowed every address should be tried, got %v", got)
+	}
+	for _, address := range discoveryCandidates(false) {
+		if strings.Contains(address, "localhost") || strings.Contains(address, "127.0.0.1") {
+			t.Errorf("%s is tried though local data sources are not allowed", address)
+		}
+	}
+}
+
+func TestPreviousMTLSKeyPassphrase(t *testing.T) {
+	dir := t.TempDir()
+	good := filepath.Join(dir, "previous")
+	if err := os.WriteFile(good, []byte("old from the file\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	empty := filepath.Join(dir, "empty")
+	if err := os.WriteFile(empty, []byte("\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name string
+		env  map[string]string
+		want string
+	}{
+		{name: "none set"},
+		{name: "from the environment", env: map[string]string{"MTLS_CA_KEY_PASSPHRASE_PREVIOUS": "old"}, want: "old"},
+		{name: "the file wins", env: map[string]string{"MTLS_CA_KEY_PASSPHRASE_PREVIOUS": "old", "MTLS_CA_KEY_PASSPHRASE_PREVIOUS_FILE": good}, want: "old from the file"},
+		{name: "a missing file", env: map[string]string{"MTLS_CA_KEY_PASSPHRASE_PREVIOUS": "old", "MTLS_CA_KEY_PASSPHRASE_PREVIOUS_FILE": filepath.Join(dir, "missing")}},
+		{name: "an empty file", env: map[string]string{"MTLS_CA_KEY_PASSPHRASE_PREVIOUS_FILE": empty}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := LoadConfig(func(key string) (string, bool) {
+				v, ok := tt.env[key]
+				return v, ok
+			}, false)
+			if string(cfg.MTLSKeyPassphrasePrevious) != tt.want {
+				t.Errorf("previous passphrase = %q, want %q", cfg.MTLSKeyPassphrasePrevious, tt.want)
+			}
+		})
+	}
+}
+
+func TestListenAddrDefaultsToThisMachine(t *testing.T) {
+	lookup := func(env map[string]string) func(string) (string, bool) {
+		return func(key string) (string, bool) { v, ok := env[key]; return v, ok }
+	}
+	if got := LoadConfig(lookup(nil), false).ListenAddr; got != "127.0.0.1" {
+		t.Errorf("ListenAddr with LISTEN_ADDR unset = %q, want 127.0.0.1", got)
+	}
+	if got := LoadConfig(lookup(map[string]string{"LISTEN_ADDR": " 0.0.0.0 "}), false).ListenAddr; got != "0.0.0.0" {
+		t.Errorf("ListenAddr = %q, want 0.0.0.0", got)
 	}
 }

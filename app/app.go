@@ -19,10 +19,14 @@ import (
 	"github.com/hhftechnology/middleware-manager/config"
 	"github.com/hhftechnology/middleware-manager/database"
 	"github.com/hhftechnology/middleware-manager/services"
+	"github.com/hhftechnology/middleware-manager/util"
 )
 
 // Config is what the process is started with, read from the environment.
 type Config struct {
+	// ListenAddr is the address the API listens on, 127.0.0.1 unless
+	// LISTEN_ADDR says otherwise.
+	ListenAddr     string
 	PangolinAPIURL string
 	TraefikAPIURL  string
 	TraefikConfDir string
@@ -33,21 +37,24 @@ type Config struct {
 	// MTLSKeyPassphraseUnreadable says MTLS_CA_KEY_PASSPHRASE_FILE is set
 	// but could not be read; no new CA key is then stored in plain.
 	MTLSKeyPassphraseUnreadable bool
-	DBPath                      string
-	Port                        string
-	UIPath                      string
-	ConfigDir                   string
-	CheckInterval               time.Duration
-	GenerateInterval            time.Duration
-	ServiceInterval             time.Duration
-	Debug                       bool
-	EnableFileConfig            bool
-	AllowCORS                   bool
-	CORSOrigin                  string
-	AllowLocalDataSources       bool
-	ActiveDataSource            string
-	LogLevel                    string
-	TraefikStaticConfigPath     string
+	// MTLSKeyPassphrasePrevious is the passphrase the CA keys were encrypted
+	// with before MTLSKeyPassphrase; they are re-encrypted at start.
+	MTLSKeyPassphrasePrevious []byte
+	DBPath                    string
+	Port                      string
+	UIPath                    string
+	ConfigDir                 string
+	CheckInterval             time.Duration
+	GenerateInterval          time.Duration
+	ServiceInterval           time.Duration
+	Debug                     bool
+	EnableFileConfig          bool
+	AllowCORS                 bool
+	CORSOrigin                string
+	AllowLocalDataSources     bool
+	ActiveDataSource          string
+	LogLevel                  string
+	TraefikStaticConfigPath   string
 	// PluginCatalogueURL is where the plugin catalogue is read: the public
 	// Traefik catalogue unless the operator names a mirror.
 	PluginCatalogueURL string
@@ -85,6 +92,19 @@ func TraefikDiscoveryAddresses() []string {
 		"http://127.0.0.1:8080",
 		defaultTraefikAPIURL,
 	}
+}
+
+// discoveryCandidates are the discovery addresses this deployment may use: a
+// loopback address is tried only when local data sources are allowed, since a
+// Traefik found there could not be called afterwards.
+func discoveryCandidates(allowLocal bool) []string {
+	var out []string
+	for _, address := range TraefikDiscoveryAddresses() {
+		if util.ValidateOutboundURL(address, allowLocal) == nil {
+			out = append(out, address)
+		}
+	}
+	return out
 }
 
 // DiscoverTraefikAPI returns the first address whose Traefik version endpoint
@@ -136,9 +156,15 @@ func Run(ctx context.Context, cfg Config, listener net.Listener) error {
 		return err
 	}
 
+	// Decided before any data source is called: from here on a connection to a
+	// loopback, link-local or metadata address is refused at dial time unless
+	// the operator allowed it.
+	services.SetAllowLocalTargets(cfg.AllowLocalDataSources)
+
 	if cfg.TraefikAPIURL == "" {
-		discoveryCtx, cancel := context.WithTimeout(ctx, time.Duration(len(TraefikDiscoveryAddresses()))*discoveryProbeTimeout)
-		discovered, err := DiscoverTraefikAPI(discoveryCtx, TraefikDiscoveryAddresses())
+		candidates := discoveryCandidates(cfg.AllowLocalDataSources)
+		discoveryCtx, cancel := context.WithTimeout(ctx, time.Duration(len(candidates))*discoveryProbeTimeout)
+		discovered, err := DiscoverTraefikAPI(discoveryCtx, candidates)
 		cancel()
 		cfg.TraefikAPIURL = defaultTraefikAPIURL
 		if err == nil && discovered != "" {
@@ -174,9 +200,10 @@ func Run(ctx context.Context, cfg Config, listener net.Listener) error {
 	warnOpenProvider(configManager, cfg.ProviderToken)
 
 	if listener == nil {
-		listener, err = net.Listen("tcp", ":"+cfg.Port)
+		address := net.JoinHostPort(cfg.ListenAddr, cfg.Port)
+		listener, err = net.Listen("tcp", address)
 		if err != nil {
-			return fmt.Errorf("the api server could not listen on port %s: %w", cfg.Port, err)
+			return fmt.Errorf("the api server could not listen on %s: %w", address, err)
 		}
 	}
 
@@ -194,6 +221,7 @@ func Run(ctx context.Context, cfg Config, listener net.Listener) error {
 
 	server := api.NewServer(db, api.ServerConfig{
 		Port:        cfg.Port,
+		ListenAddr:  cfg.ListenAddr,
 		UIPath:      cfg.UIPath,
 		Debug:       cfg.Debug,
 		AllowCORS:   cfg.AllowCORS,
@@ -204,6 +232,7 @@ func Run(ctx context.Context, cfg Config, listener net.Listener) error {
 		MTLSCertsRoot:               cfg.MTLSCertsRoot,
 		MTLSKeyPassphrase:           cfg.MTLSKeyPassphrase,
 		MTLSKeyPassphraseUnreadable: cfg.MTLSKeyPassphraseUnreadable,
+		MTLSKeyPassphrasePrevious:   cfg.MTLSKeyPassphrasePrevious,
 		PluginCatalogueURL:          cfg.PluginCatalogueURL,
 		FileConfigEnabled:           cfg.EnableFileConfig,
 		ProviderToken:               cfg.ProviderToken,
@@ -329,8 +358,12 @@ func LoadConfig(lookup func(string) (string, bool), debug bool) Config {
 		TraefikConfDir: getEnv("TRAEFIK_CONF_DIR", "/conf"),
 		DBPath:         getEnv("DB_PATH", "/data/middleware.db"),
 		Port:           getEnv("PORT", "3456"),
-		UIPath:         getEnv("UI_PATH", "/app/ui/dist"),
-		ConfigDir:      getEnv("CONFIG_DIR", "/app/config"),
+		// Only this machine by default. The container image sets 0.0.0.0,
+		// since there the port is published by Docker; a binary run on a
+		// host is not reachable from elsewhere until the operator says so.
+		ListenAddr: strings.TrimSpace(getEnv("LISTEN_ADDR", "127.0.0.1")),
+		UIPath:     getEnv("UI_PATH", "/app/ui/dist"),
+		ConfigDir:  getEnv("CONFIG_DIR", "/app/config"),
 		// Empty means "not pinned": the active data source then comes from
 		// config.json, which is what the UI writes.
 		ActiveDataSource:        getEnv("ACTIVE_DATA_SOURCE", ""),
@@ -349,6 +382,7 @@ func LoadConfig(lookup func(string) (string, bool), debug bool) Config {
 		MTLSCertsRoot:               getEnv("MTLS_CERTS_ROOT", "/etc/traefik"),
 		MTLSKeyPassphrase:           passphrase,
 		MTLSKeyPassphraseUnreadable: passphraseUnreadable,
+		MTLSKeyPassphrasePrevious:   previousMTLSKeyPassphrase(getEnv),
 		PluginCatalogueURL:          getEnv("PLUGIN_CATALOGUE_URL", services.PluginCatalogueURL),
 		ProviderToken:               strings.TrimSpace(getEnv("PROVIDER_TOKEN", "")),
 		AdminToken:                  adminToken,
@@ -420,6 +454,27 @@ func mtlsKeyPassphrase(getEnv func(key, fallback string) string) ([]byte, bool) 
 		return []byte(passphrase), false
 	}
 	return nil, false
+}
+
+// previousMTLSKeyPassphrase reads the passphrase the CA keys were encrypted
+// with before the current one, from MTLS_CA_KEY_PASSPHRASE_PREVIOUS_FILE or
+// MTLS_CA_KEY_PASSPHRASE_PREVIOUS. It is only used to re-encrypt them under
+// the current passphrase at start. One that cannot be read is logged and
+// skipped: the keys then stay as they are.
+func previousMTLSKeyPassphrase(getEnv func(key, fallback string) string) []byte {
+	if file := strings.TrimSpace(getEnv("MTLS_CA_KEY_PASSPHRASE_PREVIOUS_FILE", "")); file != "" {
+		data, err := os.ReadFile(file)
+		passphrase := strings.TrimRight(string(data), "\r\n")
+		if err != nil || passphrase == "" {
+			slog.Error("the previous mTLS CA key passphrase file could not be read or is empty, so the CA keys were not re-encrypted; check MTLS_CA_KEY_PASSPHRASE_PREVIOUS_FILE", "error", err)
+			return nil
+		}
+		return []byte(passphrase)
+	}
+	if passphrase := getEnv("MTLS_CA_KEY_PASSPHRASE_PREVIOUS", ""); passphrase != "" {
+		return []byte(passphrase)
+	}
+	return nil
 }
 
 // warnOpenProvider says once, at start, when Pangolin's configuration is

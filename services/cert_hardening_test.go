@@ -130,7 +130,7 @@ func TestALockedKeyStopsSigningButNotTheConfig(t *testing.T) {
 			if config.KeyProtection != tc.protection {
 				t.Errorf("KeyProtection = %q, want %q", config.KeyProtection, tc.protection)
 			}
-			if _, err := other.GenerateClientCert(models.CreateClientRequest{Name: "x", ValidityDays: 1, P12Password: "secret"}); !errors.Is(err, tc.err) {
+			if _, err := other.GenerateClientCert(models.CreateClientRequest{Name: "x", ValidityDays: 1, P12Password: "secret-passphrase"}); !errors.Is(err, tc.err) {
 				t.Errorf("GenerateClientCert() error = %v, want %v", err, tc.err)
 			}
 			if _, err := other.RolloverCA(models.RolloverCARequest{CreateCARequest: models.CreateCARequest{CommonName: "Next"}}); !errors.Is(err, tc.err) {
@@ -345,7 +345,7 @@ func TestNoPlainCAKeyWhenThePassphraseCannotBeRead(t *testing.T) {
 
 	plain, _, _ := newCA(t, "")
 	plain.RequireKeyPassphrase()
-	if _, err := plain.GenerateClientCert(models.CreateClientRequest{Name: "laptop", ValidityDays: 1, P12Password: "secret"}); err != nil {
+	if _, err := plain.GenerateClientCert(models.CreateClientRequest{Name: "laptop", ValidityDays: 1, P12Password: "secret-passphrase"}); err != nil {
 		t.Errorf("GenerateClientCert() with a plain CA key = %v", err)
 	}
 	if _, err := plain.RolloverCA(models.RolloverCARequest{CreateCARequest: models.CreateCARequest{CommonName: "Next"}}); !errors.Is(err, ErrCAKeyPassphraseUnreadable) {

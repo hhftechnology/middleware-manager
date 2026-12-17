@@ -22,6 +22,8 @@ import { CertsPathForm } from './CertsPathForm'
 
 const invalidate = [keys.mtls.all, keys.resources.all, keys.system.proxyStatus]
 const FIVE_YEARS = 1825
+/** The server refuses an authority valid for longer than ten years. */
+const MAX_CA_DAYS = 3650
 const EMPTY_CA: NewCA = { common_name: '', organization: '', country: '', validity_days: FIVE_YEARS }
 
 function NewAuthority() {
@@ -52,7 +54,7 @@ function NewAuthority() {
         </Field>
       </FieldRow>
       <Field name="ca-validity" label="Valid for, in days">
-        <NumberInput min={1} value={draft.validity_days} onValueChange={(v) => set('validity_days')(v ?? FIVE_YEARS)} />
+        <NumberInput min={1} max={MAX_CA_DAYS} value={draft.validity_days} onValueChange={(v) => set('validity_days')(v ?? FIVE_YEARS)} />
       </Field>
       <Form.Actions>
         <Button type="submit" disabled={create.isPending || draft.common_name.trim() === ''}>
@@ -142,6 +144,7 @@ function RolloverForm({ config }: { config: MTLSConfig }) {
         <Field name="rollover-validity" label="Valid for, in days">
           <NumberInput
             min={1}
+            max={MAX_CA_DAYS}
             value={draft.validity_days}
             onValueChange={(v) => set('validity_days')(v ?? FIVE_YEARS)}
           />

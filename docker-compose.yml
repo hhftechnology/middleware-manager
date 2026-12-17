@@ -15,6 +15,10 @@ services:
       - TRAEFIK_CONF_DIR=/conf
       - DB_PATH=/data/middleware.db
       - PORT=3456
+      # Inside the container the service listens on every address, so Docker
+      # can publish it; outside a container it listens on 127.0.0.1 unless
+      # LISTEN_ADDR says otherwise.
+      - LISTEN_ADDR=0.0.0.0
       # Protects the API and the web UI; at least 16 characters, different
       # from PROVIDER_TOKEN. ADMIN_TOKEN_FILE can name a Docker secret instead.
       - ADMIN_TOKEN=${MM_ADMIN_TOKEN:?set MM_ADMIN_TOKEN to a long random value}

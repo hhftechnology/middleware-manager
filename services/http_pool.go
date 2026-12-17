@@ -1,13 +1,20 @@
 package services
 
 import (
+	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
+	"os"
+	"strings"
 	"sync"
+	"sync/atomic"
+	"syscall"
 	"time"
 
 	"github.com/hhftechnology/middleware-manager/models"
@@ -67,11 +74,8 @@ func GetHTTPClient() *http.Client {
 // NewHTTPClient creates a new HTTP client with the given configuration
 func NewHTTPClient(config HTTPClientConfig) *http.Client {
 	transport := &http.Transport{
-		Proxy: http.ProxyFromEnvironment,
-		DialContext: (&net.Dialer{
-			Timeout:   30 * time.Second,
-			KeepAlive: 30 * time.Second,
-		}).DialContext,
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           guardedDialContext,
 		MaxIdleConns:          config.MaxIdleConns,
 		MaxIdleConnsPerHost:   config.MaxIdleConnsPerHost,
 		IdleConnTimeout:       config.IdleConnTimeout,
@@ -86,6 +90,108 @@ func NewHTTPClient(config HTTPClientConfig) *http.Client {
 		Timeout:       config.Timeout,
 		CheckRedirect: credentialRedirectPolicy,
 	}
+}
+
+// allowLocalTargets is whether this service may connect to a loopback,
+// link-local, unspecified or metadata address. It starts true so a client made
+// before startup has decided, a test's included, behaves as it always did;
+// Run sets it from ALLOW_LOCAL_DATA_SOURCES before any data source is called.
+var allowLocalTargets atomic.Bool
+
+// proxyHosts are the host:port of the proxies named in the environment. A
+// connection to one of them is a connection to the proxy, which the operator
+// chose, not to the target, so it is not checked: a proxy on this host is an
+// ordinary setup.
+var proxyHosts atomic.Pointer[map[string]struct{}]
+
+func init() {
+	allowLocalTargets.Store(true)
+}
+
+// SetAllowLocalTargets decides whether connections to loopback, link-local,
+// unspecified and metadata addresses are allowed. When they are not, the
+// check runs on the address actually dialled, after DNS has answered, so a
+// name that resolved to a public address when it was saved and to 127.0.0.1
+// now is refused at the moment it would be used, and so is a redirect to one.
+func SetAllowLocalTargets(allow bool) {
+	hosts := map[string]struct{}{}
+	for _, name := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy"} {
+		raw := strings.TrimSpace(os.Getenv(name))
+		if raw == "" {
+			continue
+		}
+		if !strings.Contains(raw, "://") {
+			raw = "http://" + raw
+		}
+		if u, err := url.Parse(raw); err == nil && u.Hostname() != "" {
+			port := u.Port()
+			if port == "" {
+				port = "80"
+				if strings.EqualFold(u.Scheme, "https") {
+					port = "443"
+				}
+			}
+			hosts[net.JoinHostPort(strings.ToLower(u.Hostname()), port)] = struct{}{}
+		}
+	}
+	proxyHosts.Store(&hosts)
+	allowLocalTargets.Store(allow)
+}
+
+// errLocalTarget is returned when a connection to a local address is refused.
+var errLocalTarget = errors.New("the connection was refused: loopback, link-local and metadata addresses are not allowed unless ALLOW_LOCAL_DATA_SOURCES=true")
+
+// baseDialer is the dialer every client of this service uses.
+var baseDialer = &net.Dialer{Timeout: 30 * time.Second, KeepAlive: 30 * time.Second}
+
+// checkedDialer is baseDialer with the local-address check applied to the
+// address each connection is about to be made to.
+var checkedDialer = &net.Dialer{
+	Timeout:   30 * time.Second,
+	KeepAlive: 30 * time.Second,
+	Control: func(_, address string, _ syscall.RawConn) error {
+		return checkDialAddress(address)
+	},
+}
+
+// checkDialAddress refuses an address that is local, unless local targets are
+// allowed. address is host:port with the host already an IP.
+func checkDialAddress(address string) error {
+	if allowLocalTargets.Load() {
+		return nil
+	}
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		host = address
+	}
+	ip := net.ParseIP(host)
+	if ip == nil || util.IsLocalAddress(ip) {
+		return fmt.Errorf("%w (%s)", errLocalTarget, address)
+	}
+	return nil
+}
+
+// guardedDialContext dials a connection for an HTTP client of this service:
+// unchecked to a configured proxy, checked to anywhere else.
+func guardedDialContext(ctx context.Context, network, address string) (net.Conn, error) {
+	if allowLocalTargets.Load() || isProxyAddress(address) {
+		return baseDialer.DialContext(ctx, network, address)
+	}
+	return checkedDialer.DialContext(ctx, network, address)
+}
+
+// isProxyAddress reports whether address is one of the configured proxies.
+func isProxyAddress(address string) bool {
+	hosts := proxyHosts.Load()
+	if hosts == nil {
+		return false
+	}
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return false
+	}
+	_, ok := (*hosts)[net.JoinHostPort(strings.ToLower(host), port)]
+	return ok
 }
 
 // maxRedirects is Go's own default limit, kept when the policy is set.

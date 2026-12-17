@@ -35,7 +35,7 @@ func newCA(t *testing.T, passphrase string) (*CertGenerator, *sql.DB, string) {
 
 func issue(t *testing.T, cg *CertGenerator, name string) *models.MTLSClient {
 	t.Helper()
-	client, err := cg.GenerateClientCert(models.CreateClientRequest{Name: name, ValidityDays: 30, P12Password: "secret-" + name})
+	client, err := cg.GenerateClientCert(models.CreateClientRequest{Name: name, ValidityDays: 30, P12Password: "secret-passphrase-" + name})
 	if err != nil {
 		t.Fatalf("GenerateClientCert(%s) error = %v", name, err)
 	}
@@ -185,11 +185,13 @@ func TestDeletingAClientRevokesIt(t *testing.T) {
 // and sealed at start for a CA made before the passphrase.
 func TestCAKeysAreEncryptedWithThePassphrase(t *testing.T) {
 	cg, db, _ := newCA(t, "correct horse")
-	for _, column := range []string{"ca_key", "ca_root_key"} {
-		stored := mustQuery(t, db, `SELECT `+column+` FROM mtls_config WHERE id = 1`)
-		if !isSealedKey(stored) || strings.Contains(stored, "PRIVATE KEY-----") {
-			t.Errorf("%s is not encrypted: %.60q", column, stored)
-		}
+	stored := mustQuery(t, db, `SELECT ca_key FROM mtls_config WHERE id = 1`)
+	if !isSealedKey(stored) || strings.Contains(stored, "PRIVATE KEY-----") {
+		t.Errorf("ca_key is not encrypted: %.60q", stored)
+	}
+	// The root key signs the intermediate and is never stored.
+	if root := mustQuery(t, db, `SELECT ca_root_key FROM mtls_config WHERE id = 1`); root != "" {
+		t.Errorf("ca_root_key = %.60q, want the root key not stored", root)
 	}
 	config, err := cg.GetConfig()
 	if err != nil || config.KeyProtection != KeyProtectionEncrypted || config.Layout != "intermediate" {
@@ -199,7 +201,7 @@ func TestCAKeysAreEncryptedWithThePassphrase(t *testing.T) {
 
 	locked := NewCertGenerator(db)
 	locked.SetCertsRoot(cg.certsRoot)
-	if _, err := locked.GenerateClientCert(models.CreateClientRequest{Name: "x", P12Password: "password123"}); !errors.Is(err, ErrCAKeyLocked) {
+	if _, err := locked.GenerateClientCert(models.CreateClientRequest{Name: "x", P12Password: "password123-long"}); !errors.Is(err, ErrCAKeyLocked) {
 		t.Errorf("issuing with no passphrase: error = %v, want ErrCAKeyLocked", err)
 	}
 	if c, _ := locked.GetConfig(); c.KeyProtection != KeyProtectionLocked {
@@ -207,7 +209,7 @@ func TestCAKeysAreEncryptedWithThePassphrase(t *testing.T) {
 	}
 	wrong := NewCertGenerator(db)
 	wrong.SetKeyPassphrase([]byte("wrong"))
-	if _, err := wrong.GenerateClientCert(models.CreateClientRequest{Name: "x", P12Password: "password123"}); !errors.Is(err, ErrCAKeyPassphrase) {
+	if _, err := wrong.GenerateClientCert(models.CreateClientRequest{Name: "x", P12Password: "password123-long"}); !errors.Is(err, ErrCAKeyPassphrase) {
 		t.Errorf("issuing with the wrong passphrase: error = %v, want ErrCAKeyPassphrase", err)
 	}
 
@@ -220,8 +222,8 @@ func TestCAKeysAreEncryptedWithThePassphrase(t *testing.T) {
 	later.SetCertsRoot(plain.certsRoot)
 	later.SetKeyPassphrase([]byte("set later"))
 	sealed, err := later.SealStoredKeys()
-	if err != nil || sealed != 2 {
-		t.Fatalf("SealStoredKeys() = %d, %v; want both keys sealed", sealed, err)
+	if err != nil || sealed != 1 {
+		t.Fatalf("SealStoredKeys() = %d, %v; want the issuing key sealed", sealed, err)
 	}
 	if again, _ := later.SealStoredKeys(); again != 0 {
 		t.Errorf("a second SealStoredKeys() sealed %d", again)
@@ -335,10 +337,10 @@ func TestMaintenanceStartsAndStops(t *testing.T) {
 	cg.StopMaintenance()
 }
 
-func mustQuery(t *testing.T, db *sql.DB, query string) string {
+func mustQuery(t *testing.T, db *sql.DB, query string, args ...any) string {
 	t.Helper()
 	var out string
-	if err := db.QueryRow(query).Scan(&out); err != nil {
+	if err := db.QueryRow(query, args...).Scan(&out); err != nil {
 		t.Fatalf("%s: %v", query, err)
 	}
 	return out
@@ -543,7 +545,7 @@ func TestClientsAreNotIssuedByAnExpiredCA(t *testing.T) {
 	if _, err := db.Exec(`UPDATE mtls_config SET ca_cert = ?, ca_root_cert = '' WHERE id = 1`, pemData); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := cg.GenerateClientCert(models.CreateClientRequest{Name: "late", ValidityDays: 30, P12Password: "secret"}); !errors.Is(err, ErrIssuerExpired) {
+	if _, err := cg.GenerateClientCert(models.CreateClientRequest{Name: "late", ValidityDays: 30, P12Password: "secret-passphrase"}); !errors.Is(err, ErrIssuerExpired) {
 		t.Errorf("GenerateClientCert() error = %v, want ErrIssuerExpired", err)
 	}
 }

@@ -39,6 +39,13 @@ router override the instance manages. Creating, renewing or revoking
 certificates, and downloading a client certificate, are then refused, so an
 open port cannot hand out a certificate Traefik accepts.
 
+Wrong tokens are counted per client address: after five, each try waits twice
+as long as the last, from a second up to a minute, and is answered with 429.
+Successful sign-ins are logged with the address.
+
+The service listens on `127.0.0.1` unless `LISTEN_ADDR` says otherwise; the
+Docker image sets `0.0.0.0` so its published port works.
+
 There is one admin role: the token opens everything. Per-user accounts are
 tracked in issue #115.
 
@@ -63,6 +70,13 @@ Deploy accordingly:
   single-label name such as the Docker service name `traefik:8080`. Use HTTPS
   whenever this service reaches Traefik or Pangolin over a network you do not
   control.
+- A data source on a loopback, link-local or metadata address is refused at
+  the moment of connecting, redirects included, unless
+  `ALLOW_LOCAL_DATA_SOURCES` is on.
+- Client `.p12` passwords must be at least 12 characters. The root
+  authority's key is not kept once it has signed the intermediate. To change
+  the key passphrase, set the old one in `MTLS_CA_KEY_PASSPHRASE_PREVIOUS_FILE`
+  for one start.
 
 **Rolling back below 5.1.0 turns revocation off.** Older releases do not
 publish the revoked serial numbers, so Traefik accepts a revoked client

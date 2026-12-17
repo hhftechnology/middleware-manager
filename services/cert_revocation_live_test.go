@@ -2,9 +2,12 @@ package services
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -140,5 +143,48 @@ func TestTraefikAPISources(t *testing.T) {
 	load.Add(RevocationLoad{Middlewares: 1, serials: []map[string]bool{{}}})
 	if load.Carries("7") {
 		t.Error("a second Traefik that does not list the serial still accepts the certificate")
+	}
+}
+
+// TestReadRevocationLoadAcrossARestart covers a Traefik that restarts while
+// its middlewares are read, as it does to load a plugin upgrade: the start
+// read before and after must agree, so the old process's middlewares are
+// never paired with the new process's start.
+func TestReadRevocationLoadAcrossARestart(t *testing.T) {
+	var versions atomic.Int32
+	// restarts is how many reads of the start each give a new one.
+	restarts := int32(0)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/version" {
+			n := versions.Add(1)
+			start := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)
+			if n <= restarts {
+				start = start.Add(time.Duration(n) * time.Minute)
+			} else {
+				start = start.Add(time.Duration(restarts) * time.Minute)
+			}
+			_, _ = fmt.Fprintf(w, `{"startDate":%q}`, start.Format(time.RFC3339))
+			return
+		}
+		_, _ = w.Write([]byte(`[{"name":"m@http","status":"enabled","plugin":{"mtlswhitelist":{"revokedSerials":["7"]}}}]`))
+	}))
+	defer server.Close()
+	source := models.DataSourceConfig{URL: server.URL}
+
+	// One restart under the first read: the second read agrees with itself.
+	restarts = 2
+	load, err := ReadRevocationLoad(context.Background(), server.Client(), source)
+	if err != nil || !load.Carries("7") {
+		t.Fatalf("load = %+v, %v; want it read again after the restart", load, err)
+	}
+	if want := time.Date(2026, 12, 1, 0, 2, 0, 0, time.UTC); !load.StartedAt.Equal(want) {
+		t.Errorf("StartedAt = %v, want the start that both reads agree on, %v", load.StartedAt, want)
+	}
+
+	// A Traefik that keeps restarting under every read is reported.
+	versions.Store(0)
+	restarts = 100
+	if _, err := ReadRevocationLoad(context.Background(), server.Client(), source); !errors.Is(err, errTraefikRestarting) {
+		t.Errorf("error = %v, want errTraefikRestarting", err)
 	}
 }

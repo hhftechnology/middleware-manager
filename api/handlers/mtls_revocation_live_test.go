@@ -52,13 +52,13 @@ func (f *fakeTraefik) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if r.URL.Path == "/api/version" {
-		// Traefik started now unless the test says when, so it has loaded
-		// whatever its static configuration names.
-		started := f.started
-		if started.IsZero() {
-			started = time.Now()
+		// Traefik started when first asked unless the test says when, so it
+		// has loaded whatever its static configuration names, and it gives
+		// the same start each time until the test restarts it.
+		if f.started.IsZero() {
+			f.started = time.Now()
 		}
-		_, _ = fmt.Fprintf(w, `{"Version":"3.6.12","startDate":%q}`, started.UTC().Format(time.RFC3339Nano))
+		_, _ = fmt.Fprintf(w, `{"Version":"3.6.12","startDate":%q}`, f.started.UTC().Format(time.RFC3339Nano))
 		return
 	}
 	if r.URL.Path != "/api/http/middlewares" {
@@ -77,7 +77,7 @@ func TestMTLSHandler_RevocationReadBackFromTraefik(t *testing.T) {
 	handler, db := newMTLSHandlerIn(t, root)
 	testutil.MustExec(t, db, `UPDATE mtls_config SET certs_base_path = ? WHERE id = 1`, root)
 	wantStatus(t, call(t, handler.CreateCA, http.MethodPost, "/api/mtls/ca", `{"common_name":"Test CA","validity_days":2}`, nil), http.StatusCreated)
-	client := wantStatus(t, call(t, handler.CreateClient, http.MethodPost, "/api/mtls/clients", `{"name":"laptop","p12_password":"secret","validity_days":1}`, nil), http.StatusCreated)
+	client := wantStatus(t, call(t, handler.CreateClient, http.MethodPost, "/api/mtls/clients", `{"name":"laptop","p12_password":"secret-passphrase","validity_days":1}`, nil), http.StatusCreated)
 	id, _ := client["id"].(string)
 	serial, _ := client["serial"].(string)
 	if id == "" || serial == "" {
@@ -86,6 +86,9 @@ func TestMTLSHandler_RevocationReadBackFromTraefik(t *testing.T) {
 
 	status := func() map[string]interface{} {
 		t.Helper()
+		// Each step changes what Traefik answers, so the answer is worked out
+		// afresh rather than reused for a few seconds.
+		handler.forgetRevocationStatus()
 		return wantStatus(t, call(t, handler.GetRevocationStatus, http.MethodGet, "/api/mtls/revocation", "", nil), http.StatusOK)
 	}
 	wantState := func(got map[string]interface{}, state, message string) {
@@ -130,6 +133,15 @@ func TestMTLSHandler_RevocationReadBackFromTraefik(t *testing.T) {
 
 	traefik.set(http.StatusOK, `[]`)
 	got := status()
+	// Where the platform does not give a file's change time, the build
+	// Traefik loaded cannot be told, and revocation is never counted as
+	// enforced: the rest of this test is for platforms that give it.
+	if info, err := os.Stat(static); err != nil {
+		t.Fatal(err)
+	} else if _, known := statusChangeTime(info); !known {
+		wantState(got, services.RevocationPending, revocationUnknownBuildMessage)
+		return
+	}
 	wantState(got, services.RevocationPending, revocationNoMiddleware)
 	if pending, _ := got["pending"].([]interface{}); len(pending) != 1 || pending[0] != id {
 		t.Errorf("pending = %v, want the revoked client", got["pending"])
@@ -312,7 +324,7 @@ func TestMTLSHandler_RevocationReadBackFromTraefik(t *testing.T) {
 	if plugin["supports_revocation"] != true || plugin["status"] == services.MTLSPluginReady {
 		t.Errorf("plugin check = %v, want revocation supported while the manager's own file still needs the switch", plugin)
 	}
-	second := wantStatus(t, call(t, handler.CreateClient, http.MethodPost, "/api/mtls/clients", `{"name":"phone","p12_password":"secret","validity_days":1}`, nil), http.StatusCreated)
+	second := wantStatus(t, call(t, handler.CreateClient, http.MethodPost, "/api/mtls/clients", `{"name":"phone","p12_password":"secret-passphrase","validity_days":1}`, nil), http.StatusCreated)
 	secondID, _ := second["id"].(string)
 	answer := wantStatus(t, call(t, handler.RevokeClient, http.MethodPut, "/api/mtls/clients/"+secondID+"/revoke", "", params("id", secondID)), http.StatusOK)
 	if answer["supported"] != true || answer["message"] != RevokedEnforced {
@@ -324,7 +336,7 @@ func TestMTLSHandler_RevocationReadBackFromTraefik(t *testing.T) {
 	if plugin["supports_revocation"] != false {
 		t.Errorf("plugin check = %v, want revocation not supported while the builds are not known", plugin)
 	}
-	third := wantStatus(t, call(t, handler.CreateClient, http.MethodPost, "/api/mtls/clients", `{"name":"tablet","p12_password":"secret","validity_days":1}`, nil), http.StatusCreated)
+	third := wantStatus(t, call(t, handler.CreateClient, http.MethodPost, "/api/mtls/clients", `{"name":"tablet","p12_password":"secret-passphrase","validity_days":1}`, nil), http.StatusCreated)
 	thirdID, _ := third["id"].(string)
 	answer = wantStatus(t, call(t, handler.RevokeClient, http.MethodPut, "/api/mtls/clients/"+thirdID+"/revoke", "", params("id", thirdID)), http.StatusOK)
 	if answer["supported"] != false || !strings.HasPrefix(answer["message"].(string), RevokedUnconfirmed) || answer["state"] != services.RevocationPending {
@@ -333,6 +345,8 @@ func TestMTLSHandler_RevocationReadBackFromTraefik(t *testing.T) {
 	if err := os.WriteFile(static, []byte("experimental:\n  plugins:\n    mtlswhitelist:\n      moduleName: "+services.RevocationPluginModule+"\n      version: v0.5.0\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// Traefik restarts to load the file just written.
+	traefik.startAt(time.Time{})
 	testutil.MustExec(t, db, `DELETE FROM mtls_revoked WHERE serial <> ?`, serial)
 	handler.Sources = fakeSources{
 		active:  models.DataSourceConfig{Type: models.PangolinAPI, URL: "http://pangolin"},

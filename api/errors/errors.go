@@ -45,6 +45,9 @@ const (
 	CodeUnprocessable Code = "unprocessable_entity"
 	// CodePayloadTooLarge covers a body over the cap for its route.
 	CodePayloadTooLarge Code = "payload_too_large"
+	// CodeTooManyRequests covers a caller held back after too many failed
+	// attempts, such as wrong admin tokens from one address.
+	CodeTooManyRequests Code = "too_many_requests"
 	// CodeTimeout covers work abandoned because the request's deadline passed
 	// or the caller went away.
 	CodeTimeout Code = "timeout"
@@ -77,6 +80,7 @@ var catalogue = map[Code]definition{
 	CodeConflict:            {http.StatusConflict, "The request conflicts with the current state."},
 	CodeUnprocessable:       {http.StatusUnprocessableEntity, "The request could not be processed."},
 	CodePayloadTooLarge:     {http.StatusRequestEntityTooLarge, "The request body is too large."},
+	CodeTooManyRequests:     {http.StatusTooManyRequests, "Too many attempts. Wait a moment and try again."},
 	CodeTimeout:             {http.StatusGatewayTimeout, "The request took too long and was abandoned."},
 	CodeUpstreamUnavailable: {http.StatusBadGateway, "An upstream service could not be reached."},
 	CodeUnavailable:         {http.StatusServiceUnavailable, "The service cannot handle this request yet."},
@@ -227,6 +231,8 @@ func CodeFor(status int) Code {
 		return CodeUnprocessable
 	case http.StatusRequestEntityTooLarge:
 		return CodePayloadTooLarge
+	case http.StatusTooManyRequests:
+		return CodeTooManyRequests
 	case http.StatusGatewayTimeout:
 		return CodeTimeout
 	case http.StatusBadGateway:

@@ -550,7 +550,7 @@ experimental:
             version: v0.5.0
 ```
 
-Middleware Manager also signs a standard revocation list (CRL) with the authority and writes it next to `ca.crt` as `crl.pem`. During a rollover's overlap the authority it replaced gets its own, `crl-previous.pem`, removed when the overlap ends; each file holds one CRL. They are re-signed whenever a certificate is revoked and at least every six hours, and `GET /api/mtls/crl` serves them together, for other services that check client certificates against a CRL. When a signing fails, for example because the authority's key cannot be opened, the endpoint answers 404 until one succeeds rather than serve a list that may miss a revocation. Moving the certificates folder writes the lists to the new folder and removes them from the old one, so point anything that reads them from a file at the new folder. If the new lists cannot be written, the move still succeeds and logs a warning, and the new folder holds no list until the next revocation or upkeep writes one; check the log and that `crl.pem` is there before you switch such readers.
+Middleware Manager also signs a standard revocation list (CRL) with the authority and writes it next to `ca.crt` as `crl.pem`. During a rollover's overlap the authority it replaced gets its own, `crl-previous.pem`, removed when the overlap ends; each file holds one CRL. They are re-signed whenever a certificate is revoked and at least every six hours, and `GET /api/mtls/crl` serves them together, for other services that check client certificates against a CRL. When a signing fails, for example because the authority's key cannot be opened, the endpoint answers 404 until one succeeds rather than serve a list that may miss a revocation. Moving the certificates folder writes the lists to the new folder and removes them from the old one, so point anything that reads them from a file at the new folder. If the new lists cannot be written, the move still succeeds and logs a warning, and the new folder holds no list until the next revocation or upkeep writes one. A list that was already in the new folder is removed then, so an old one does not look current. Check the log for warnings, not only that `crl.pem` is there, before you switch such readers, or read the list from `GET /api/mtls/crl`. If the old lists cannot be removed, the move also logs a warning; remove `crl.pem` and `crl-previous.pem` from the old folder yourself.
 
 ### The certificate authority
 
@@ -745,18 +745,20 @@ Keeping certificates safe:
 | `MTLS_CERTS_ROOT` | `/etc/traefik` | The only folder certificate files may be written under. |
 | `MTLS_CA_KEY_PASSPHRASE_FILE` | unset | A file holding the passphrase that encrypts the mutual TLS authority's private keys, such as a Docker secret. A trailing newline is ignored. Takes precedence over `MTLS_CA_KEY_PASSPHRASE`. |
 | `MTLS_CA_KEY_PASSPHRASE` | unset | The same passphrase, given directly. |
+| `MTLS_CA_KEY_PASSPHRASE_PREVIOUS_FILE` / `MTLS_CA_KEY_PASSPHRASE_PREVIOUS` | unset | To change the passphrase: the old one, so keys it encrypted are encrypted again with the new one at start. Remove it once the service has started. |
 | `DB_PATH` | `/data/middleware.db` | The SQLite database. Back it up: it holds every setting and your certificate authority. |
 | `CONFIG_DIR` | `/app/config` | Holds `config.json` and the templates files you keep. |
 | `PORT` | `3456` | The port the API and interface listen on. |
+| `LISTEN_ADDR` | `127.0.0.1` (`0.0.0.0` in the Docker image) | The address the API and interface listen on. Set `0.0.0.0` to reach a binary run directly from other machines. |
 | `UI_PATH` | `/app/ui/dist` | The built interface. |
-| `ADMIN_TOKEN` | empty | Protects the web UI and the API. The UI asks for it once per browser session, and a script sends it as `Authorization: Bearer <token>`. At least 16 characters and different from `PROVIDER_TOKEN`, or the service does not start. Without it the API is open, and certificate authority changes and certificate downloads are refused. |
+| `ADMIN_TOKEN` | empty | Protects the web UI and the API. The UI asks for it once per browser session, and a script sends it as `Authorization: Bearer <token>`. At least 16 characters and different from `PROVIDER_TOKEN`, or the service does not start. Without it the API is open, and certificate authority changes, certificate downloads and the revocation check are refused. After five wrong tokens from one address, further tries wait and answer 429. |
 | `ADMIN_TOKEN_FILE` | unset | A file holding the admin token, such as a Docker secret. Takes precedence over `ADMIN_TOKEN`. A file that cannot be read stops the service from starting. |
 | `PROVIDER_TOKEN` | empty | When set, `/api/v1/traefik-config` is served only to requests with `Authorization: Bearer <token>`. Set the same header in Traefik's HTTP provider. |
 | `PLUGIN_CATALOGUE_URL` | Traefik's public catalogue | A mirror of the plugin catalogue, for installs without internet access. |
 | `CHECK_INTERVAL_SECONDS` | `30` | How often resources are read from the data source. |
 | `SERVICE_INTERVAL_SECONDS` | `30` | How often services are read from the data source. |
 | `GENERATE_INTERVAL_SECONDS` | `10` | How often the file output is written, when it is on. |
-| `ALLOW_LOCAL_DATA_SOURCES` | `false` | Allow a data source on a loopback or link-local address, for Traefik on the host network. |
+| `ALLOW_LOCAL_DATA_SOURCES` | `false` | Allow a data source on a loopback, link-local or metadata address, for Traefik on the host network. Checked each time a connection is made, redirects included. |
 | `ALLOW_CORS` / `CORS_ORIGIN` | `false` / empty | Allow browser calls from other origins. With no `CORS_ORIGIN`, credentials are refused. |
 | `LOG_LEVEL` | `info` | `debug`, `info`, `warn` or `error`. |
 | `DEBUG` | empty | `true` means debug logging, whatever `LOG_LEVEL` says. |

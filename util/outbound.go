@@ -74,7 +74,7 @@ func ValidateOutboundURL(raw string, allowLocal bool) error {
 	}
 
 	if ip := net.ParseIP(host); ip != nil {
-		if !allowLocal && isLocalAddress(ip) {
+		if !allowLocal && IsLocalAddress(ip) {
 			return fmt.Errorf("%w: %s", ErrURLLocalTarget, ip)
 		}
 		return nil
@@ -94,16 +94,16 @@ func ValidateOutboundURL(raw string, allowLocal bool) error {
 	// is checked below.
 	addresses, _ := net.LookupIP(host)
 	for _, ip := range addresses {
-		if isLocalAddress(ip) {
+		if IsLocalAddress(ip) {
 			return fmt.Errorf("%w: %q resolves to %s", ErrURLLocalTarget, host, ip)
 		}
 	}
 	return nil
 }
 
-// isLocalAddress reports whether an address names this machine, its link, or a
+// IsLocalAddress reports whether an address names this machine, its link, or a
 // cloud provider's metadata service.
-func isLocalAddress(ip net.IP) bool {
+func IsLocalAddress(ip net.IP) bool {
 	switch {
 	case ip.IsLoopback():
 		return true

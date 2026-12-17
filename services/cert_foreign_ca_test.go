@@ -35,13 +35,13 @@ func TestCAReplacedByAnOlderRelease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mustExec(t, db, `UPDATE mtls_config SET ca_cert = ?, ca_key = ? WHERE id = 1`, string(pair.rootPEM), string(pair.rootKeyPEM))
+	mustExec(t, db, `UPDATE mtls_config SET ca_cert = ?, ca_key = ? WHERE id = 1`, string(pair.issuerPEM), string(pair.issuerKeyPEM))
 
 	state, err := loadCAState(db)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if bundle := state.trustBundle(); bundle != string(pair.rootPEM) {
+	if bundle := state.trustBundle(); bundle != string(pair.issuerPEM) {
 		t.Errorf("trust bundle holds %d bytes, want only the older release's CA", len(bundle))
 	}
 	if state.foreignRootPEM != before.rootPEM {
@@ -70,7 +70,7 @@ func TestCAReplacedByAnOlderRelease(t *testing.T) {
 		t.Error("upkeep left the root or the replaced CA in the database")
 	}
 	written, err := os.ReadFile(trustPathOf(t, cg))
-	if err != nil || string(written) != string(pair.rootPEM) {
+	if err != nil || string(written) != string(pair.issuerPEM) {
 		t.Errorf("the trust file Traefik reads = %d bytes, %v; want only the older release's CA", len(written), err)
 	}
 
@@ -97,7 +97,7 @@ func TestClearingAForeignCAFails(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mustExec(t, db, `UPDATE mtls_config SET ca_cert = ?, ca_key = ? WHERE id = 1`, string(pair.rootPEM), string(pair.rootKeyPEM))
+	mustExec(t, db, `UPDATE mtls_config SET ca_cert = ?, ca_key = ? WHERE id = 1`, string(pair.issuerPEM), string(pair.issuerKeyPEM))
 	state, err := loadCAState(db)
 	if err != nil {
 		t.Fatal(err)
@@ -176,6 +176,21 @@ func TestMovingTheCertificatesRetiresTheOldCRL(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(next, "ca", crlFileName)); err != nil {
 		t.Errorf("moving to a link to the folder in use removed its CRL: %v", err)
 	}
+	// A new folder whose ca folder is a link to the one in use holds the
+	// same lists, so they are kept too.
+	linked := filepath.Join(filepath.Dir(next), "linked")
+	if err := os.MkdirAll(linked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join("..", filepath.Base(next), "ca"), filepath.Join(linked, "ca")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cg.UpdateCertsBasePath(context.Background(), "linked"); err != nil {
+		t.Fatalf("UpdateCertsBasePath() to a folder whose ca links to the one in use = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(next, "ca", crlFileName)); err != nil {
+		t.Errorf("moving to a folder whose ca links to the one in use removed its CRL: %v", err)
+	}
 	if sameDir(next, filepath.Join(next, "missing")) {
 		t.Error("sameDir() with a folder that is not there = true")
 	}
@@ -186,5 +201,42 @@ func TestMovingTheCertificatesRetiresTheOldCRL(t *testing.T) {
 	}
 	if err := cg.retireCRLFiles(base); err != nil {
 		t.Errorf("retireCRLFiles() with nothing there = %v", err)
+	}
+}
+
+// TestMovingWhenSigningFailsLeavesNoOldList pins that a move whose list
+// cannot be signed leaves no list in the new folder that it did not write,
+// so a reader switched there finds none rather than an old one that looks
+// current.
+func TestMovingWhenSigningFailsLeavesNoOldList(t *testing.T) {
+	cg, _, _ := newCA(t, "a long passphrase")
+	cg.SetKeyPassphrase(nil)
+	stale, err := cg.certsDir("stale")
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldList := filepath.Join(stale, "ca", crlFileName)
+	if err := os.MkdirAll(filepath.Dir(oldList), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(oldList, []byte("an old list"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cg.UpdateCertsBasePath(context.Background(), "stale"); err != nil {
+		t.Fatalf("UpdateCertsBasePath() when the list cannot be signed = %v, want the move saved", err)
+	}
+	if _, err := os.Stat(oldList); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the old list in the new folder is still there: %v", err)
+	}
+	// A list that cannot be removed is only logged; the move still saves.
+	stuck, err := cg.certsDir("stuck")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(stuck, "ca", crlFileName, "inside"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cg.UpdateCertsBasePath(context.Background(), "stuck"); err != nil {
+		t.Fatalf("UpdateCertsBasePath() when the old list cannot be removed = %v, want the move saved", err)
 	}
 }

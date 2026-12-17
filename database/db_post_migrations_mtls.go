@@ -95,6 +95,36 @@ func dropMTLSClientKeys(db *sql.DB) error {
 	return nil
 }
 
+// dropMTLSRootKey removes the root CA's private key, which releases before
+// this one kept beside the issuing key. The root only signs the intermediate
+// when a CA is made, so the running service has no use for its key, and
+// keeping it would let anyone with the database and the passphrase make a
+// new intermediate. It runs at every start and changes nothing once done.
+func dropMTLSRootKey(db *sql.DB) error {
+	result, err := db.Exec(`UPDATE mtls_config SET ca_root_key = '' WHERE ca_root_key != ''`)
+	if err != nil {
+		return fmt.Errorf("failed to remove the stored root CA key: %w", err)
+	}
+	if n, err := result.RowsAffected(); err == nil && n > 0 {
+		slog.Info("removed the stored root CA key, which is no longer kept")
+	}
+	return nil
+}
+
+// dropMTLSPasswordHints removes the first and last characters of each .p12
+// password that releases before this one kept as a hint, in the clear, next
+// to the bundle that password protects.
+func dropMTLSPasswordHints(db *sql.DB) error {
+	result, err := db.Exec(`UPDATE mtls_clients SET p12_password_hint = '' WHERE p12_password_hint IS NOT NULL AND p12_password_hint != ''`)
+	if err != nil {
+		return fmt.Errorf("failed to remove the stored .p12 password hints: %w", err)
+	}
+	if n, err := result.RowsAffected(); err == nil && n > 0 {
+		slog.Info("removed stored .p12 password hints", "clients", n)
+	}
+	return nil
+}
+
 func parseCertificatePEM(data string) (*x509.Certificate, error) {
 	block, _ := pem.Decode([]byte(data))
 	if block == nil {

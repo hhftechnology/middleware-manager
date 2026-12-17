@@ -24,7 +24,7 @@ func TestMTLSHandler_RevocationAndRollover(t *testing.T) {
 	wantError(t, call(t, handler.RolloverCA, http.MethodPost, "/api/mtls/ca/rollover", `{"common_name":"Next"}`, nil), http.StatusBadRequest, "invalid_request")
 
 	wantStatus(t, call(t, handler.CreateCA, http.MethodPost, "/api/mtls/ca", `{"common_name":"Test CA","validity_days":2}`, nil), http.StatusCreated)
-	client := wantStatus(t, call(t, handler.CreateClient, http.MethodPost, "/api/mtls/clients", `{"name":"laptop","p12_password":"secret","validity_days":1}`, nil), http.StatusCreated)
+	client := wantStatus(t, call(t, handler.CreateClient, http.MethodPost, "/api/mtls/clients", `{"name":"laptop","p12_password":"secret-passphrase","validity_days":1}`, nil), http.StatusCreated)
 	id, _ := client["id"].(string)
 
 	// Traefik's static configuration names HHF Technology's build.
@@ -68,7 +68,7 @@ func TestMTLSHandler_RevocationAndRollover(t *testing.T) {
 		t.Fatalf("SealStoredKeys() = %d, %v", n, err)
 	}
 	wantError(t, call(t, locked.RolloverCA, http.MethodPost, "/api/mtls/ca/rollover", `{"common_name":"Next"}`, nil), http.StatusConflict, "conflict")
-	wantError(t, call(t, locked.CreateClient, http.MethodPost, "/api/mtls/clients", `{"name":"phone","p12_password":"secret","validity_days":1}`, nil), http.StatusConflict, "conflict")
+	wantError(t, call(t, locked.CreateClient, http.MethodPost, "/api/mtls/clients", `{"name":"phone","p12_password":"secret-passphrase","validity_days":1}`, nil), http.StatusConflict, "conflict")
 
 	config := wantStatus(t, call(t, handler.RolloverCA, http.MethodPost, "/api/mtls/ca/rollover", `{"common_name":"Next","validity_days":2,"overlap_days":3}`, nil), http.StatusOK)
 	if config["previous_ca_until"] == nil || config["ca_cert"] != nil {

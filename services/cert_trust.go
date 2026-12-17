@@ -48,7 +48,7 @@ var ErrOverlapTooLong = fmt.Errorf("the overlap can be at most %d days", maxOver
 // root above it, and the CA a rollover replaced.
 type caState struct {
 	issuerPEM, issuerKey string
-	rootPEM, rootKey     string
+	rootPEM              string
 	// prevPEM is the replaced CA's trust bundle (its root and its issuing
 	// CA, or the one certificate of a single-level CA), and prevKey the key
 	// of its issuing CA, kept to sign the CRL for its clients.
@@ -70,10 +70,10 @@ func loadCAState(db rowScanner) (*caState, error) {
 	var s caState
 	var certPath, basePath sql.NullString
 	err := db.QueryRow(`
-		SELECT ca_cert, ca_key, ca_root_cert, ca_root_key, previous_ca_cert, previous_ca_key,
+		SELECT ca_cert, ca_key, ca_root_cert, previous_ca_cert, previous_ca_key,
 		       previous_ca_until, ca_cert_path, certs_base_path, crl_number
 		FROM mtls_config WHERE id = 1
-	`).Scan(&s.issuerPEM, &s.issuerKey, &s.rootPEM, &s.rootKey, &s.prevPEM, &s.prevKey,
+	`).Scan(&s.issuerPEM, &s.issuerKey, &s.rootPEM, &s.prevPEM, &s.prevKey,
 		&s.prevUntil, &certPath, &basePath, &s.crlNumber)
 	if err != nil {
 		return nil, fmt.Errorf("failed to read the CA: %w", err)
@@ -95,7 +95,7 @@ func (s *caState) dropForeignCA() {
 		return
 	}
 	s.foreignRootPEM = s.rootPEM
-	s.rootPEM, s.rootKey = "", ""
+	s.rootPEM = ""
 	s.prevPEM, s.prevKey = "", ""
 	s.prevUntil = sql.NullTime{}
 }
@@ -276,10 +276,6 @@ func (cg *CertGenerator) RolloverCA(req models.RolloverCARequest) (*models.MTLSC
 	if err != nil {
 		return nil, err
 	}
-	rootKey, err := cg.sealKey(pair.rootKeyPEM)
-	if err != nil {
-		return nil, err
-	}
 	issuerKey, err := cg.sealKey(pair.issuerKeyPEM)
 	if err != nil {
 		return nil, err
@@ -322,7 +318,7 @@ func (cg *CertGenerator) RolloverCA(req models.RolloverCARequest) (*models.MTLSC
 			ca_cert = ?,
 			ca_key = ?,
 			ca_root_cert = ?,
-			ca_root_key = ?,
+			ca_root_key = '',
 			previous_ca_cert = ?,
 			previous_ca_key = ?,
 			previous_ca_until = ?,
@@ -331,7 +327,7 @@ func (cg *CertGenerator) RolloverCA(req models.RolloverCARequest) (*models.MTLSC
 			ca_cert_path = ?,
 			updated_at = ?
 		WHERE id = 1 AND ca_cert = ?
-	`, string(pair.issuerPEM), issuerKey, string(pair.rootPEM), rootKey,
+	`, string(pair.issuerPEM), issuerKey, string(pair.rootPEM),
 		previous, current.issuerKey, until,
 		pair.subject, notAfter, certPath, now, current.issuerPEM)
 	if err != nil {

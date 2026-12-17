@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Users } from 'lucide-react'
 
 import { keys } from '@/api/keys'
+import { ApiError } from '@/api/client'
 import { mtlsApi, type MTLSClient, type RevocationStatus } from '@/api/mtls'
 import { ConfirmAction } from '@/components/ConfirmAction'
 import { QueryState } from '@/components/QueryState'
@@ -181,7 +182,12 @@ export function ClientCertificates() {
               {status.message}
             </Banner>
           ) : null}
-          {revocation.isError ? (
+          {revocation.error instanceof ApiError && revocation.error.status === 403 ? (
+            <Banner type="info" title="Sign in to check the revocations">
+              Set ADMIN_TOKEN on Middleware Manager and sign in to see whether Traefik refuses the revoked
+              certificates.
+            </Banner>
+          ) : revocation.isError ? (
             <Banner
               type="warning"
               title="Middleware Manager could not check the revocations"

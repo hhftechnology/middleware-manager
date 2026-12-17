@@ -258,7 +258,7 @@ func walk() []call {
 		{route: "PUT /api/mtls/config/path", path: "/api/mtls/config/path", body: `{"certs_base_path":"certs"}`, want: ok},
 		{route: "POST /api/mtls/ca", path: "/api/mtls/ca", body: `{"common_name":"Walk CA","validity_days":1}`, want: created},
 		{route: "GET /api/mtls/clients", path: "/api/mtls/clients", want: ok},
-		{route: "POST /api/mtls/clients", path: "/api/mtls/clients", body: `{"name":"laptop","p12_password":"walk-secret","validity_days":1}`, want: created, keep: keepID("client")},
+		{route: "POST /api/mtls/clients", path: "/api/mtls/clients", body: `{"name":"laptop","p12_password":"walk-secret-pass","validity_days":1}`, want: created, keep: keepID("client")},
 		{route: "GET /api/mtls/clients/{id}", path: "/api/mtls/clients/{client}", want: ok},
 		{route: "GET /api/mtls/clients/{id}/download", path: "/api/mtls/clients/{client}/download", want: ok},
 		{route: "PUT /api/mtls/clients/{id}/revoke", path: "/api/mtls/clients/{client}/revoke", want: ok},

@@ -67,6 +67,7 @@ const (
 // keeps them as plain PEM, as earlier releases did.
 func (cg *CertGenerator) SetKeyPassphrase(passphrase []byte) {
 	cg.passphrase = append([]byte(nil), passphrase...)
+	cg.forgetKeyProtection()
 }
 
 // RequireKeyPassphrase says a passphrase was configured but could not be
@@ -230,10 +231,25 @@ func (cg *CertGenerator) keyProtection(stored string) string {
 	if len(cg.passphrase) == 0 {
 		return KeyProtectionLocked
 	}
-	if _, err := cg.openKey(stored); err != nil {
-		return KeyProtectionWrong
+	cg.protection.mu.Lock()
+	defer cg.protection.mu.Unlock()
+	if cg.protection.answer != "" && cg.protection.stored == stored {
+		return cg.protection.answer
 	}
-	return KeyProtectionEncrypted
+	answer := KeyProtectionEncrypted
+	if _, err := cg.openKey(stored); err != nil {
+		answer = KeyProtectionWrong
+	}
+	cg.protection.stored, cg.protection.answer = stored, answer
+	return answer
+}
+
+// forgetKeyProtection drops the remembered keyProtection answer, after the
+// passphrase changes.
+func (cg *CertGenerator) forgetKeyProtection() {
+	cg.protection.mu.Lock()
+	cg.protection.stored, cg.protection.answer = "", ""
+	cg.protection.mu.Unlock()
 }
 
 // SealStoredKeys encrypts every CA private key still kept as plain PEM, once
@@ -244,7 +260,7 @@ func (cg *CertGenerator) SealStoredKeys() (int, error) {
 		return 0, nil
 	}
 	sealed := 0
-	for _, column := range []string{"ca_key", "ca_root_key", "previous_ca_key"} {
+	for _, column := range []string{"ca_key", "previous_ca_key"} {
 		var stored string
 		// column is one of the fixed names above.
 		if err := cg.db.QueryRow(`SELECT ` + column + ` FROM mtls_config WHERE id = 1`).Scan(&stored); err != nil {
@@ -271,4 +287,52 @@ func (cg *CertGenerator) SealStoredKeys() (int, error) {
 		}
 	}
 	return sealed, nil
+}
+
+// ResealStoredKeys re-encrypts the CA private keys that were sealed with the
+// previous passphrase under the current one, so the passphrase can be changed
+// without the keys being stored plain on the way: set the new passphrase,
+// give the old one as MTLS_CA_KEY_PASSPHRASE_PREVIOUS, restart once, then
+// remove the old one. A key the current passphrase already opens is left as
+// it is, so running it again does nothing. It returns how many keys it
+// re-encrypted.
+func (cg *CertGenerator) ResealStoredKeys(previous []byte) (int, error) {
+	if len(cg.passphrase) == 0 || len(previous) == 0 {
+		return 0, nil
+	}
+	old := &CertGenerator{passphrase: previous}
+	resealed := 0
+	for _, column := range []string{"ca_key", "previous_ca_key"} {
+		var stored string
+		// column is one of the fixed names above.
+		if err := cg.db.QueryRow(`SELECT ` + column + ` FROM mtls_config WHERE id = 1`).Scan(&stored); err != nil {
+			return resealed, fmt.Errorf("failed to read %s: %w", column, err)
+		}
+		if stored == "" || !isSealedKey(stored) {
+			continue
+		}
+		if _, err := cg.openKey(stored); err == nil {
+			continue
+		}
+		plain, err := old.openKey(stored)
+		if err != nil {
+			return resealed, fmt.Errorf("the stored %s opens with neither the current nor the previous passphrase: %w", column, err)
+		}
+		value, err := cg.sealKey(plain)
+		if err != nil {
+			return resealed, err
+		}
+		// Matched on the old value, as in SealStoredKeys.
+		result, err := cg.db.Exec(`UPDATE mtls_config SET `+column+` = ? WHERE id = 1 AND `+column+` = ?`, value, stored)
+		if err != nil {
+			return resealed, fmt.Errorf("failed to save the re-encrypted %s: %w", column, err)
+		}
+		if n, _ := result.RowsAffected(); n == 1 {
+			resealed++
+		}
+	}
+	if resealed > 0 {
+		cg.forgetKeyProtection()
+	}
+	return resealed, nil
 }

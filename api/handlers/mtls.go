@@ -41,6 +41,8 @@ type MTLSHandler struct {
 	// the only folder a data source's own static configuration file may be
 	// read from.
 	staticConfigRoot string
+	// revocation caches GET /api/mtls/revocation's answer for a moment.
+	revocation revocationCache
 }
 
 // NewMTLSHandler creates a new mTLS handler
@@ -53,6 +55,7 @@ func NewMTLSHandler(db *sql.DB) *MTLSHandler {
 
 // SetTraefikConfigPath sets the Traefik static config path
 func (h *MTLSHandler) SetTraefikConfigPath(path string) {
+	defer h.forgetRevocationStatus()
 	h.TraefikStaticConfigPath = path
 	if h.staticConfigRoot == "" {
 		h.staticConfigRoot = staticConfigRootFor(path)
@@ -97,6 +100,7 @@ func (h *MTLSHandler) GetConfig(w http.ResponseWriter, r *http.Request) {
 
 // EnableMTLS enables mTLS globally
 func (h *MTLSHandler) EnableMTLS(w http.ResponseWriter, r *http.Request) {
+	defer h.forgetRevocationStatus()
 	if err := h.CertGenerator.EnableMTLS(); err != nil {
 		ResponseWithErrorFor(w, r, http.StatusBadRequest, "mTLS could not be enabled.", err)
 		return
@@ -110,6 +114,7 @@ func (h *MTLSHandler) EnableMTLS(w http.ResponseWriter, r *http.Request) {
 
 // DisableMTLS disables mTLS globally
 func (h *MTLSHandler) DisableMTLS(w http.ResponseWriter, r *http.Request) {
+	defer h.forgetRevocationStatus()
 	if err := h.CertGenerator.DisableMTLS(); err != nil {
 		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to disable mTLS", err)
 		return
@@ -123,6 +128,7 @@ func (h *MTLSHandler) DisableMTLS(w http.ResponseWriter, r *http.Request) {
 
 // CreateCA creates a new Certificate Authority
 func (h *MTLSHandler) CreateCA(w http.ResponseWriter, r *http.Request) {
+	defer h.forgetRevocationStatus()
 	var req models.CreateCARequest
 	if err := httpjson.Decode(r, &req); err != nil {
 		ResponseWithErrorFor(w, r, http.StatusBadRequest, "The request body is not valid.", err)
@@ -142,6 +148,10 @@ func (h *MTLSHandler) CreateCA(w http.ResponseWriter, r *http.Request) {
 	}
 
 	newConfig, err := h.CertGenerator.GenerateCA(req, basePath)
+	if reason, ok := services.RefusalReason(err); ok {
+		ResponseWithErrorFor(w, r, http.StatusBadRequest, reason, err)
+		return
+	}
 	if errors.Is(err, services.ErrCAKeyPassphraseUnreadable) {
 		ResponseWithErrorFor(w, r, http.StatusConflict, caKeyPassphraseUnreadable, err)
 		return
@@ -163,6 +173,7 @@ func (h *MTLSHandler) CreateCA(w http.ResponseWriter, r *http.Request) {
 
 // DeleteCA deletes the CA and all client certificates
 func (h *MTLSHandler) DeleteCA(w http.ResponseWriter, r *http.Request) {
+	defer h.forgetRevocationStatus()
 	if err := h.CertGenerator.DeleteCA(); err != nil {
 		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "The certificate authority could not be deleted.", err)
 		return
@@ -195,6 +206,7 @@ func (h *MTLSHandler) GetClients(w http.ResponseWriter, r *http.Request) {
 
 // CreateClient creates a new client certificate
 func (h *MTLSHandler) CreateClient(w http.ResponseWriter, r *http.Request) {
+	defer h.forgetRevocationStatus()
 	var req models.CreateClientRequest
 	if err := httpjson.Decode(r, &req); err != nil {
 		ResponseWithErrorFor(w, r, http.StatusBadRequest, "The request body is not valid.", err)
@@ -202,6 +214,14 @@ func (h *MTLSHandler) CreateClient(w http.ResponseWriter, r *http.Request) {
 	}
 
 	client, err := h.CertGenerator.GenerateClientCert(req)
+	if reason, ok := services.RefusalReason(err); ok {
+		ResponseWithErrorFor(w, r, http.StatusBadRequest, reason, err)
+		return
+	}
+	if errors.Is(err, services.ErrClientNameTaken) {
+		ResponseWithErrorFor(w, r, http.StatusConflict, "A client certificate with this name already exists. Choose another name.", err)
+		return
+	}
 	if errors.Is(err, services.ErrCAKeyLocked) || errors.Is(err, services.ErrCAKeyPassphrase) {
 		ResponseWithErrorFor(w, r, http.StatusConflict, caKeyUnavailable, err)
 		return
@@ -290,6 +310,7 @@ func (h *MTLSHandler) DownloadClientP12(w http.ResponseWriter, r *http.Request) 
 // Traefik's API says at that moment, which is usually pending:
 // GET /api/mtls/revocation says when Traefik has loaded it.
 func (h *MTLSHandler) RevokeClient(w http.ResponseWriter, r *http.Request) {
+	defer h.forgetRevocationStatus()
 	id, ok := validParam(w, r, "id", "The client id")
 	if !ok {
 		return
@@ -358,6 +379,7 @@ func (h *MTLSHandler) GetCRL(w http.ResponseWriter, r *http.Request) {
 // RolloverCA replaces the CA that signs client certificates. The one it
 // replaces stays trusted for the overlap so its clients can be moved over.
 func (h *MTLSHandler) RolloverCA(w http.ResponseWriter, r *http.Request) {
+	defer h.forgetRevocationStatus()
 	var req models.RolloverCARequest
 	if err := httpjson.Decode(r, &req); err != nil {
 		ResponseWithErrorFor(w, r, http.StatusBadRequest, "The request body is not valid.", err)
@@ -368,7 +390,11 @@ func (h *MTLSHandler) RolloverCA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	config, err := h.CertGenerator.RolloverCA(req)
+	reason, refused := services.RefusalReason(err)
 	switch {
+	case refused:
+		ResponseWithErrorFor(w, r, http.StatusBadRequest, reason, err)
+		return
 	case errors.Is(err, services.ErrRolloverInProgress):
 		ResponseWithErrorFor(w, r, http.StatusConflict, "A rollover is already running. End its overlap before starting another.", err)
 		return
@@ -396,6 +422,7 @@ func (h *MTLSHandler) RolloverCA(w http.ResponseWriter, r *http.Request) {
 // the replaced CA by the fingerprint the page showed, so a confirmation made
 // before another rollover cannot end that later one's overlap.
 func (h *MTLSHandler) EndCAOverlap(w http.ResponseWriter, r *http.Request) {
+	defer h.forgetRevocationStatus()
 	var req struct {
 		PreviousCAFingerprint string `json:"previous_ca_fingerprint"`
 	}
@@ -431,6 +458,7 @@ const caKeyPassphraseUnreadable = "The passphrase file named in MTLS_CA_KEY_PASS
 
 // DeleteClient deletes a client certificate
 func (h *MTLSHandler) DeleteClient(w http.ResponseWriter, r *http.Request) {
+	defer h.forgetRevocationStatus()
 	id, ok := validParam(w, r, "id", "The client id")
 	if !ok {
 		return
@@ -454,6 +482,7 @@ func (h *MTLSHandler) DeleteClient(w http.ResponseWriter, r *http.Request) {
 
 // UpdateCertsBasePath updates the certificates base path
 func (h *MTLSHandler) UpdateCertsBasePath(w http.ResponseWriter, r *http.Request) {
+	defer h.forgetRevocationStatus()
 	var input struct {
 		CertsBasePath string `json:"certs_base_path" binding:"required"`
 	}
@@ -575,6 +604,7 @@ func (h *MTLSHandler) GetMiddlewareConfig(w http.ResponseWriter, r *http.Request
 
 // UpdateMiddlewareConfig updates the mTLS middleware configuration
 func (h *MTLSHandler) UpdateMiddlewareConfig(w http.ResponseWriter, r *http.Request) {
+	defer h.forgetRevocationStatus()
 	var input models.MTLSMiddlewareConfig
 	if err := httpjson.Decode(r, &input); err != nil {
 		ResponseWithErrorFor(w, r, http.StatusBadRequest, "The request body is not valid.", err)

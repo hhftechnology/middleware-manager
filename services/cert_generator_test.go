@@ -308,7 +308,7 @@ func TestCertGenerator_GenerateClientCert_NoCA(t *testing.T) {
 	req := models.CreateClientRequest{
 		Name:         "test-client",
 		ValidityDays: 365,
-		P12Password:  "testpassword",
+		P12Password:  "testpassword-long",
 	}
 
 	_, err := cg.GenerateClientCert(req)
@@ -464,7 +464,7 @@ func TestCertGenerator_ClientLifecycle(t *testing.T) {
 	// Create client
 	clientReq := models.CreateClientRequest{
 		Name:        "lifecycle-test-client",
-		P12Password: "password123",
+		P12Password: "password123-long",
 	}
 	client, err := cg.GenerateClientCert(clientReq)
 	if err != nil {
@@ -595,7 +595,7 @@ func TestCertGenerator_DeleteCA(t *testing.T) {
 	// Create a client
 	clientReq := models.CreateClientRequest{
 		Name:        "test-client",
-		P12Password: "password",
+		P12Password: "password-long-1",
 	}
 	_, err = cg.GenerateClientCert(clientReq)
 	if err != nil {
@@ -687,7 +687,7 @@ func TestCertGeneratorRefusesAnUnreadableCA(t *testing.T) {
 			if _, err := db.Exec(`UPDATE mtls_config SET ca_cert = ?, ca_key = ?, ca_subject = 'CN=test' WHERE id = 1`, tt.cert, tt.key); err != nil {
 				t.Fatalf("storing the CA: %v", err)
 			}
-			_, err := NewCertGenerator(db).GenerateClientCert(models.CreateClientRequest{Name: "client", P12Password: "password123"})
+			_, err := NewCertGenerator(db).GenerateClientCert(models.CreateClientRequest{Name: "client", P12Password: "password123-long"})
 			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 				t.Fatalf("GenerateClientCert() error = %v, want one naming %q", err, tt.wantErr)
 			}
@@ -712,7 +712,7 @@ func TestCertGeneratorDatabaseUnavailable(t *testing.T) {
 		{"disable", func(cg *CertGenerator) error { return cg.DisableMTLS() }, "failed to disable mTLS"},
 		{"delete CA", func(cg *CertGenerator) error { return cg.DeleteCA() }, "failed to begin transaction"},
 		{"issue a client", func(cg *CertGenerator) error {
-			_, err := cg.GenerateClientCert(models.CreateClientRequest{Name: "client", P12Password: "password123"})
+			_, err := cg.GenerateClientCert(models.CreateClientRequest{Name: "client", P12Password: "password123-long"})
 			return err
 		}, "failed to get CA from database"},
 		{"list clients", func(cg *CertGenerator) error { _, err := cg.GetClients(); return err }, "failed to query clients"},
