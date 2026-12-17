@@ -96,6 +96,21 @@ describe('Settings', () => {
         },
       },
     ])
+    expect(within(form).getByRole('checkbox', { name: /Remove the saved token/ })).not.toBeChecked()
+    expect(within(form).getByLabelText(/Bearer token/)).toBeEnabled()
+  })
+
+  it('keeps the removal asked for when saving fails', async () => {
+    const { user } = renderApp('/settings', {
+      'GET /api/datasource': twoSources,
+      'PUT /api/datasource/traefik': { status: 500, body: { message: 'The database is busy' } },
+    })
+    const form = await screen.findByRole('form', { name: 'Traefik connection' })
+    await user.click(within(form).getByRole('checkbox', { name: /Remove the saved token/ }))
+    await user.click(within(form).getByRole('button', { name: 'Save Traefik settings' }))
+    expect(await within(form).findByText(/The database is busy/)).toBeInTheDocument()
+    expect(within(form).getByRole('checkbox', { name: /Remove the saved token/ })).toBeChecked()
+    expect(within(form).getByLabelText(/Bearer token/)).toBeDisabled()
   })
 
   it('switches to the other source', async () => {

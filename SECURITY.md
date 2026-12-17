@@ -58,6 +58,11 @@ Deploy accordingly:
   or an SSO forward-auth middleware.
 - Treat anyone with network access to the port as an administrator of your
   Traefik configuration.
+- Data source credentials (basic auth or a bearer token) are sent only over
+  HTTPS, or over plain HTTP to loopback, a private address, `localhost` or a
+  single-label name such as the Docker service name `traefik:8080`. Use HTTPS
+  whenever this service reaches Traefik or Pangolin over a network you do not
+  control.
 
 What 5.1.0 does harden, so that exposure is survivable rather than catastrophic:
 
