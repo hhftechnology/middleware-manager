@@ -41,7 +41,10 @@ open port cannot hand out a certificate Traefik accepts.
 
 Wrong tokens are counted per client address: after five, each try waits twice
 as long as the last, from a second up to a minute, and is answered with 429.
-Successful sign-ins are logged with the address.
+Successful sign-ins are logged with the address. Behind a reverse proxy, list
+it in `TRUSTED_PROXIES` so each client is counted on its own; the client is
+read from the right of `X-Forwarded-For`, past the proxies listed, and the
+header is ignored on a connection from any other address.
 
 The service listens on `127.0.0.1` unless `LISTEN_ADDR` says otherwise; the
 Docker image sets `0.0.0.0` so its published port works.
@@ -72,11 +75,15 @@ Deploy accordingly:
   control.
 - A data source on a loopback, link-local or metadata address is refused at
   the moment of connecting, redirects included, unless
-  `ALLOW_LOCAL_DATA_SOURCES` is on.
+  `ALLOW_LOCAL_DATA_SOURCES` is on. Through a proxy, the request's own
+  destination is checked before it is sent; a name this host cannot resolve
+  is left to the proxy.
 - Client `.p12` passwords must be at least 12 characters. The root
   authority's key is not kept once it has signed the intermediate. To change
   the key passphrase, set the old one in `MTLS_CA_KEY_PASSPHRASE_PREVIOUS_FILE`
-  for one start.
+  and remove it only once the log says the keys were re-encrypted. If they
+  could not all be re-encrypted, keep it set and restart to try again: the
+  keys left still open only with the old passphrase.
 
 **Rolling back below 5.1.0 turns revocation off.** Older releases do not
 publish the revoked serial numbers, so Traefik accepts a revoked client

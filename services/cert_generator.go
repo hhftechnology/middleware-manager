@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -230,8 +231,8 @@ func (cg *CertGenerator) DeleteCA() error {
 	}
 	defer tx.Rollback()
 
-	var basePath sql.NullString
-	if err := tx.QueryRow(`SELECT certs_base_path FROM mtls_config WHERE id = 1`).Scan(&basePath); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	var basePath, retired sql.NullString
+	if err := tx.QueryRow(`SELECT certs_base_path, retired_certs_paths FROM mtls_config WHERE id = 1`).Scan(&basePath, &retired); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("failed to read the certificates folder: %w", err)
 	}
 
@@ -259,6 +260,7 @@ func (cg *CertGenerator) DeleteCA() error {
 			ca_cert_path = '',
 			ca_subject = '',
 			ca_expiry = NULL,
+			retired_certs_paths = '',
 			updated_at = ?
 		WHERE id = 1
 	`, time.Now())
@@ -272,12 +274,50 @@ func (cg *CertGenerator) DeleteCA() error {
 
 	// The database is what counts: a file that cannot be removed is reported
 	// and does not undo the delete.
-	if basePath.String != "" {
-		if err := cg.removeCAFiles(basePath.String); err != nil {
-			slog.Warn("the CA was deleted, but its files could not all be removed; remove the ca folder in the certificates folder so nothing still trusts it", "error", err)
+	// The folders the CA was moved out of still hold its trust files, so
+	// they are cleared too.
+	for _, folder := range append([]string{basePath.String}, splitRetiredPaths(retired.String)...) {
+		if folder == "" {
+			continue
+		}
+		if err := cg.removeCAFiles(folder); err != nil {
+			slog.Warn("the CA was deleted, but its files could not all be removed; remove the ca folder in this certificates folder so nothing still trusts it", "folder", folder, "error", err)
 		}
 	}
 	return nil
+}
+
+// maxRetiredPaths caps how many earlier certificates folders are remembered.
+const maxRetiredPaths = 16
+
+// splitRetiredPaths reads the retired_certs_paths column.
+func splitRetiredPaths(value string) []string {
+	var paths []string
+	for _, line := range strings.Split(value, "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			paths = append(paths, line)
+		}
+	}
+	return paths
+}
+
+// withRetiredPath adds old to the remembered folders and drops current, the
+// folder now in use, so a move back to an earlier folder does not mark it
+// for removal. The oldest are dropped past maxRetiredPaths.
+func withRetiredPath(value, old, current string) string {
+	var kept []string
+	for _, path := range splitRetiredPaths(value) {
+		if path != old && path != current {
+			kept = append(kept, path)
+		}
+	}
+	if old != "" && old != current {
+		kept = append(kept, old)
+	}
+	if len(kept) > maxRetiredPaths {
+		kept = kept[len(kept)-maxRetiredPaths:]
+	}
+	return strings.Join(kept, "\n")
 }
 
 // removeCAFiles removes the CA bundles and the CRLs from a certificates
@@ -324,8 +364,13 @@ func isCAFileName(name string) bool {
 	case "ca.crt", crlFileName, previousCRLFileName:
 		return true
 	}
-	return strings.HasPrefix(name, "ca-") && strings.HasSuffix(name, ".crt")
+	return generatedBundleName.MatchString(name)
 }
+
+// generatedBundleName matches the content-addressed bundle names
+// caBundleName gives: ca- and sixteen hex digits. A file an operator put in
+// the folder, such as ca-backup.crt, is not one and is left alone.
+var generatedBundleName = regexp.MustCompile(`^ca-[0-9a-f]{16}\.crt$`)
 
 // GetClients retrieves all client certificates
 func (cg *CertGenerator) GetClients() ([]models.MTLSClient, error) {
@@ -635,21 +680,29 @@ func (cg *CertGenerator) UpdateCertsBasePath(ctx context.Context, basePath strin
 	if err != nil {
 		return "", err
 	}
+	// Held from the start, so a CA cannot be made between the check below
+	// and the write that assumes there is none.
+	cg.mu.Lock()
+	defer cg.mu.Unlock()
 	config, err := cg.GetConfig()
 	if err != nil {
 		return "", err
 	}
 	if !config.HasCA {
-		if _, err := cg.db.ExecContext(ctx, `
-			UPDATE mtls_config SET certs_base_path = ?, updated_at = ? WHERE id = 1
-		`, dir, time.Now()); err != nil {
+		// Matched on there still being no CA, for a CA made by another
+		// process on the same database.
+		result, err := cg.db.ExecContext(ctx, `
+			UPDATE mtls_config SET certs_base_path = ?, updated_at = ? WHERE id = 1 AND COALESCE(ca_cert, '') = ''
+		`, dir, time.Now())
+		if err != nil {
 			return "", fmt.Errorf("failed to update certs base path: %w", err)
+		}
+		if n, _ := result.RowsAffected(); n == 0 {
+			return "", errors.New("a certificate authority was created while the folder was being changed; try again")
 		}
 		return dir, nil
 	}
 
-	cg.mu.Lock()
-	defer cg.mu.Unlock()
 	state, err := loadCAState(cg.db)
 	if err != nil {
 		return "", err
@@ -671,30 +724,49 @@ func (cg *CertGenerator) UpdateCertsBasePath(ctx context.Context, basePath strin
 	}
 	// The ca folders are compared, not the folders above them: a new folder
 	// whose ca is a link to the old one holds the very lists just written.
-	moved := true
-	if old, err := cg.certsDir(state.basePath); state.basePath == "" || err != nil || sameDir(filepath.Join(old, "ca"), filepath.Join(dir, "ca")) {
-		moved = false
-	}
+	// Only a folder known to be the same is spared: one that cannot be
+	// compared is treated as different.
+	same := state.basePath != "" && sameDir(filepath.Join(state.basePath, "ca"), filepath.Join(dir, "ca"))
+	// The old folder is touched only when it is still inside the
+	// certificates root; the new one always is.
+	_, oldErr := cg.certsDir(state.basePath)
+	oldUsable := state.basePath != "" && oldErr == nil && !same
 	if err := cg.refreshCRLLocked(); err != nil {
 		slog.Warn("the mTLS certificate revocation list could not be written under the new folder", "error", err)
 		// A list that was already in the new folder was not written by this
 		// move and may miss revocations, so it is removed rather than left
 		// looking current to a reader switched to this folder.
-		if moved {
+		if !same {
 			if err := cg.retireCRLFiles(dir); err != nil {
 				slog.Warn("an old revocation list in the new certificates folder could not be removed; remove crl.pem and crl-previous.pem there", "error", err)
 			}
 		}
 	}
-	// The CRLs left in the old folder would stop changing while still
-	// looking valid, so anything still reading them would miss every later
-	// revocation. They are removed, and such a reader finds no list at all.
-	if moved {
+	if oldUsable {
+		// The CRLs left in the old folder would stop changing while still
+		// looking valid, so anything still reading them would miss every
+		// later revocation. They are removed, and such a reader finds no
+		// list at all.
 		if err := cg.retireCRLFiles(state.basePath); err != nil {
 			slog.Warn("the revocation lists in the old certificates folder could not be removed; remove crl.pem and crl-previous.pem there", "error", err)
 		}
+		// Its trust files are left, since something may still read them,
+		// and the folder is remembered so deleting the CA removes them.
+		if err := cg.rememberRetiredPath(ctx, state.basePath, dir); err != nil {
+			slog.Warn("the old certificates folder could not be remembered; if the CA is deleted later, remove the ca folder there by hand", "folder", state.basePath, "error", err)
+		}
 	}
 	return dir, nil
+}
+
+// rememberRetiredPath records old as a folder the CA was moved out of.
+func (cg *CertGenerator) rememberRetiredPath(ctx context.Context, old, current string) error {
+	var retired sql.NullString
+	if err := cg.db.QueryRowContext(ctx, `SELECT retired_certs_paths FROM mtls_config WHERE id = 1`).Scan(&retired); err != nil {
+		return err
+	}
+	_, err := cg.db.ExecContext(ctx, `UPDATE mtls_config SET retired_certs_paths = ? WHERE id = 1`, withRetiredPath(retired.String, old, current))
+	return err
 }
 
 // GetMiddlewareConfig retrieves the mTLS middleware plugin configuration

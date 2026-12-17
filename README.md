@@ -745,10 +745,11 @@ Keeping certificates safe:
 | `MTLS_CERTS_ROOT` | `/etc/traefik` | The only folder certificate files may be written under. |
 | `MTLS_CA_KEY_PASSPHRASE_FILE` | unset | A file holding the passphrase that encrypts the mutual TLS authority's private keys, such as a Docker secret. A trailing newline is ignored. Takes precedence over `MTLS_CA_KEY_PASSPHRASE`. |
 | `MTLS_CA_KEY_PASSPHRASE` | unset | The same passphrase, given directly. |
-| `MTLS_CA_KEY_PASSPHRASE_PREVIOUS_FILE` / `MTLS_CA_KEY_PASSPHRASE_PREVIOUS` | unset | To change the passphrase: the old one, so keys it encrypted are encrypted again with the new one at start. Remove it once the service has started. |
+| `MTLS_CA_KEY_PASSPHRASE_PREVIOUS_FILE` / `MTLS_CA_KEY_PASSPHRASE_PREVIOUS` | unset | To change the passphrase: the old one, so keys it encrypted are encrypted again with the new one at start. Remove it only once the log says the keys were re-encrypted. If the log reports that they could not all be re-encrypted, keep it set, fix the cause and restart to try again. |
 | `DB_PATH` | `/data/middleware.db` | The SQLite database. Back it up: it holds every setting and your certificate authority. |
 | `CONFIG_DIR` | `/app/config` | Holds `config.json` and the templates files you keep. |
 | `PORT` | `3456` | The port the API and interface listen on. |
+| `TRUSTED_PROXIES` | unset | Comma-separated addresses or CIDR ranges of reverse proxies in front of Middleware Manager. Their `X-Forwarded-For` header names the client for the limit on wrong admin tokens; it is ignored from any other address. |
 | `LISTEN_ADDR` | `127.0.0.1` (`0.0.0.0` in the Docker image) | The address the API and interface listen on. Set `0.0.0.0` to reach a binary run directly from other machines. |
 | `UI_PATH` | `/app/ui/dist` | The built interface. |
 | `ADMIN_TOKEN` | empty | Protects the web UI and the API. The UI asks for it once per browser session, and a script sends it as `Authorization: Bearer <token>`. At least 16 characters and different from `PROVIDER_TOKEN`, or the service does not start. Without it the API is open, and certificate authority changes, certificate downloads and the revocation check are refused. After five wrong tokens from one address, further tries wait and answer 429. |

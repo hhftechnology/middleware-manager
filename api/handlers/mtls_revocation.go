@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -50,14 +51,15 @@ const RevocationNone = "none"
 
 // The answers GET /api/mtls/revocation gives, one per state.
 const (
-	revocationNoneMessage      = "No certificate is revoked."
-	revocationRecordedMessage  = "Traefik keeps accepting revoked certificates: its static configuration does not load " + services.RevocationPluginModule + " " + services.RevocationPluginVersion + " or later, the only mtlswhitelist build that refuses them."
-	revocationEnforcedMessage  = "Traefik refuses every revoked certificate on the instances checked: each mtlswhitelist middleware they run lists them. A Traefik that is not a data source here is not checked: "
-	revocationPendingMessage   = "Traefik has not loaded every revocation yet. It usually does within a few seconds of the next configuration refresh."
-	revocationNoMiddleware     = "Traefik runs no mtlswhitelist middleware, so nothing refuses revoked certificates yet. Turn on mutual TLS for a resource. If it is on already, check that Traefik's static configuration loads the plugin under the key mtlswhitelist in experimental.plugins: a middleware is found only under that name."
-	revocationFailingMessage   = "Traefik reports these mtlswhitelist middlewares as not working, so they refuse nothing: "
-	revocationRestartMessage   = "Traefik started before its static configuration last changed, so it may still run an older mtlswhitelist build that ignores revocations. Restart Traefik so it loads " + services.RevocationPluginModule + " " + services.RevocationPluginVersion + "."
-	revocationUncheckedMessage = "Traefik's API could not be read, so it is not known whether Traefik has loaded the revocations. Check the Traefik data source."
+	revocationNoneMessage          = "No certificate is revoked."
+	revocationRecordedMessage      = "Traefik keeps accepting revoked certificates: its static configuration does not load " + services.RevocationPluginModule + " " + services.RevocationPluginVersion + " or later, the only mtlswhitelist build that refuses them."
+	revocationEnforcedMessage      = "Traefik refuses every revoked certificate on the instances checked: each mtlswhitelist middleware they run lists them. A Traefik that is not a data source here is not checked: "
+	revocationPendingMessage       = "Traefik has not loaded every revocation yet. It usually does within a few seconds of the next configuration refresh."
+	revocationNoMiddleware         = "Traefik runs no mtlswhitelist middleware, so nothing refuses revoked certificates yet. Turn on mutual TLS for a resource. If it is on already, check that Traefik's static configuration loads the plugin under the key mtlswhitelist in experimental.plugins: a middleware is found only under that name."
+	revocationFailingMessage       = "Traefik reports these mtlswhitelist middlewares as not working, so they refuse nothing: "
+	revocationRestartMessage       = "Traefik started before its static configuration last changed, so it may still run an older mtlswhitelist build that ignores revocations. Restart Traefik so it loads " + services.RevocationPluginModule + " " + services.RevocationPluginVersion + "."
+	revocationConfigChangedMessage = "Traefik's static configuration changed while it was being checked, so it is not known which mtlswhitelist build Traefik runs. Check again in a few seconds."
+	revocationUncheckedMessage     = "Traefik's API could not be read, so it is not known whether Traefik has loaded the revocations. Check the Traefik data source."
 	// revocationRecordedOnMessage names the Traefik instances whose own
 	// static configuration loads no build that refuses revoked certificates.
 	revocationRecordedOnMessage = "These Traefik instances keep accepting revoked certificates: their static configuration does not load " + services.RevocationPluginModule + " " + services.RevocationPluginVersion + " or later: "
@@ -82,11 +84,16 @@ const revocationStatusTTL = 3 * time.Second
 // revocationCache holds the last answer and lets requests that arrive while
 // one is being worked out share it.
 type revocationCache struct {
-	mu      sync.Mutex
-	answer  RevocationStatus
-	at      time.Time
-	valid   bool
-	flights singleflight.Group
+	mu     sync.Mutex
+	answer RevocationStatus
+	at     time.Time
+	valid  bool
+	// generation counts the changes that made an answer wrong. An answer
+	// worked out before a change is neither kept nor shared after it, so a
+	// revocation is never reported as refused from a check that ran before
+	// it was recorded.
+	generation uint64
+	flights    singleflight.Group
 }
 
 // cachedRevocationStatus answers from the last status when it is recent and
@@ -99,15 +106,21 @@ func (h *MTLSHandler) cachedRevocationStatus(ctx context.Context) RevocationStat
 		c.mu.Unlock()
 		return answer
 	}
+	generation := c.generation
 	c.mu.Unlock()
 
 	// Detached from the request that happens to start the work, so one
 	// caller going away does not fail the others waiting on the same answer.
+	// The key carries the generation, so a request that arrives after a
+	// change starts its own check rather than joining one begun before it.
 	work := context.WithoutCancel(ctx)
-	value, _, _ := c.flights.Do("status", func() (any, error) {
+	key := "status-" + strconv.FormatUint(generation, 10)
+	value, _, _ := c.flights.Do(key, func() (any, error) {
 		answer := h.revocationStatus(work)
 		c.mu.Lock()
-		c.answer, c.at, c.valid = answer, time.Now(), true
+		if c.generation == generation {
+			c.answer, c.at, c.valid = answer, time.Now(), true
+		}
 		c.mu.Unlock()
 		return answer, nil
 	})
@@ -115,10 +128,13 @@ func (h *MTLSHandler) cachedRevocationStatus(ctx context.Context) RevocationStat
 }
 
 // forgetRevocationStatus drops the cached answer, after a change that makes
-// it wrong: a revocation, a new authority or a deleted one.
+// it wrong: a revocation, a new authority or a deleted one. A check already
+// under way may still answer the requests that joined it, but its answer is
+// not kept for later ones.
 func (h *MTLSHandler) forgetRevocationStatus() {
 	h.revocation.mu.Lock()
 	h.revocation.valid = false
+	h.revocation.generation++
 	h.revocation.mu.Unlock()
 }
 
@@ -187,6 +203,16 @@ func (h *MTLSHandler) revocationStatus(ctx context.Context) RevocationStatus {
 		}
 		status.State, status.Message = state, message
 		return status
+	}
+	// Each static configuration is read again now that Traefik has
+	// answered. A file replaced, and Traefik restarted on it, while the API
+	// was read would otherwise be judged by the file read before: the start
+	// times would match each other and the earlier file, and an older build
+	// that echoes the serials would pass for one that refuses them.
+	for i, instance := range instances {
+		if again := h.pluginBuildOf(instance, len(instances)); !again.same(builds[i]) {
+			return pendAll(services.RevocationPending, revocationConfigChangedMessage)
+		}
 	}
 	// A Traefik whose static configuration is not known may run any build,
 	// and an older build echoes the serials while refusing none.
@@ -293,6 +319,11 @@ type pluginBuild struct {
 	ready bool
 	// changed is when the file last changed.
 	changed time.Time
+}
+
+// same reports whether two readings of a static configuration agree.
+func (b pluginBuild) same(other pluginBuild) bool {
+	return b.known == other.known && b.ready == other.ready && b.changed.Equal(other.changed)
 }
 
 // pluginBuildOf reads the static configuration one Traefik loads. A data

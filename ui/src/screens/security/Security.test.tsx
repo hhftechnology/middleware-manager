@@ -363,6 +363,13 @@ describe('Security: mutual TLS', () => {
     await user.clear(name)
     await user.type(name, 'laptop')
     expect(create).toBeDisabled()
+    // Six emoji are twelve UTF-16 units but six characters to the server.
+    const password = within(form).getByLabelText('File password')
+    await user.clear(password)
+    await user.click(password)
+    await user.paste('\u{1F600}'.repeat(6))
+    expect(within(form).getByText('Use at least 12 characters.')).toBeInTheDocument()
+    expect(create).toBeDisabled()
     expect(server.writes()).toEqual([])
   })
 

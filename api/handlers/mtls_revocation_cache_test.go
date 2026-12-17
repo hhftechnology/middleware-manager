@@ -79,3 +79,77 @@ func TestRevocationStatusIsSharedAndReused(t *testing.T) {
 		t.Errorf("the answer was reused after a change")
 	}
 }
+
+// gatedTraefik holds its first middleware answer until released, so a test
+// can make a change while a check is under way.
+type gatedTraefik struct {
+	calls   atomic.Int32
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (g *gatedTraefik) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/api/version" {
+		_, _ = w.Write([]byte(`{"Version":"3.6.12","startDate":"2026-01-01T00:00:00Z"}`))
+		return
+	}
+	if r.URL.Path == "/api/http/middlewares" {
+		if g.calls.Add(1) == 1 {
+			close(g.entered)
+			<-g.release
+		}
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write([]byte(`[]`))
+}
+
+func TestACheckBegunBeforeAChangeIsNotKept(t *testing.T) {
+	root := t.TempDir()
+	handler, db := newMTLSHandlerIn(t, root)
+	testutil.MustExec(t, db, `UPDATE mtls_config SET certs_base_path = ? WHERE id = 1`, root)
+	wantStatus(t, call(t, handler.CreateCA, http.MethodPost, "/api/mtls/ca", `{"common_name":"Test CA","validity_days":2}`, nil), http.StatusCreated)
+	client := wantStatus(t, call(t, handler.CreateClient, http.MethodPost, "/api/mtls/clients", `{"name":"laptop","p12_password":"secret-passphrase","validity_days":1}`, nil), http.StatusCreated)
+	id, _ := client["id"].(string)
+	wantStatus(t, call(t, handler.RevokeClient, http.MethodPut, "/api/mtls/clients/"+id+"/revoke", "", params("id", id)), http.StatusOK)
+
+	traefik := &gatedTraefik{entered: make(chan struct{}), release: make(chan struct{})}
+	server := httptest.NewServer(traefik)
+	t.Cleanup(server.Close)
+	handler.Client = server.Client()
+	handler.Sources = fakeSources{
+		active:  models.DataSourceConfig{Type: models.TraefikAPI, URL: server.URL},
+		sources: map[string]models.DataSourceConfig{"traefik": {Type: models.TraefikAPI, URL: server.URL}},
+	}
+	handler.forgetRevocationStatus()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		call(t, handler.GetRevocationStatus, http.MethodGet, "/api/mtls/revocation", "", nil)
+	}()
+	<-traefik.entered
+
+	// A change lands while the first check waits on Traefik. A request made
+	// after it starts its own check rather than joining the older one.
+	handler.forgetRevocationStatus()
+	call(t, handler.GetRevocationStatus, http.MethodGet, "/api/mtls/revocation", "", nil)
+	if got := traefik.calls.Load(); got != 2 {
+		t.Fatalf("Traefik was asked %d times, want a second check after the change", got)
+	}
+	close(traefik.release)
+	<-done
+
+	// The older check finished last, but its answer was not kept: the second
+	// check's answer is the one reused.
+	before := traefik.calls.Load()
+	handler.revocation.mu.Lock()
+	valid := handler.revocation.valid
+	handler.revocation.mu.Unlock()
+	if !valid {
+		t.Fatalf("the check made after the change was not kept")
+	}
+	call(t, handler.GetRevocationStatus, http.MethodGet, "/api/mtls/revocation", "", nil)
+	if traefik.calls.Load() != before {
+		t.Errorf("the answer kept after the change was not reused")
+	}
+}
