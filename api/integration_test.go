@@ -273,6 +273,7 @@ func walk() []call {
 		{route: "GET /api/mtls/plugin/check", path: "/api/mtls/plugin/check", want: ok},
 		{route: "PUT /api/mtls/disable", path: "/api/mtls/disable", want: ok},
 		{route: "DELETE /api/mtls/ca", path: "/api/mtls/ca", want: ok},
+		{route: "POST /api/mtls/ca/cleanup", path: "/api/mtls/ca/cleanup", want: ok},
 
 		{route: "GET /api/plugins/catalogue", path: "/api/plugins/catalogue", want: ok, keep: catalogueHas("rewritebody", "geoblock")},
 		{route: "GET /api/plugins/configpath", path: "/api/plugins/configpath", want: ok},

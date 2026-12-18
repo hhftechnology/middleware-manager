@@ -267,6 +267,44 @@ func TestMTLSHandler_DeleteCAThatLeavesFiles(t *testing.T) {
 	}
 }
 
+func TestMTLSHandler_CleanupCAFiles(t *testing.T) {
+	root := t.TempDir()
+	handler, db := newMTLSHandlerIn(t, root)
+	testutil.MustExec(t, db, `UPDATE mtls_config SET certs_base_path = ? WHERE id = 1`, root)
+	wantStatus(t, call(t, handler.CreateCA, http.MethodPost, "/api/mtls/ca", `{"common_name":"Test CA","validity_days":1}`, nil), http.StatusCreated)
+	// A ca folder that is a file cannot be read, so the delete leaves the
+	// folder listed for a cleanup.
+	caDir := filepath.Join(root, "ca")
+	if err := os.RemoveAll(caDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(caDir, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := wantStatus(t, call(t, handler.DeleteCA, http.MethodDelete, "/api/mtls/ca", "", nil), http.StatusOK)
+	if warning, _ := got["warning"].(string); !strings.Contains(warning, "Remove leftover files") {
+		t.Errorf("warning = %q, want it to point to the cleanup", warning)
+	}
+	got = wantStatus(t, call(t, handler.CleanupCAFiles, http.MethodPost, "/api/mtls/ca/cleanup", "", nil), http.StatusOK)
+	if folders, _ := got["folders_left"].([]interface{}); len(folders) != 1 || folders[0] != root {
+		t.Errorf("folders_left = %v, want [%s]", got["folders_left"], root)
+	}
+	if err := os.Remove(caDir); err != nil {
+		t.Fatal(err)
+	}
+	got = wantStatus(t, call(t, handler.CleanupCAFiles, http.MethodPost, "/api/mtls/ca/cleanup", "", nil), http.StatusOK)
+	if _, ok := got["warning"]; ok {
+		t.Errorf("cleanup answer = %v, want no warning", got)
+	}
+	config, err := handler.CertGenerator.GetConfig()
+	if err != nil || len(config.CAFilesLeft) != 0 {
+		t.Errorf("folders left after the cleanup = %v, %v", config, err)
+	}
+
+	testutil.MustExec(t, db, `ALTER TABLE mtls_config RENAME COLUMN ca_files_left TO gone`)
+	wantStatus(t, call(t, handler.CleanupCAFiles, http.MethodPost, "/api/mtls/ca/cleanup", "", nil), http.StatusInternalServerError)
+}
+
 func TestCAFilesLeftWarningWithNoFolders(t *testing.T) {
 	if got := caFilesLeftWarning(nil); !strings.Contains(got, "could not be saved") {
 		t.Errorf("caFilesLeftWarning(nil) = %q", got)

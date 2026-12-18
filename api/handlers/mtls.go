@@ -135,19 +135,9 @@ func (h *MTLSHandler) CreateCA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Get current config for base path
-	config, err := h.CertGenerator.GetConfig()
-	if err != nil {
-		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to get mTLS configuration", err)
-		return
-	}
-
-	basePath := config.CertsBasePath
-	if basePath == "" {
-		basePath = "/etc/traefik/certs"
-	}
-
-	newConfig, err := h.CertGenerator.GenerateCA(req, basePath)
+	// The folder is read when the CA is saved, so a folder change saved
+	// while the keys were being made is kept.
+	newConfig, err := h.CertGenerator.CreateCA(req)
 	if reason, ok := services.RefusalReason(err); ok {
 		ResponseWithErrorFor(w, r, http.StatusBadRequest, reason, err)
 		return
@@ -158,6 +148,10 @@ func (h *MTLSHandler) CreateCA(w http.ResponseWriter, r *http.Request) {
 	}
 	if errors.Is(err, services.ErrCertsPathRefused) {
 		ResponseWithErrorFor(w, r, http.StatusBadRequest, certsPathRefused, err)
+		return
+	}
+	if errors.Is(err, services.ErrCertsFolderChanged) {
+		ResponseWithErrorFor(w, r, http.StatusConflict, "The certificates folder changed while the certificate authority was being made. Try again.", err)
 		return
 	}
 	if err != nil {
@@ -174,26 +168,39 @@ func (h *MTLSHandler) CreateCA(w http.ResponseWriter, r *http.Request) {
 // DeleteCA deletes the CA and all client certificates
 func (h *MTLSHandler) DeleteCA(w http.ResponseWriter, r *http.Request) {
 	defer h.forgetRevocationStatus()
-	if err := h.CertGenerator.DeleteCA(); err != nil {
-		// The CA is gone, but some of its trust files may not be: the
-		// operator is told which folders to clear so nothing still trusts it.
-		var left *services.CAFilesLeftError
-		if errors.As(err, &left) {
-			slog.Warn("the CA was deleted, but some of its files are left", "error", err)
-			httpjson.Write(w, http.StatusOK, map[string]interface{}{
-				"message":      "CA and all client certificates deleted successfully",
-				"warning":      caFilesLeftWarning(left.Folders),
-				"folders_left": left.Folders,
-			})
-			return
-		}
-		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "The certificate authority could not be deleted.", err)
+	h.answerFilesLeft(w, r, h.CertGenerator.DeleteCA(),
+		"CA and all client certificates deleted successfully",
+		"The certificate authority could not be deleted.")
+}
+
+// CleanupCAFiles tries again to remove the files of deleted CAs that a
+// delete left. It changes no CA or client.
+func (h *MTLSHandler) CleanupCAFiles(w http.ResponseWriter, r *http.Request) {
+	h.answerFilesLeft(w, r, h.CertGenerator.CleanupCAFiles(),
+		"The leftover CA files were removed",
+		"The leftover CA files could not be removed.")
+}
+
+// answerFilesLeft answers a delete or a cleanup. When some files of a
+// deleted CA are still on disk, the change itself still succeeded: the
+// operator is told which folders still hold them so nothing keeps trusting
+// the CA.
+func (h *MTLSHandler) answerFilesLeft(w http.ResponseWriter, r *http.Request, err error, message, failure string) {
+	var left *services.CAFilesLeftError
+	if errors.As(err, &left) {
+		slog.Warn("files of a deleted CA are left", "error", err)
+		httpjson.Write(w, http.StatusOK, map[string]interface{}{
+			"message":      message,
+			"warning":      caFilesLeftWarning(left.Folders),
+			"folders_left": left.Folders,
+		})
 		return
 	}
-
-	httpjson.Write(w, http.StatusOK, map[string]interface{}{
-		"message": "CA and all client certificates deleted successfully",
-	})
+	if err != nil {
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, failure, err)
+		return
+	}
+	httpjson.Write(w, http.StatusOK, map[string]interface{}{"message": message})
 }
 
 // caFilesLeftWarning says which certificates folders still hold files of a
@@ -202,7 +209,7 @@ func caFilesLeftWarning(folders []string) string {
 	if len(folders) == 0 {
 		return "The certificate authority was deleted, but the list of folders still to clean could not be saved. Remove the CA files in the ca folder of each certificates folder it used."
 	}
-	return "The certificate authority was deleted, but some of its files could not be removed. Remove the CA files in the ca folder of: " + strings.Join(folders, ", ")
+	return "Some files of the deleted certificate authority could not be removed. Remove them from the ca folder of: " + strings.Join(folders, ", ") + ". Folders inside the certificates root stay listed on the Mutual TLS tab, where Remove leftover files tries them again."
 }
 
 // GetClients returns all client certificates

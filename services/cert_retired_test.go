@@ -144,7 +144,12 @@ func TestAMoveSavesTheFolderItLeftWithTheNewFolder(t *testing.T) {
 // changed after the CA was saved: the old folder may not be touched, but a
 // stale list in the new folder is still removed.
 func TestMovingFromAFolderOutsideTheRootStillCleansTheNewOne(t *testing.T) {
-	cg, db, _ := newCA(t, "a long passphrase")
+	cg, db, base := newCA(t, "a long passphrase")
+	// A list this CA signed, so one it owns, kept before signing is stopped.
+	ownList, err := os.ReadFile(filepath.Join(base, "ca", crlFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
 	cg.SetKeyPassphrase(nil)
 	outside := t.TempDir()
 	outsideList := filepath.Join(outside, "ca", crlFileName)
@@ -165,7 +170,7 @@ func TestMovingFromAFolderOutsideTheRootStillCleansTheNewOne(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(staleList), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(staleList, []byte("stale"), 0o600); err != nil {
+	if err := os.WriteFile(staleList, ownList, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := cg.UpdateCertsBasePath(context.Background(), "dest"); err != nil {
@@ -195,6 +200,9 @@ func TestMovingFromAFolderOutsideTheRootStillCleansTheNewOne(t *testing.T) {
 		t.Errorf("deleting the CA touched a file outside the certificates root: %v", err)
 	}
 	if err := db.QueryRow(`SELECT retired_certs_paths FROM mtls_config WHERE id = 1`).Scan(&retired); err != nil || retired != "" {
-		t.Errorf("folders still to clean after the delete = %q, %v, want none", retired, err)
+		t.Errorf("folders moved out of after the delete = %q, %v, want none", retired, err)
+	}
+	if left := mustQuery(t, db, `SELECT ca_files_left FROM mtls_config WHERE id = 1`); left != "" {
+		t.Errorf("folders still to clean after the delete = %q, want none", left)
 	}
 }

@@ -169,7 +169,7 @@ func TestNoAdminToken(t *testing.T) {
 	}
 	for _, route := range []string{
 		"POST /api/mtls/ca", "DELETE /api/mtls/ca", "POST /api/mtls/clients", "GET /api/mtls/clients/x/download",
-		"PUT /api/mtls/clients/x/revoke", "DELETE /api/mtls/clients/x", "POST /api/mtls/ca/rollover", "POST /api/mtls/ca/end-overlap",
+		"PUT /api/mtls/clients/x/revoke", "DELETE /api/mtls/clients/x", "POST /api/mtls/ca/rollover", "POST /api/mtls/ca/end-overlap", "POST /api/mtls/ca/cleanup",
 		"PUT /api/mtls/enable", "PUT /api/mtls/config/path", "PUT /api/mtls/middleware/config",
 		"GET /api/mtls/revocation",
 	} {

@@ -49,6 +49,7 @@ var wantRoutes = []route{
 	{"GET", "/api/mtls/revocation"},
 	{"POST", "/api/mtls/ca/rollover"},
 	{"POST", "/api/mtls/ca/end-overlap"},
+	{"POST", "/api/mtls/ca/cleanup"},
 	{"GET", "/api/mtls/clients/{id}/download"},
 	{"GET", "/api/mtls/config"},
 	{"GET", "/api/mtls/middleware/config"},

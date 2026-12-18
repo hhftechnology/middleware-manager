@@ -256,12 +256,52 @@ function ExistingAuthority({ config }: { config: MTLSConfig }) {
   )
 }
 
+/**
+ * Folders that still hold files of a deleted authority. Shown with or without
+ * a current authority, because the folders matter most after a delete.
+ */
+function LeftoverFiles({ folders }: { folders: string[] }) {
+  const cleanup = useChange(() => mtlsApi.cleanupCAFiles(), {
+    invalidate,
+    success: (_args, result) => result.warning || 'The leftover CA files were removed',
+  })
+  return (
+    <Banner type="warning" title="Files of a deleted certificate authority are left">
+      <div className="flex flex-col gap-2">
+        <span>These folders still hold its files:</span>
+        <ul aria-label="Folders with leftover files" className="flex flex-col gap-1 font-mono">
+          {folders.map((folder) => (
+            <li key={folder}>{folder}</li>
+          ))}
+        </ul>
+        <span>Only files that belong to the deleted authority are removed. The current one is never touched.</span>
+        <div>
+          <Button
+            appearance="secondary"
+            size="small"
+            disabled={cleanup.isPending}
+            onClick={() => cleanup.mutate(undefined)}
+          >
+            Remove leftover files
+          </Button>
+        </div>
+        <ChangeError error={cleanup.error} />
+      </div>
+    </Banner>
+  )
+}
+
 /** The certificate authority that signs client certificates: made here, or shown with its details. */
 export function CertificateAuthority({ config }: { config: MTLSConfig }) {
   return (
     <ContentBlock headingLevel={2}>
       <ContentBlock.Header icon={BadgeCheck}>Certificate authority</ContentBlock.Header>
       <ContentBlock.Content>
+        {config.ca_files_left?.length ? (
+          <div className="mb-4">
+            <LeftoverFiles folders={config.ca_files_left} />
+          </div>
+        ) : null}
         {config.has_ca ? (
           <ExistingAuthority config={config} />
         ) : (

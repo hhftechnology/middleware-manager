@@ -154,7 +154,7 @@ func TestMovingTheCertificatesRetiresTheOldCRL(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(stuck, "inside"), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if err := cg.retireCRLFiles(dir); err == nil {
+	if err := cg.retireCRLFiles(dir, currentIdentity(t, cg)); err == nil {
 		t.Error("retireCRLFiles() with a folder in the list's place = nil, want an error")
 	}
 	next, err := cg.UpdateCertsBasePath(context.Background(), "again")
@@ -196,10 +196,10 @@ func TestMovingTheCertificatesRetiresTheOldCRL(t *testing.T) {
 	}
 	// A folder outside the certificates root is refused, and one with no
 	// CRL is not an error.
-	if err := cg.retireCRLFiles("/elsewhere"); !errors.Is(err, ErrCertsPathRefused) {
+	if err := cg.retireCRLFiles("/elsewhere", currentIdentity(t, cg)); !errors.Is(err, ErrCertsPathRefused) {
 		t.Errorf("retireCRLFiles() outside the root = %v, want ErrCertsPathRefused", err)
 	}
-	if err := cg.retireCRLFiles(base); err != nil {
+	if err := cg.retireCRLFiles(base, currentIdentity(t, cg)); err != nil {
 		t.Errorf("retireCRLFiles() with nothing there = %v", err)
 	}
 }
@@ -207,9 +207,14 @@ func TestMovingTheCertificatesRetiresTheOldCRL(t *testing.T) {
 // TestMovingWhenSigningFailsLeavesNoOldList pins that a move whose list
 // cannot be signed leaves no list in the new folder that it did not write,
 // so a reader switched there finds none rather than an old one that looks
-// current.
+// current. Only a list this authority signed counts as its own; a file it
+// did not sign is left alone.
 func TestMovingWhenSigningFailsLeavesNoOldList(t *testing.T) {
-	cg, _, _ := newCA(t, "a long passphrase")
+	cg, _, base := newCA(t, "a long passphrase")
+	ownList, err := os.ReadFile(filepath.Join(base, "ca", crlFileName))
+	if err != nil {
+		t.Fatal(err)
+	}
 	cg.SetKeyPassphrase(nil)
 	stale, err := cg.certsDir("stale")
 	if err != nil {
@@ -219,7 +224,11 @@ func TestMovingWhenSigningFailsLeavesNoOldList(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(oldList), 0o750); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(oldList, []byte("an old list"), 0o600); err != nil {
+	if err := os.WriteFile(oldList, ownList, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	notOurs := filepath.Join(stale, "ca", previousCRLFileName)
+	if err := os.WriteFile(notOurs, []byte("a list this authority did not sign"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := cg.UpdateCertsBasePath(context.Background(), "stale"); err != nil {
@@ -227,6 +236,9 @@ func TestMovingWhenSigningFailsLeavesNoOldList(t *testing.T) {
 	}
 	if _, err := os.Stat(oldList); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("the old list in the new folder is still there: %v", err)
+	}
+	if _, err := os.Stat(notOurs); err != nil {
+		t.Errorf("a file the authority did not sign was removed: %v", err)
 	}
 	// A list that cannot be removed is only logged; the move still saves.
 	stuck, err := cg.certsDir("stuck")

@@ -6,6 +6,7 @@ import (
 	"crypto/rsa"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"database/sql"
 	"encoding/hex"
 	"encoding/pem"
 	"errors"
@@ -132,16 +133,49 @@ func newSerial() *big.Int {
 	return serial
 }
 
-// GenerateCA creates a new Certificate Authority: a root and an intermediate
-// that signs the client certificates.
-func (cg *CertGenerator) GenerateCA(req models.CreateCARequest, basePath string) (*models.MTLSConfig, error) {
+// DefaultCertsBasePath is the certificates folder used until one is set.
+const DefaultCertsBasePath = "/etc/traefik/certs"
+
+// ErrCertsFolderChanged is returned when the certificates folder was changed
+// by another process while a CA was being made there.
+var ErrCertsFolderChanged = errors.New("the certificates folder changed while the certificate authority was being made; try again")
+
+// CreateCA creates a new Certificate Authority in the certificates folder as
+// it is set when the CA is saved, so a folder changed while the keys were
+// being made is the one used.
+func (cg *CertGenerator) CreateCA(req models.CreateCARequest) (*models.MTLSConfig, error) {
 	// Checked before the key is generated, so a refused path costs nothing
-	// and nothing about it is stored.
-	basePath, err := cg.certsDir(basePath)
-	if err != nil {
+	// and nothing about it is stored. It is read again once the lock is held.
+	if _, _, err := cg.storedCertsDir(); err != nil {
 		return nil, err
 	}
+	return cg.generateCA(req, "", false)
+}
 
+// storedCertsDir returns the certificates folder as set, resolved inside the
+// permitted root, and the value stored for it, which is empty while the
+// default is in use.
+func (cg *CertGenerator) storedCertsDir() (string, string, error) {
+	var stored sql.NullString
+	if err := cg.db.QueryRow(`SELECT certs_base_path FROM mtls_config WHERE id = 1`).Scan(&stored); err != nil {
+		return "", "", fmt.Errorf("failed to get mTLS config: %w", err)
+	}
+	path := stored.String
+	if path == "" {
+		path = DefaultCertsBasePath
+	}
+	dir, err := cg.certsDir(path)
+	return dir, stored.String, err
+}
+
+// beforeCASaved runs between writing a new CA's file and saving the CA. Tests
+// set it to change the database at that moment.
+var beforeCASaved = func() {}
+
+// generateCA makes the CA. With fixed set it is made in basePath; otherwise
+// in the certificates folder as set once the lock is held, and saved only
+// while that is still the folder set.
+func (cg *CertGenerator) generateCA(req models.CreateCARequest, basePath string, fixed bool) (*models.MTLSConfig, error) {
 	pair, err := newCAPair(req)
 	if err != nil {
 		return nil, err
@@ -154,6 +188,16 @@ func (cg *CertGenerator) GenerateCA(req models.CreateCARequest, basePath string)
 	cg.mu.Lock()
 	defer cg.mu.Unlock()
 
+	stored := ""
+	if !fixed {
+		// Read under the lock, so a folder change saved while the keys were
+		// being made is not undone by saving the folder read before it.
+		basePath, stored, err = cg.storedCertsDir()
+		if err != nil {
+			return nil, err
+		}
+	}
+
 	// The CA file holds the root and the intermediate, and is named after
 	// its content, so a new CA gives Traefik a new path and a running Traefik
 	// loads it; see caFileName.
@@ -165,6 +209,7 @@ func (cg *CertGenerator) GenerateCA(req models.CreateCARequest, basePath string)
 	if err != nil {
 		return nil, fmt.Errorf("the CA certificate could not be written for Traefik, so nothing was changed: %w", err)
 	}
+	beforeCASaved()
 	now := time.Now()
 	notAfter := pair.notAfter
 
@@ -189,7 +234,19 @@ func (cg *CertGenerator) GenerateCA(req models.CreateCARequest, basePath string)
 		return nil, fmt.Errorf("failed to begin transaction: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	_, err = tx.Exec(`
+	// The folders of a CA this one replaces are recorded with that CA's
+	// certificates, so its files there can still be removed, and never
+	// this CA's.
+	var oldCert, oldRoot, oldPrev, oldBase, retired, filesLeft sql.NullString
+	if err := tx.QueryRow(`SELECT ca_cert, ca_root_cert, previous_ca_cert, certs_base_path, retired_certs_paths, ca_files_left FROM mtls_config WHERE id = 1`).
+		Scan(&oldCert, &oldRoot, &oldPrev, &oldBase, &retired, &filesLeft); err != nil {
+		return nil, fmt.Errorf("failed to read the CA being replaced: %w", err)
+	}
+	pending := parseFilesLeft(filesLeft.String)
+	if oldCert.String != "" {
+		pending = filesLeftFor(pending, withRetiredPath(parseRetiredPaths(retired.String), oldBase.String, ""), identityOf(oldCert.String, oldRoot.String, oldPrev.String))
+	}
+	result, err := tx.Exec(`
 		UPDATE mtls_config SET
 			ca_cert = ?,
 			ca_key = ?,
@@ -202,11 +259,16 @@ func (cg *CertGenerator) GenerateCA(req models.CreateCARequest, basePath string)
 			ca_subject = ?,
 			ca_expiry = ?,
 			certs_base_path = ?,
+			retired_certs_paths = '',
+			ca_files_left = ?,
 			updated_at = ?
-		WHERE id = 1
-	`, config.CACert, issuerKey, string(pair.rootPEM), config.CACertPath, config.CASubject, config.CAExpiry, config.CertsBasePath, config.UpdatedAt)
+		WHERE id = 1 AND (? OR COALESCE(certs_base_path, '') = ?)
+	`, config.CACert, issuerKey, string(pair.rootPEM), config.CACertPath, config.CASubject, config.CAExpiry, config.CertsBasePath, encodeFilesLeft(pending), config.UpdatedAt, fixed, stored)
 	if err != nil {
 		return nil, fmt.Errorf("failed to save CA to database: %w", err)
+	}
+	if n, _ := result.RowsAffected(); n == 0 {
+		return nil, ErrCertsFolderChanged
 	}
 	if _, err := tx.Exec(`DELETE FROM mtls_revoked`); err != nil {
 		return nil, fmt.Errorf("failed to clear the revoked certificates: %w", err)

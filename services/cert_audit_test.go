@@ -77,8 +77,8 @@ func TestDeleteCAWhenItsFilesCannotBeRemoved(t *testing.T) {
 			t.Error("the CA is still stored")
 		}
 		// No later delete may touch it either, so it is not kept for one.
-		if retired := mustQuery(t, db, `SELECT retired_certs_paths FROM mtls_config WHERE id = 1`); retired != "" {
-			t.Errorf("a folder outside the root was kept: %q", retired)
+		if left := mustQuery(t, db, `SELECT ca_files_left FROM mtls_config WHERE id = 1`); left != "" {
+			t.Errorf("a folder outside the root was kept: %q", left)
 		}
 	})
 	t.Run("no ca folder", func(t *testing.T) {
@@ -99,7 +99,7 @@ func TestDeleteCAWhenItsFilesCannotBeRemoved(t *testing.T) {
 		if err := os.WriteFile(caDir, []byte("x"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := cg.removeCAFiles(base); err == nil {
+		if err := cg.removeCAFiles(base, currentIdentity(t, cg)); err == nil {
 			t.Error("removeCAFiles() read a ca folder that is a file")
 		}
 		var left *CAFilesLeftError
@@ -110,7 +110,7 @@ func TestDeleteCAWhenItsFilesCannotBeRemoved(t *testing.T) {
 	t.Run("root folder gone", func(t *testing.T) {
 		cg, _, base := newCA(t, "")
 		cg.SetCertsRoot(filepath.Join(base, "gone"))
-		if err := cg.removeCAFiles(filepath.Join(base, "gone")); err == nil {
+		if err := cg.removeCAFiles(filepath.Join(base, "gone"), currentIdentity(t, cg)); err == nil {
 			t.Error("removeCAFiles() opened a root that does not exist")
 		}
 	})
@@ -124,34 +124,38 @@ func TestDeleteCAWhenItsFilesCannotBeRemoved(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = os.Chmod(caDir, 0o755) })
-		if err := cg.removeCAFiles(base); err == nil {
+		if err := cg.removeCAFiles(base, currentIdentity(t, cg)); err == nil {
 			t.Error("removeCAFiles() reported no failure in a read-only folder")
 		}
 		var left *CAFilesLeftError
 		if err := cg.DeleteCA(); !errors.As(err, &left) || !slices.Equal(left.Folders, []string{base}) {
 			t.Fatalf("DeleteCA() error = %v, want the folder reported", err)
 		}
-		// The folder stays recorded, so a delete run once it can be written
-		// removes what the first one left.
-		if got := parseRetiredPaths(mustQuery(t, cg.db, `SELECT retired_certs_paths FROM mtls_config WHERE id = 1`)); !slices.Equal(got, []string{base}) {
+		// The folder stays recorded, so a cleanup run once it can be written
+		// removes what the delete left.
+		if got := folderNames(parseFilesLeft(mustQuery(t, cg.db, `SELECT ca_files_left FROM mtls_config WHERE id = 1`))); !slices.Equal(got, []string{base}) {
 			t.Fatalf("folders still to clean = %q, want %q", got, base)
+		}
+		var cleanupLeft *CAFilesLeftError
+		if err := cg.CleanupCAFiles(); !errors.As(err, &cleanupLeft) || !slices.Equal(cleanupLeft.Folders, []string{base}) {
+			t.Fatalf("CleanupCAFiles() while the folder is read-only = %v, want it reported again", err)
 		}
 		if err := os.Chmod(caDir, 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := cg.DeleteCA(); err != nil {
-			t.Fatalf("second DeleteCA() error = %v", err)
+		if err := cg.CleanupCAFiles(); err != nil {
+			t.Fatalf("CleanupCAFiles() error = %v", err)
 		}
 		if files, _ := filepath.Glob(filepath.Join(caDir, "ca*.crt")); len(files) != 0 {
-			t.Errorf("the second delete left %v", files)
+			t.Errorf("the cleanup left %v", files)
 		}
-		if retired := mustQuery(t, cg.db, `SELECT retired_certs_paths FROM mtls_config WHERE id = 1`); retired != "" {
-			t.Errorf("folders still to clean after the second delete = %q", retired)
+		if left := mustQuery(t, cg.db, `SELECT ca_files_left FROM mtls_config WHERE id = 1`); left != "" {
+			t.Errorf("folders still to clean after the cleanup = %q", left)
 		}
 	})
 	t.Run("the folders still to clean cannot be saved", func(t *testing.T) {
 		cg, db, _ := newCA(t, "")
-		mustExec(t, db, `CREATE TRIGGER refuse_cleanup BEFORE UPDATE OF retired_certs_paths ON mtls_config WHEN COALESCE(OLD.ca_cert, '') = '' BEGIN SELECT RAISE(FAIL, 'refused'); END`)
+		mustExec(t, db, `CREATE TRIGGER refuse_cleanup BEFORE UPDATE OF ca_files_left ON mtls_config WHEN COALESCE(OLD.ca_cert, '') = '' BEGIN SELECT RAISE(FAIL, 'refused'); END`)
 		var left *CAFilesLeftError
 		if err := cg.DeleteCA(); !errors.As(err, &left) || !strings.Contains(err.Error(), "could not be saved") {
 			t.Fatalf("DeleteCA() error = %v, want the failed save reported", err)
@@ -160,6 +164,16 @@ func TestDeleteCAWhenItsFilesCannotBeRemoved(t *testing.T) {
 			t.Errorf("folders reported = %q, want none", left.Folders)
 		}
 	})
+}
+
+// currentIdentity is the identity of the CA stored now.
+func currentIdentity(t *testing.T, cg *CertGenerator) *caIdentity {
+	t.Helper()
+	state, err := loadCAState(cg.db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return identityOfState(state)
 }
 
 // TestClientRequestLimits checks the limits on a client certificate request:
