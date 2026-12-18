@@ -63,14 +63,27 @@ func standaloneRouterNames(routers []models.TraefikRouter) map[string]struct{} {
 // polls this service.
 const httpProviderName = "http"
 
-// runningOnlyRouterFields are what the Traefik API reports about a router that
-// is state, not configuration. A copy carries none of them.
-var runningOnlyRouterFields = []string{"name", "provider", "status", "using", "error"}
+// routerConfigFields are the keys of a router's own configuration that
+// Traefik's HTTP provider reads, as dynamic.Router names them from v3.2 to
+// v3.8. Traefik's API reports more than these for a running router: its name
+// and provider, its status, the entry points it uses and its errors, its
+// priority again as a string (priorityStr, from v3.7), and Kubernetes
+// metadata (v3.8). The HTTP provider refuses the whole configuration over
+// the first key it does not know, so a copy carries these keys and no other.
+var routerConfigFields = []string{
+	"entryPoints", "middlewares", "service", "rule", "parentRefs", "ruleSyntax",
+	"priority", "tls", "observability", "respondingTimeouts",
+}
+
+// routerTLSConfigFields are the keys of a router's TLS block that the HTTP
+// provider reads.
+var routerTLSConfigFields = []string{"options", "certResolver", "domains"}
 
 // standaloneRouter builds this service's copy of a router Traefik is running.
 //
-// Every field of the original is kept, including ones this service has no
-// model for, so the copy routes exactly as the original does. The names it
+// Every setting the original is configured with is kept, so the copy routes
+// exactly as the original does, and nothing else the API reports about it,
+// which Traefik would refuse to load (see routerConfigFields). The names it
 // refers to are qualified with the original's provider: served from the http
 // provider, an unqualified "auth" would mean a middleware of this service's,
 // not the Docker middleware the original uses. Dropping one of the original's
@@ -85,14 +98,15 @@ func standaloneRouter(running map[string]interface{}, resourcePriority int) (map
 	if err != nil {
 		return nil, fmt.Errorf("failed to copy the running router: %w", err)
 	}
-	var router map[string]interface{}
-	if err := json.Unmarshal(raw, &router); err != nil {
+	var reported map[string]interface{}
+	if err := json.Unmarshal(raw, &reported); err != nil {
 		return nil, fmt.Errorf("failed to copy the running router: %w", err)
 	}
 
-	provider, _ := router["provider"].(string)
-	for _, field := range runningOnlyRouterFields {
-		delete(router, field)
+	provider, _ := reported["provider"].(string)
+	router := keepFields(reported, routerConfigFields)
+	if tls, ok := router["tls"].(map[string]interface{}); ok {
+		router["tls"] = keepFields(tls, routerTLSConfigFields)
 	}
 
 	if service, ok := router["service"].(string); ok {
@@ -106,13 +120,28 @@ func standaloneRouter(running map[string]interface{}, resourcePriority int) (map
 		}
 	}
 	if tls, ok := router["tls"].(map[string]interface{}); ok {
-		if options, ok := tls["options"].(string); ok {
+		// Traefik keeps its default options under "default" whichever
+		// provider declares them, and the API reports "default" for a
+		// router that names none. Qualified, the name would match nothing
+		// and Traefik would not build the copy.
+		if options, ok := tls["options"].(string); ok && options != defaultTLSOption {
 			tls["options"] = qualifyName(options, provider)
 		}
 	}
 
 	router["priority"] = standalonePriority(running, resourcePriority)
 	return router, nil
+}
+
+// keepFields returns the entries of m under the given keys.
+func keepFields(m map[string]interface{}, keys []string) map[string]interface{} {
+	kept := make(map[string]interface{}, len(keys))
+	for _, key := range keys {
+		if value, ok := m[key]; ok {
+			kept[key] = value
+		}
+	}
+	return kept
 }
 
 // qualifyName gives name the provider it belongs to, unless it already names
