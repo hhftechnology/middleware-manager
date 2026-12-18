@@ -305,6 +305,7 @@ func (s *Server) setupRoutes(uiPath, providerToken string) {
 	s.handle(http.MethodPut, "/api/mtls/disable", s.mtlsHandler.DisableMTLS)
 	s.handle(http.MethodPost, "/api/mtls/ca", s.mtlsHandler.CreateCA)
 	s.handle(http.MethodDelete, "/api/mtls/ca", s.mtlsHandler.DeleteCA)
+	s.handle(http.MethodPost, "/api/mtls/ca/cleanup", s.mtlsHandler.CleanupCAFiles)
 	s.handle(http.MethodPut, "/api/mtls/config/path", s.mtlsHandler.UpdateCertsBasePath)
 	s.handle(http.MethodGet, "/api/mtls/clients", s.mtlsHandler.GetClients)
 	s.handle(http.MethodPost, "/api/mtls/clients", s.mtlsHandler.CreateClient)

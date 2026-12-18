@@ -385,6 +385,21 @@ describe('Security: mutual TLS', () => {
     expect(await screen.findByText(warning)).toBeInTheDocument()
   })
 
+  it('tries the leftover files of a deleted authority again, even with no authority', async () => {
+    const { user, server } = renderApp(PATH, {
+      'GET /api/mtls/config': {
+        body: { ...withCA, has_ca: false, client_count: 0, ca_files_left: ['/data/old'] },
+      },
+      'POST /api/mtls/ca/cleanup': { body: { message: 'The leftover CA files were removed' } },
+    })
+    expect(await screen.findByText('/data/old')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Remove leftover files' }))
+    expect(await screen.findByText('The leftover CA files were removed')).toBeInTheDocument()
+    expect(server.writes()).toContainEqual(
+      expect.objectContaining({ method: 'POST', path: '/api/mtls/ca/cleanup' }),
+    )
+  })
+
   it('turns mutual TLS off, moves the certificate folder and deletes the authority', async () => {
     const { user, server } = renderApp(PATH, {
       'GET /api/mtls/config': { body: withCA },

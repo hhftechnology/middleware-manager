@@ -33,9 +33,12 @@ type MTLSConfig struct {
 	// request to end the overlap names it, so a stale one changes nothing.
 	PreviousCAFingerprint string `json:"previous_ca_fingerprint,omitempty"`
 	// RevokedCount is how many unexpired certificates Traefik is told to refuse.
-	RevokedCount int       `json:"revoked_count"`
-	CreatedAt    time.Time `json:"created_at"`
-	UpdatedAt    time.Time `json:"updated_at"`
+	RevokedCount int `json:"revoked_count"`
+	// CAFilesLeft lists the certificates folders that may still hold files
+	// of a deleted CA, which a cleanup can try to remove again.
+	CAFilesLeft []string  `json:"ca_files_left,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
 }
 
 // MTLSClient represents a client certificate

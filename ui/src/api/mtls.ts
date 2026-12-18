@@ -18,6 +18,8 @@ export const mtlsConfigSchema = z.object({
   previous_ca_until: z.string().nullish(),
   previous_ca_fingerprint: z.string().nullish(),
   revoked_count: z.number().nullish(),
+  /** Folders that still hold files of a deleted authority, which Remove leftover files tries again. */
+  ca_files_left: z.array(z.string()).nullish(),
 })
 export type MTLSConfig = z.infer<typeof mtlsConfigSchema>
 
@@ -107,6 +109,8 @@ export const mtlsApi = {
   setEnabled: (enabled: boolean) => request('PUT', `/api/mtls/${enabled ? 'enable' : 'disable'}`, anyBody),
   createCA: (ca: NewCA) => request('POST', '/api/mtls/ca', anyBody, { body: ca }),
   deleteCA: () => request('DELETE', '/api/mtls/ca', deleteCASchema),
+  /** Tries again to remove a deleted authority's files. It never changes the current authority. */
+  cleanupCAFiles: () => request('POST', '/api/mtls/ca/cleanup', deleteCASchema),
   rolloverCA: (ca: CARollover) => request('POST', '/api/mtls/ca/rollover', anyBody, { body: ca }),
   /** Names the replaced authority the page showed, so a stale confirmation changes nothing. */
   endCAOverlap: (previousFingerprint: string) =>

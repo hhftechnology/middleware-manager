@@ -51,8 +51,14 @@ header unchanged lets a client name any address and so pick its own count, so
 do not list it.
 
 Deleting the certificate authority removes its trust files from every
-certificates folder it used. A folder outside `MTLS_CERTS_ROOT` is never
-touched; the delete names it, and its files must be removed by hand.
+certificates folder it used. A file is removed only when its name is one this
+service writes and it holds one of the deleted authority's certificates, or a
+revocation list that authority signed, so another install's files in a shared
+folder stay. A folder outside `MTLS_CERTS_ROOT` is never touched; the delete
+names it, and its files must be removed by hand. Files inside the root that
+could not be removed stay listed on the Mutual TLS tab, where **Remove
+leftover files** tries them again against the deleted authority's own
+certificates and never touches the current one.
 
 The service listens on `127.0.0.1` unless `LISTEN_ADDR` says otherwise; the
 Docker image sets `0.0.0.0` so its published port works.

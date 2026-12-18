@@ -75,10 +75,14 @@ func addMTLSCALayoutColumns(db *sql.DB) error {
 		{"previous_ca_until", "TIMESTAMP"},
 		// The number of the last CRL signed, which must only grow.
 		{"crl_number", "INTEGER DEFAULT 0"},
-		// The certificates folders the CA was moved out of, one per line.
+		// The certificates folders the CA was moved out of, as a JSON array.
 		// Their trust files are left in place, since something may still
 		// read them, and are removed when the CA is deleted.
 		{"retired_certs_paths", "TEXT DEFAULT ''"},
+		// The folders that may still hold files of a deleted CA, each with
+		// that CA's certificates, as a JSON array, so trying again removes
+		// its files and not those of a CA made since.
+		{"ca_files_left", "TEXT DEFAULT ''"},
 	}, nil)
 	return err
 }
