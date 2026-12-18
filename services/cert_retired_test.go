@@ -177,8 +177,24 @@ func TestMovingFromAFolderOutsideTheRootStillCleansTheNewOne(t *testing.T) {
 	if _, err := os.Stat(outsideList); err != nil {
 		t.Errorf("a file outside the certificates root was touched: %v", err)
 	}
+	// The folder outside the root is remembered, so deleting the CA can name
+	// it, but its files are never touched.
 	var retired string
+	if err := db.QueryRow(`SELECT retired_certs_paths FROM mtls_config WHERE id = 1`).Scan(&retired); err != nil {
+		t.Fatal(err)
+	}
+	if got := parseRetiredPaths(retired); !slices.Equal(got, []string{outside}) {
+		t.Fatalf("folders moved out of = %q, want the folder outside the root", got)
+	}
+	err = cg.DeleteCA()
+	var left *CAFilesLeftError
+	if !errors.As(err, &left) || !slices.Equal(left.Folders, []string{outside}) {
+		t.Fatalf("DeleteCA() error = %v, want the folder outside the root named", err)
+	}
+	if _, err := os.Stat(outsideList); err != nil {
+		t.Errorf("deleting the CA touched a file outside the certificates root: %v", err)
+	}
 	if err := db.QueryRow(`SELECT retired_certs_paths FROM mtls_config WHERE id = 1`).Scan(&retired); err != nil || retired != "" {
-		t.Errorf("a folder outside the root was remembered: %q, %v", retired, err)
+		t.Errorf("folders still to clean after the delete = %q, %v, want none", retired, err)
 	}
 }
