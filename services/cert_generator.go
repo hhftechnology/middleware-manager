@@ -771,9 +771,11 @@ func (cg *CertGenerator) UpdateCertsBasePath(ctx context.Context, basePath strin
 	// The old folder's trust files are left, since something may still read
 	// them, and the folder is remembered so deleting the CA removes them. It
 	// is saved in the same write as the new folder, so the move cannot be
-	// kept while the folder it left is forgotten.
+	// kept while the folder it left is forgotten. A folder outside the root
+	// is remembered too, though never touched, so deleting the CA can name
+	// it for removal by hand.
 	retiredFrom := ""
-	if oldUsable {
+	if state.basePath != "" && !same {
 		retiredFrom = state.basePath
 	}
 	if err := cg.saveMovedFolder(ctx, dir, certPath, config.CACert, retiredFrom); err != nil {
