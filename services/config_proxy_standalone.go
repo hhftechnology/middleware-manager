@@ -178,7 +178,7 @@ func (cp *ConfigProxy) standaloneBaseConfig(ctx context.Context, ds models.DataS
 	}
 	var wanting []*resourceData
 	for _, resource := range resources {
-		if resourceChangesItsRouter(resource) {
+		if resource.SourceType != string(models.PangolinAPI) && resourceChangesItsRouter(resource) {
 			wanting = append(wanting, resource)
 		}
 	}

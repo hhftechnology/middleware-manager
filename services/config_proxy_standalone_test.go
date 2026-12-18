@@ -377,8 +377,8 @@ func TestStandaloneSwitchesBackToPangolin(t *testing.T) {
 	if names := routerNames(config); !reflect.DeepEqual(names, []string{"1-router"}) {
 		t.Errorf("routers after switching back = %v, want only Pangolin's", names)
 	}
-	if mws := middlewareKeys(config); !reflect.DeepEqual(mws, []string{"mw-crowdsec"}) {
-		t.Errorf("middlewares after switching back = %v, want only the assigned one", mws)
+	if mws := middlewareKeys(config); len(mws) != 0 {
+		t.Errorf("middlewares after switching back = %v, want no standalone policy on Pangolin", mws)
 	}
 }
 
