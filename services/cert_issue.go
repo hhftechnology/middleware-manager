@@ -237,14 +237,14 @@ func (cg *CertGenerator) generateCA(req models.CreateCARequest, basePath string,
 	// The folders of a CA this one replaces are recorded with that CA's
 	// certificates, so its files there can still be removed, and never
 	// this CA's.
-	var oldCert, oldRoot, oldPrev, oldBase, retired, filesLeft sql.NullString
-	if err := tx.QueryRow(`SELECT ca_cert, ca_root_cert, previous_ca_cert, certs_base_path, retired_certs_paths, ca_files_left FROM mtls_config WHERE id = 1`).
-		Scan(&oldCert, &oldRoot, &oldPrev, &oldBase, &retired, &filesLeft); err != nil {
+	var oldCert, oldRoot, oldPrev, oldBase, retired, retiredCAs, filesLeft sql.NullString
+	if err := tx.QueryRow(`SELECT ca_cert, ca_root_cert, previous_ca_cert, certs_base_path, retired_certs_paths, retired_ca_certs, ca_files_left FROM mtls_config WHERE id = 1`).
+		Scan(&oldCert, &oldRoot, &oldPrev, &oldBase, &retired, &retiredCAs, &filesLeft); err != nil {
 		return nil, fmt.Errorf("failed to read the CA being replaced: %w", err)
 	}
 	pending := parseFilesLeft(filesLeft.String)
 	if oldCert.String != "" {
-		pending = filesLeftFor(pending, withRetiredPath(parseRetiredPaths(retired.String), oldBase.String, ""), identityOf(oldCert.String, oldRoot.String, oldPrev.String))
+		pending = filesLeftFor(pending, withRetiredPath(parseRetiredPaths(retired.String), oldBase.String, ""), identityOf(oldCert.String, oldRoot.String, oldPrev.String, retiredCAs.String))
 	}
 	result, err := tx.Exec(`
 		UPDATE mtls_config SET
@@ -260,6 +260,7 @@ func (cg *CertGenerator) generateCA(req models.CreateCARequest, basePath string,
 			ca_expiry = ?,
 			certs_base_path = ?,
 			retired_certs_paths = '',
+			retired_ca_certs = '',
 			ca_files_left = ?,
 			updated_at = ?
 		WHERE id = 1 AND (? OR COALESCE(certs_base_path, '') = ?)

@@ -7,6 +7,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -135,7 +136,7 @@ func (cg *CertGenerator) removeOwnedFiles(basePath string, id *caIdentity, names
 	var failed []error
 	for _, name := range names {
 		path := filepath.Join(dir, name)
-		data, err := fs.ReadFile(root.FS(), filepath.ToSlash(path))
+		data, err := readRegularCAFile(root, path)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
@@ -143,7 +144,7 @@ func (cg *CertGenerator) removeOwnedFiles(basePath string, id *caIdentity, names
 			failed = append(failed, fmt.Errorf("failed to read %s: %w", name, err))
 			continue
 		}
-		if !id.owns(name, data) {
+		if data == nil || !id.owns(name, data) {
 			continue
 		}
 		if err := root.Remove(path); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -151,6 +152,25 @@ func (cg *CertGenerator) removeOwnedFiles(basePath string, id *caIdentity, names
 		}
 	}
 	return errors.Join(failed...)
+}
+
+// readRegularCAFile never reads non-regular files (including pipes or links).
+// The nonblocking open also handles a FIFO replacing a regular check result.
+func readRegularCAFile(root *os.Root, path string) ([]byte, error) {
+	info, err := root.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, err
+	}
+	file, err := root.OpenFile(path, os.O_RDONLY|caReadNonblock, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	info, err = file.Stat()
+	if err != nil || !info.Mode().IsRegular() {
+		return nil, err
+	}
+	return io.ReadAll(file)
 }
 
 // removeCAFiles removes the CA bundles and the CRLs of id from a
@@ -228,10 +248,11 @@ func folderNames(entries []caFilesLeft) []string {
 // try may touch either. Folders that were already reported, such as one of a
 // CA deleted without a record of its certificates, are passed in reported and
 // named in the error with the rest. Call it with cg.mu held.
-func (cg *CertGenerator) cleanFilesLeftLocked(entries []caFilesLeft, reported []string) error {
+func (cg *CertGenerator) cleanFilesLeftLocked(entries []caFilesLeft, reported []string, expected sql.NullString) error {
 	var failures []error
 	var kept []caFilesLeft
 	left := slices.Clone(reported)
+	manual := slices.Clone(reported)
 	for _, folder := range reported {
 		failures = append(failures, fmt.Errorf("%s: no record of the deleted CA's certificates, so its files there were left", folder))
 	}
@@ -250,13 +271,30 @@ func (cg *CertGenerator) cleanFilesLeftLocked(entries []caFilesLeft, reported []
 		// reachable on the next try.
 		if !errors.Is(err, util.ErrOutsideRoot) {
 			kept = append(kept, entry)
+		} else if !slices.Contains(manual, entry.Folder) {
+			manual = append(manual, entry.Folder)
 		}
 	}
-	if _, err := cg.db.Exec(`UPDATE mtls_config SET ca_files_left = ? WHERE id = 1`, encodeFilesLeft(kept)); err != nil {
-		failures = append(failures, fmt.Errorf("the folders still to clean could not be saved: %w", err))
+	progressErr := cg.saveCleanupProgress(expected, kept)
+	if len(failures) > 0 || progressErr != nil {
+		return &CAFilesLeftError{Folders: left, ManualFolders: manual, Err: errors.Join(failures...), ProgressErr: progressErr}
 	}
-	if len(failures) > 0 {
-		return &CAFilesLeftError{Folders: left, Err: errors.Join(failures...)}
+	return nil
+}
+
+// saveCleanupProgress replaces only the snapshot cleaned by this process.
+func (cg *CertGenerator) saveCleanupProgress(expected sql.NullString, kept []caFilesLeft) error {
+	result, err := cg.db.Exec(`UPDATE mtls_config SET ca_files_left = ? WHERE id = 1 AND ca_files_left IS ?`,
+		encodeFilesLeft(kept), expected)
+	if err != nil {
+		return fmt.Errorf("CA cleanup progress could not be saved: %w", err)
+	}
+	updated, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("failed to verify saved CA cleanup progress: %w", err)
+	}
+	if updated == 0 {
+		return errors.New("the pending CA cleanup list changed; retry cleanup")
 	}
 	return nil
 }
@@ -270,8 +308,11 @@ func (cg *CertGenerator) CleanupCAFiles() error {
 	cg.mu.Lock()
 	defer cg.mu.Unlock()
 	var value sql.NullString
-	if err := cg.db.QueryRow(`SELECT ca_files_left FROM mtls_config WHERE id = 1`).Scan(&value); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	if err := cg.db.QueryRow(`SELECT ca_files_left FROM mtls_config WHERE id = 1`).Scan(&value); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
 		return fmt.Errorf("failed to read the folders still to clean: %w", err)
 	}
-	return cg.cleanFilesLeftLocked(parseFilesLeft(value.String), nil)
+	return cg.cleanFilesLeftLocked(parseFilesLeft(value.String), nil, value)
 }

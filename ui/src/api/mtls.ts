@@ -30,7 +30,12 @@ export type MTLSConfig = z.infer<typeof mtlsConfigSchema>
 export const deleteCASchema = z.object({
   message: z.string().optional(),
   warning: z.string().optional(),
+  folders_left: z.array(z.string()).optional(),
+  manual_folders: z.array(z.string()).optional(),
+  cleanup_progress_warning: z.string().optional(),
 })
+
+export type CAFileCleanupResult = z.infer<typeof deleteCASchema>
 
 export const clientSchema = z.object({
   id: z.string(),

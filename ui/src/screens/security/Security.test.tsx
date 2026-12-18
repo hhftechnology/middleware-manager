@@ -377,12 +377,19 @@ describe('Security: mutual TLS', () => {
     const warning = 'The certificate authority was deleted, but files in /data/old/ca are left; remove them by hand.'
     const { user } = renderApp(PATH, {
       'GET /api/mtls/config': { body: withCA },
-      'DELETE /api/mtls/ca': { body: { message: 'deleted', warning } },
+      'DELETE /api/mtls/ca': {
+        body: { message: 'deleted', warning, folders_left: ['/data/old'], manual_folders: ['/data/old'] },
+      },
     })
     await user.click(await screen.findByRole('button', { name: 'Delete certificate authority' }))
     const dialog = await screen.findByRole('alertdialog', { name: 'Delete the certificate authority?' })
     await user.click(within(dialog).getByRole('button', { name: 'Delete certificate authority' }))
     expect(await screen.findByText(warning)).toBeInTheDocument()
+    const manual = await screen.findByRole('list', { name: 'Folders requiring manual cleanup' })
+    expect(within(manual).getByText('/data/old')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Remove leftover files' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Dismiss manual cleanup warning' }))
+    expect(screen.queryByRole('list', { name: 'Folders requiring manual cleanup' })).not.toBeInTheDocument()
   })
 
   it('tries the leftover files of a deleted authority again, even with no authority', async () => {

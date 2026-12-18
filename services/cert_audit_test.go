@@ -61,6 +61,43 @@ func TestDeleteCARemovesItsFiles(t *testing.T) {
 	}
 }
 
+// TestDeleteCAAfterEndedOverlaps ensures cleanup remembers trust bundles
+// written for earlier generations after those generations stop being trusted.
+func TestDeleteCAAfterEndedOverlaps(t *testing.T) {
+	cg, db, base := newCA(t, "")
+	first := mustQuery(t, db, `SELECT ca_cert_path FROM mtls_config WHERE id = 1`)
+	for _, name := range []string{"Next CA", "Third CA"} {
+		cfg, err := cg.RolloverCA(models.RolloverCARequest{
+			CreateCARequest: models.CreateCARequest{CommonName: name, ValidityDays: 30},
+			OverlapDays:     5,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cg.EndCAOverlap(cfg.PreviousCAFingerprint); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := os.Stat(first); err != nil {
+		t.Fatalf("the first generation's content-addressed bundle must still exist before deletion: %v", err)
+	}
+	// A generator restarted after an overlap has only the saved cleanup state.
+	restarted := NewCertGenerator(db)
+	restarted.SetCertsRoot(filepath.Dir(base))
+	if err := restarted.DeleteCA(); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(filepath.Join(base, "ca"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if isCAFileName(entry.Name()) {
+			t.Errorf("trust or revocation file survived deletion: %s", entry.Name())
+		}
+	}
+}
+
 // TestDeleteCAWhenItsFilesCannotBeRemoved checks that the delete still
 // succeeds when its files cannot be reached: the database is what counts.
 func TestDeleteCAWhenItsFilesCannotBeRemoved(t *testing.T) {

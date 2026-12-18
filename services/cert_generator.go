@@ -234,8 +234,8 @@ func (cg *CertGenerator) DeleteCA() error {
 	}
 	defer tx.Rollback()
 
-	var basePath, retired, caCert, rootCert, prevCert, filesLeft sql.NullString
-	if err := tx.QueryRow(`SELECT certs_base_path, retired_certs_paths, ca_cert, ca_root_cert, previous_ca_cert, ca_files_left FROM mtls_config WHERE id = 1`).Scan(&basePath, &retired, &caCert, &rootCert, &prevCert, &filesLeft); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	var basePath, retired, caCert, rootCert, prevCert, retiredCAs, filesLeft sql.NullString
+	if err := tx.QueryRow(`SELECT certs_base_path, retired_certs_paths, ca_cert, ca_root_cert, previous_ca_cert, retired_ca_certs, ca_files_left FROM mtls_config WHERE id = 1`).Scan(&basePath, &retired, &caCert, &rootCert, &prevCert, &retiredCAs, &filesLeft); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("failed to read the certificates folder: %w", err)
 	}
 	// Every folder that may still hold this CA's files: the one in use and
@@ -243,7 +243,7 @@ func (cg *CertGenerator) DeleteCA() error {
 	// until its files are gone, after any a delete before this one could not
 	// clean, so a later try removes this CA's files and no one else's. The
 	// folder in use holds CA files only while there is a CA.
-	id := identityOf(caCert.String, rootCert.String, prevCert.String)
+	id := identityOf(caCert.String, rootCert.String, prevCert.String, retiredCAs.String)
 	inUse := ""
 	if caCert.String != "" {
 		inUse = basePath.String
@@ -283,6 +283,7 @@ func (cg *CertGenerator) DeleteCA() error {
 			ca_subject = '',
 			ca_expiry = NULL,
 			retired_certs_paths = '',
+			retired_ca_certs = '',
 			ca_files_left = ?,
 			updated_at = ?
 		WHERE id = 1
@@ -298,22 +299,24 @@ func (cg *CertGenerator) DeleteCA() error {
 	// The database is what counts: a file that cannot be removed does not
 	// undo the delete, but it is reported to the caller and its folder stays
 	// recorded, for CleanupCAFiles to try again without touching any CA.
-	return cg.cleanFilesLeftLocked(pending, unmatched)
+	return cg.cleanFilesLeftLocked(pending, unmatched, sql.NullString{String: encodeFilesLeft(pending), Valid: true})
 }
 
 // CAFilesLeftError is what DeleteCA returns when the CA was deleted but some
 // of its files could not be removed. Folders lists the certificates folders
 // whose ca folder may still hold them.
 type CAFilesLeftError struct {
-	Folders []string
-	Err     error
+	Folders       []string
+	ManualFolders []string
+	Err           error
+	ProgressErr   error
 }
 
 func (e *CAFilesLeftError) Error() string {
-	return "the certificate authority was deleted, but its files could not all be removed: " + e.Err.Error()
+	return "CA file cleanup is incomplete: " + e.Unwrap().Error()
 }
 
-func (e *CAFilesLeftError) Unwrap() error { return e.Err }
+func (e *CAFilesLeftError) Unwrap() error { return errors.Join(e.Err, e.ProgressErr) }
 
 // parseRetiredPaths reads the retired_certs_paths column: a JSON array, so a
 // folder name keeps every character it was saved with, spaces and line
@@ -740,21 +743,26 @@ func (cg *CertGenerator) UpdateCertsBasePath(ctx context.Context, basePath strin
 	// is remembered too, though never touched, so deleting the CA can name
 	// it for removal by hand.
 	retiredFrom := ""
-	if state.basePath != "" && !same {
+	if state.basePath != "" && state.basePath != dir {
 		retiredFrom = state.basePath
 	}
 	if err := cg.saveMovedFolder(ctx, dir, certPath, config.CACert, retiredFrom); err != nil {
 		return "", err
 	}
-	if err := cg.refreshCRLLocked(); err != nil {
+	writtenCRLs := make(map[string]bool, 2)
+	if err := cg.refreshTrackedCRLLocked(writtenCRLs); err != nil {
 		slog.Warn("the mTLS certificate revocation list could not be written under the new folder", "error", err)
 		// A list of this CA that was already in the new folder was not
 		// written by this move and may miss revocations, so it is removed
 		// rather than left looking current to a reader switched to this
 		// folder.
 		if !same {
-			if err := cg.retireCRLFiles(dir, id); err != nil {
-				slog.Warn("an old revocation list in the new certificates folder could not be removed; remove crl.pem and crl-previous.pem there", "error", err)
+			for _, name := range []string{crlFileName, previousCRLFileName} {
+				if !writtenCRLs[name] {
+					if err := cg.removeOwnedFiles(dir, id, []string{name}); err != nil {
+						slog.Warn("an old revocation list in the new certificates folder could not be removed", "file", name, "error", err)
+					}
+				}
 			}
 		}
 	}

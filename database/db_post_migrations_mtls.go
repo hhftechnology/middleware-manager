@@ -79,6 +79,9 @@ func addMTLSCALayoutColumns(db *sql.DB) error {
 		// Their trust files are left in place, since something may still
 		// read them, and are removed when the CA is deleted.
 		{"retired_certs_paths", "TEXT DEFAULT ''"},
+		// Public certificates from ended overlaps, used only to recognize
+		// old on-disk trust files on deletion. Never part of the live bundle.
+		{"retired_ca_certs", "TEXT DEFAULT ''"},
 		// The folders that may still hold files of a deleted CA, each with
 		// that CA's certificates, as a JSON array, so trying again removes
 		// its files and not those of a CA made since.
