@@ -128,7 +128,11 @@ type crlIssuer struct {
 // serials directly, so a revocation takes effect whether or not the CA key
 // can be opened. The CRL is for anything else that checks these
 // certificates, and is also served at /api/mtls/crl.
-func (cg *CertGenerator) refreshCRLLocked() (err error) {
+func (cg *CertGenerator) refreshCRLLocked() error {
+	return cg.refreshTrackedCRLLocked(nil)
+}
+
+func (cg *CertGenerator) refreshTrackedCRLLocked(written map[string]bool) (err error) {
 	signed := false
 	// A file that could not be written leaves the CRL just signed good to
 	// serve; any earlier failure leaves none that is.
@@ -195,7 +199,7 @@ func (cg *CertGenerator) refreshCRLLocked() (err error) {
 	cg.crlPEM = out
 	cg.crlUntil = now.Add(crlValidity)
 	signed = true
-	return cg.writeCRLFiles(state.basePath, files)
+	return cg.writeCRLFiles(state.basePath, files, written)
 }
 
 // signCRL signs the CRL of one CA, listing the revoked certificates it
@@ -233,7 +237,7 @@ func signCRL(issuer crlIssuer, revoked []revokedRow, number int64, now time.Time
 
 // writeCRLFiles writes each named CRL file under basePath/ca, and removes
 // one given no content, through the guarded certificates root.
-func (cg *CertGenerator) writeCRLFiles(basePath string, files map[string][]byte) error {
+func (cg *CertGenerator) writeCRLFiles(basePath string, files map[string][]byte, written map[string]bool) error {
 	if basePath == "" {
 		return nil
 	}
@@ -267,6 +271,9 @@ func (cg *CertGenerator) writeCRLFiles(basePath string, files map[string][]byte)
 		}
 		if err := util.WriteFileAtomic(root, path, content, 0o644); err != nil {
 			return fmt.Errorf("failed to write the CRL: %w", err)
+		}
+		if written != nil {
+			written[name] = true
 		}
 	}
 	return nil

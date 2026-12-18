@@ -188,12 +188,23 @@ func (h *MTLSHandler) CleanupCAFiles(w http.ResponseWriter, r *http.Request) {
 func (h *MTLSHandler) answerFilesLeft(w http.ResponseWriter, r *http.Request, err error, message, failure string) {
 	var left *services.CAFilesLeftError
 	if errors.As(err, &left) {
-		slog.Warn("files of a deleted CA are left", "error", err)
-		httpjson.Write(w, http.StatusOK, map[string]interface{}{
-			"message":      message,
-			"warning":      caFilesLeftWarning(left.Folders),
-			"folders_left": left.Folders,
-		})
+		slog.Warn("CA file cleanup is incomplete", "error", err)
+		answer := map[string]interface{}{"message": message}
+		var warnings []string
+		if len(left.Folders) > 0 {
+			answer["folders_left"] = left.Folders
+			warnings = append(warnings, caFilesLeftWarning(left.Folders))
+		}
+		if len(left.ManualFolders) > 0 {
+			answer["manual_folders"] = left.ManualFolders
+		}
+		if left.ProgressErr != nil {
+			const warning = "Cleanup progress could not be saved. Retry Remove leftover files to update the cleanup record."
+			answer["cleanup_progress_warning"] = warning
+			warnings = append(warnings, warning)
+		}
+		answer["warning"] = strings.Join(warnings, " ")
+		httpjson.Write(w, http.StatusOK, answer)
 		return
 	}
 	if err != nil {
@@ -206,9 +217,6 @@ func (h *MTLSHandler) answerFilesLeft(w http.ResponseWriter, r *http.Request, er
 // caFilesLeftWarning says which certificates folders still hold files of a
 // deleted CA.
 func caFilesLeftWarning(folders []string) string {
-	if len(folders) == 0 {
-		return "The certificate authority was deleted, but the list of folders still to clean could not be saved. Remove the CA files in the ca folder of each certificates folder it used."
-	}
 	return "Some files of the deleted certificate authority could not be removed. Remove them from the ca folder of: " + strings.Join(folders, ", ") + ". Folders inside the certificates root stay listed on the Mutual TLS tab, where Remove leftover files tries them again."
 }
 

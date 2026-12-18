@@ -305,9 +305,17 @@ func TestMTLSHandler_CleanupCAFiles(t *testing.T) {
 	wantStatus(t, call(t, handler.CleanupCAFiles, http.MethodPost, "/api/mtls/ca/cleanup", "", nil), http.StatusInternalServerError)
 }
 
-func TestCAFilesLeftWarningWithNoFolders(t *testing.T) {
-	if got := caFilesLeftWarning(nil); !strings.Contains(got, "could not be saved") {
-		t.Errorf("caFilesLeftWarning(nil) = %q", got)
+func TestCleanupBookkeepingWarningDoesNotImplyFilesRemain(t *testing.T) {
+	root := t.TempDir()
+	handler, db := newMTLSHandlerIn(t, root)
+	testutil.MustExec(t, db, `CREATE TRIGGER refuse_cleanup BEFORE UPDATE OF ca_files_left ON mtls_config BEGIN SELECT RAISE(FAIL, 'refused'); END`)
+	got := wantStatus(t, call(t, handler.CleanupCAFiles, http.MethodPost, "/api/mtls/ca/cleanup", "", nil), http.StatusOK)
+	warning, _ := got["warning"].(string)
+	if !strings.Contains(warning, "Retry Remove leftover files") || strings.Contains(warning, "was deleted") || strings.Contains(warning, "from the ca folder") {
+		t.Errorf("warning = %q, want only a retry to reconcile the record", warning)
+	}
+	if _, exists := got["folders_left"]; exists {
+		t.Errorf("cleanup answer = %v, want no folders requiring cleanup", got)
 	}
 }
 

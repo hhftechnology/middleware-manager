@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { BadgeCheck } from 'lucide-react'
 
 import { keys } from '@/api/keys'
-import { mtlsApi, type CARollover, type MTLSConfig, type NewCA } from '@/api/mtls'
+import { mtlsApi, type CAFileCleanupResult, type CARollover, type MTLSConfig, type NewCA } from '@/api/mtls'
 import { ChangeError } from '@/components/ChangeError'
 import { ConfirmAction } from '@/components/ConfirmAction'
 import { FactList, type Fact } from '@/components/FactList'
@@ -201,8 +201,12 @@ function PreviousAuthority({ config }: { config: MTLSConfig }) {
   )
 }
 
-function ExistingAuthority({ config }: { config: MTLSConfig }) {
-  const remove = useChange(() => mtlsApi.deleteCA(), {
+function ExistingAuthority({ config, reportCleanup }: { config: MTLSConfig; reportCleanup: (result: CAFileCleanupResult) => void }) {
+  const remove = useChange(async () => {
+    const result = await mtlsApi.deleteCA()
+    reportCleanup(result)
+    return result
+  }, {
     invalidate,
     success: (_args, result) => result.warning || 'Certificate authority deleted',
   })
@@ -260,11 +264,7 @@ function ExistingAuthority({ config }: { config: MTLSConfig }) {
  * Folders that still hold files of a deleted authority. Shown with or without
  * a current authority, because the folders matter most after a delete.
  */
-function LeftoverFiles({ folders }: { folders: string[] }) {
-  const cleanup = useChange(() => mtlsApi.cleanupCAFiles(), {
-    invalidate,
-    success: (_args, result) => result.warning || 'The leftover CA files were removed',
-  })
+function LeftoverFiles({ folders, cleanup }: { folders: string[]; cleanup: ReturnType<typeof useCleanupFiles> }) {
   return (
     <Banner type="warning" title="Files of a deleted certificate authority are left">
       <div className="flex flex-col gap-2">
@@ -291,19 +291,65 @@ function LeftoverFiles({ folders }: { folders: string[] }) {
   )
 }
 
+function useCleanupFiles(reportCleanup: (result: CAFileCleanupResult) => void) {
+  return useChange(async () => {
+    const result = await mtlsApi.cleanupCAFiles()
+    reportCleanup(result)
+    return result
+  }, {
+    invalidate,
+    success: (_args, result) => result.warning || 'The leftover CA files were removed',
+  })
+}
+
 /** The certificate authority that signs client certificates: made here, or shown with its details. */
 export function CertificateAuthority({ config }: { config: MTLSConfig }) {
+  const [manualFolders, setManualFolders] = useState<string[]>([])
+  const [progressWarning, setProgressWarning] = useState<string>()
+  const reportCleanup = (result: CAFileCleanupResult) => {
+    const folders = result.manual_folders
+    if (folders?.length) {
+      setManualFolders((prior) => [...new Set([...prior, ...folders])])
+    }
+    setProgressWarning(result.cleanup_progress_warning)
+  }
+  const cleanup = useCleanupFiles(reportCleanup)
   return (
     <ContentBlock headingLevel={2}>
       <ContentBlock.Header icon={BadgeCheck}>Certificate authority</ContentBlock.Header>
       <ContentBlock.Content>
+        {manualFolders.length > 0 && (
+          <Banner
+            className="mb-4"
+            title="Remove CA files by hand"
+            type="warning"
+            dismissLabel="Dismiss manual cleanup warning"
+            onDismiss={() => setManualFolders([])}
+          >
+            <p>Remove only files belonging to the deleted authority from the ca subfolder of:</p>
+            <ul aria-label="Folders requiring manual cleanup" className="flex flex-col gap-1 font-mono">
+              {manualFolders.map((folder) => <li key={folder}>{folder}</li>)}
+            </ul>
+          </Banner>
+        )}
+        {progressWarning && (
+          <Banner className="mb-4" title="Cleanup progress not saved" type="warning">
+            <p>{progressWarning}</p>
+            {!config.ca_files_left?.length && (
+              <Button appearance="secondary" size="small" disabled={cleanup.isPending} onClick={() => cleanup.mutate(undefined)}>
+                Remove leftover files
+              </Button>
+            )}
+            <ChangeError error={cleanup.error} />
+          </Banner>
+        )}
         {config.ca_files_left?.length ? (
           <div className="mb-4">
-            <LeftoverFiles folders={config.ca_files_left} />
+            <LeftoverFiles folders={config.ca_files_left} cleanup={cleanup} />
           </div>
         ) : null}
         {config.has_ca ? (
-          <ExistingAuthority config={config} />
+          <ExistingAuthority config={config} reportCleanup={reportCleanup} />
         ) : (
           <div className="flex flex-col gap-6">
             <CertsPathForm initial={config.certs_base_path} />

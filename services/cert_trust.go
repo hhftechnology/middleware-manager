@@ -319,6 +319,7 @@ func (cg *CertGenerator) RolloverCA(req models.RolloverCARequest) (*models.MTLSC
 			ca_key = ?,
 			ca_root_cert = ?,
 			ca_root_key = '',
+			retired_ca_certs = COALESCE(retired_ca_certs, '') || ?,
 			previous_ca_cert = ?,
 			previous_ca_key = ?,
 			previous_ca_until = ?,
@@ -328,7 +329,7 @@ func (cg *CertGenerator) RolloverCA(req models.RolloverCARequest) (*models.MTLSC
 			updated_at = ?
 		WHERE id = 1 AND ca_cert = ?
 	`, string(pair.issuerPEM), issuerKey, string(pair.rootPEM),
-		previous, current.issuerKey, until,
+		current.prevPEM, previous, current.issuerKey, until,
 		pair.subject, notAfter, certPath, now, current.issuerPEM)
 	if err != nil {
 		return nil, fmt.Errorf("failed to save the new CA: %w", err)
@@ -444,7 +445,9 @@ func (cg *CertGenerator) endOverlapLocked(previous string) error {
 		return fmt.Errorf("failed to write the CA certificates for Traefik without the previous CA: %w", err)
 	}
 	result, err := cg.db.Exec(`
-		UPDATE mtls_config SET ca_cert_path = ?, previous_ca_cert = '', previous_ca_key = '', previous_ca_until = NULL, updated_at = ?
+		UPDATE mtls_config SET ca_cert_path = ?,
+		       retired_ca_certs = COALESCE(retired_ca_certs, '') || previous_ca_cert,
+		       previous_ca_cert = '', previous_ca_key = '', previous_ca_until = NULL, updated_at = ?
 		WHERE id = 1 AND previous_ca_cert = ? AND ca_cert = ?
 	`, certPath, time.Now(), state.prevPEM, state.issuerPEM)
 	if err != nil {

@@ -53,8 +53,12 @@ do not list it.
 Deleting the certificate authority removes its trust files from every
 certificates folder it used. A file is removed only when its name is one this
 service writes and it holds one of the deleted authority's certificates, or a
-revocation list that authority signed, so another install's files in a shared
-folder stay. A folder outside `MTLS_CERTS_ROOT` is never touched; the delete
+revocation list that authority signed. A trust bundle written by another
+installation can be removed if the bundle contains one of the deleted
+authority's certificates. Each installation must have its own writable
+certificates folder; sharing one is unsupported because concurrent installs
+can replace files during cleanup. Before deleting an authority, confirm no
+other deployment still depends on its trust bundles. A folder outside `MTLS_CERTS_ROOT` is never touched; the delete
 names it, and its files must be removed by hand. Files inside the root that
 could not be removed stay listed on the Mutual TLS tab, where **Remove
 leftover files** tries them again against the deleted authority's own
