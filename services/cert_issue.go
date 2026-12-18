@@ -152,18 +152,6 @@ func (cg *CertGenerator) CreateCA(req models.CreateCARequest) (*models.MTLSConfi
 	return cg.generateCA(req, "", false)
 }
 
-// GenerateCA creates a new Certificate Authority, a root and an intermediate
-// that signs the client certificates, in basePath.
-func (cg *CertGenerator) GenerateCA(req models.CreateCARequest, basePath string) (*models.MTLSConfig, error) {
-	// Checked before the key is generated, so a refused path costs nothing
-	// and nothing about it is stored.
-	basePath, err := cg.certsDir(basePath)
-	if err != nil {
-		return nil, err
-	}
-	return cg.generateCA(req, basePath, true)
-}
-
 // storedCertsDir returns the certificates folder as set, resolved inside the
 // permitted root, and the value stored for it, which is empty while the
 // default is in use.
