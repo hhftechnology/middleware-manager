@@ -41,6 +41,14 @@ middlewares:
       # the client's own X-Forwarded-* headers away from the auth service.
       trustForwardHeader: false
 
+  - id: anubis
+    name: Anubis
+    type: forwardAuth
+    config:
+      # The browser challenge needs its own HTTPS route to Anubis.
+      address: "http://anubis:8080/.within.website/x/cmd/anubis/api/check"
+      trustForwardHeader: false
+
   - id: basic-auth
     name: Basic Auth
     type: basicAuth

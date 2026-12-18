@@ -28,7 +28,7 @@ Pangolin gives each of your sites a route through Traefik. Traefik can do far mo
 
 Middleware Manager does that part for you:
 
-- **Pick a resource, pick what it needs, press Add.** 34 middleware templates are ready to use, from Authelia and Authentik to rate limits, IP allow lists, CrowdSec and Geoblock.
+- **Pick a resource, pick what it needs, press Add.** 35 middleware templates are available, from Authelia, Authentik and Anubis to rate limits, IP allow lists, CrowdSec and Geoblock.
 - **Pangolin stays in charge.** With nothing set in Middleware Manager, Traefik gets exactly what Pangolin serves, byte for byte. Pangolin's own mutual TLS is never touched. Take Middleware Manager out and every route is as Pangolin made it.
 - **See what Traefik runs.** A live view of routers, services, middlewares and entry points, and a dashboard that shows at a glance whether anything is failing.
 - **Post-quantum ready.** Your TLS settings keep the hybrid `X25519MLKEM768` key exchange on, and one switch makes them post-quantum only.
@@ -595,11 +595,11 @@ Checked live on Traefik v3.6.25 and v3.8.2: with the switch off, a default clien
 
 ## Middlewares
 
-Middleware Manager ships 34 middleware templates. Each native one was assigned to a resource and checked with real requests through Traefik v3.2.5, v3.6.25 and v3.8.2.
+Middleware Manager ships 35 middleware templates. Before Anubis was added, each native template was assigned to a resource and checked with real requests through Traefik v3.2.5, v3.6.25 and v3.8.2.
 
 | Kind | Templates |
 | --- | --- |
-| Authentication | Authelia, Authentik, Tiny Auth, Basic Auth, Digest Auth, JWT Authentication, MCP Auth (Forward Authentication) |
+| Authentication | Authelia, Authentik, Tiny Auth, Anubis, Basic Auth, Digest Auth, JWT Authentication, MCP Auth (Forward Authentication) |
 | Access | IP Allow List, Rate Limit, In-Flight Request Limiter, Pass TLS Client Certificate |
 | Headers | Standard Security Headers, Custom Headers Example, MCP CORS Headers |
 | Paths and redirects | Add Prefix, Strip Prefix, Strip Prefix Regex, Replace Path, Replace Path Regex, Redirect Regex, Redirect to HTTPS, Nextcloud WebDAV Redirect, MCP Redirect Regex |
@@ -611,7 +611,9 @@ A template is a starting point: open it, change it, save it. Templates you chang
 
 **Chains.** A chain lists other middlewares by id and is served with every member. Name a member with `@file` only if your own file provider declares it: with `ENABLE_FILE_CONFIG` off, Traefik finds no such middleware and drops every router using the chain. Middleware Manager serves it as written and warns about it in `/api/traefik-config/status`.
 
-**Forward authentication.** Change each forward-auth template's `address` to your authentication server. The Tiny Auth and MCP templates set `trustForwardHeader: false`, so a client cannot supply the forwarded headers they check.
+**Forward authentication.** Change each forward-auth template's `address` to your authentication server. The Tiny Auth, Anubis and MCP templates set `trustForwardHeader: false`, so a client cannot supply the forwarded headers they check.
+
+**Anubis.** Deploy Anubis in [ForwardAuth mode](https://github.com/TecharoHQ/anubis/blob/main/docs/docs/admin/environments/traefik.mdx) on a private network reachable by Traefik. The template address ends in Anubis's internal check path; change the service name or port to match your setup. Configure Anubis's public HTTPS URL and redirect allowlist, and route its browser challenge separately to Anubis without this middleware. For a same-host deployment, route only that resource's `/.within.website/` prefix to Anubis and exclude its internal check endpoint from that public route. In **Resources**, add **Anubis** only to the resource that needs it. Keep Pangolin authentication in place. Verify in a fresh browser that the challenge completes and a separate unassigned resource is unchanged. If the protected resource's router is recreated, recheck that the assignment is still present.
 
 ## Plugins
 
