@@ -373,6 +373,18 @@ describe('Security: mutual TLS', () => {
     expect(server.writes()).toEqual([])
   })
 
+  it('says which folders still hold files when the authority is deleted without them', async () => {
+    const warning = 'The certificate authority was deleted, but files in /data/old/ca are left; remove them by hand.'
+    const { user } = renderApp(PATH, {
+      'GET /api/mtls/config': { body: withCA },
+      'DELETE /api/mtls/ca': { body: { message: 'deleted', warning } },
+    })
+    await user.click(await screen.findByRole('button', { name: 'Delete certificate authority' }))
+    const dialog = await screen.findByRole('alertdialog', { name: 'Delete the certificate authority?' })
+    await user.click(within(dialog).getByRole('button', { name: 'Delete certificate authority' }))
+    expect(await screen.findByText(warning)).toBeInTheDocument()
+  })
+
   it('turns mutual TLS off, moves the certificate folder and deletes the authority', async () => {
     const { user, server } = renderApp(PATH, {
       'GET /api/mtls/config': { body: withCA },

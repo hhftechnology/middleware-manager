@@ -204,14 +204,30 @@ func (cg *ConfigGenerator) processMiddlewares(config *TraefikConfig) error {
 	return nil
 }
 
-// processMTLSOptions adds TLS options and mtlswhitelist middleware for mTLS if globally enabled
+// betweenMTLSReads runs between the read of the mTLS settings and the read of
+// the revoked serials. It does nothing outside tests, which use it to change
+// the database at that moment.
+var betweenMTLSReads = func() {}
+
+// processMTLSOptions adds TLS options and mtlswhitelist middleware for mTLS if
+// globally enabled. The trust bundle path and the revoked serials are read in
+// one read-only transaction, as the HTTP provider does, so the file never
+// pairs one authority's bundle with another's revocations: a CA deleted
+// between two separate reads would otherwise leave the old bundle in the file
+// with its revocations gone.
 func (cg *ConfigGenerator) processMTLSOptions(config *TraefikConfig) error {
+	tx, err := cg.db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return fmt.Errorf("failed to check mTLS config: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	// Check if mTLS is globally enabled and get all config values
 	var enabled int
 	var caCertPath string
 	var middlewareRules, middlewareRequestHeaders, middlewareRejectMessage sql.NullString
 	var middlewareRefreshInterval sql.NullInt64
-	err := cg.db.QueryRow(`
+	err = tx.QueryRow(`
 		SELECT enabled, ca_cert_path, middleware_rules, middleware_request_headers,
 		       middleware_reject_message, middleware_refresh_interval
 		FROM mtls_config WHERE id = 1
@@ -286,7 +302,8 @@ func (cg *ConfigGenerator) processMTLSOptions(config *TraefikConfig) error {
 
 	// Left out while nothing is revoked, so the file of an install that
 	// never revoked anything stays as it was.
-	serials, err := ActiveRevokedSerials(cg.db)
+	betweenMTLSReads()
+	serials, err := ActiveRevokedSerials(tx)
 	if err != nil {
 		return err
 	}

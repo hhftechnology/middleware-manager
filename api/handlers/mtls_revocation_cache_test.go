@@ -81,7 +81,9 @@ func TestRevocationStatusIsSharedAndReused(t *testing.T) {
 }
 
 // gatedTraefik holds its first middleware answer until released, so a test
-// can make a change while a check is under way.
+// can make a change while a check is under way. The two checks get different
+// answers: the first sees one mtlswhitelist middleware, later ones none, so
+// the answer kept shows which check it came from.
 type gatedTraefik struct {
 	calls   atomic.Int32
 	entered chan struct{}
@@ -93,13 +95,13 @@ func (g *gatedTraefik) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`{"Version":"3.6.12","startDate":"2026-01-01T00:00:00Z"}`))
 		return
 	}
-	if r.URL.Path == "/api/http/middlewares" {
-		if g.calls.Add(1) == 1 {
-			close(g.entered)
-			<-g.release
-		}
-	}
 	w.Header().Set("Content-Type", "application/json")
+	if r.URL.Path == "/api/http/middlewares" && g.calls.Add(1) == 1 {
+		close(g.entered)
+		<-g.release
+		_, _ = w.Write([]byte(`[{"name":"mtls-auth@http","status":"enabled","plugin":{"mtlswhitelist":{}}}]`))
+		return
+	}
 	_, _ = w.Write([]byte(`[]`))
 }
 
@@ -123,21 +125,25 @@ func TestACheckBegunBeforeAChangeIsNotKept(t *testing.T) {
 	handler.forgetRevocationStatus()
 
 	done := make(chan struct{})
+	var older map[string]interface{}
 	go func() {
 		defer close(done)
-		call(t, handler.GetRevocationStatus, http.MethodGet, "/api/mtls/revocation", "", nil)
+		older = wantStatus(t, call(t, handler.GetRevocationStatus, http.MethodGet, "/api/mtls/revocation", "", nil), http.StatusOK)
 	}()
 	<-traefik.entered
 
 	// A change lands while the first check waits on Traefik. A request made
 	// after it starts its own check rather than joining the older one.
 	handler.forgetRevocationStatus()
-	call(t, handler.GetRevocationStatus, http.MethodGet, "/api/mtls/revocation", "", nil)
+	newer := wantStatus(t, call(t, handler.GetRevocationStatus, http.MethodGet, "/api/mtls/revocation", "", nil), http.StatusOK)
 	if got := traefik.calls.Load(); got != 2 {
 		t.Fatalf("Traefik was asked %d times, want a second check after the change", got)
 	}
 	close(traefik.release)
 	<-done
+	if older["middlewares"] != float64(1) || newer["middlewares"] != float64(0) {
+		t.Fatalf("the checks answered %v and %v middlewares, want 1 and 0", older["middlewares"], newer["middlewares"])
+	}
 
 	// The older check finished last, but its answer was not kept: the second
 	// check's answer is the one reused.
@@ -148,8 +154,11 @@ func TestACheckBegunBeforeAChangeIsNotKept(t *testing.T) {
 	if !valid {
 		t.Fatalf("the check made after the change was not kept")
 	}
-	call(t, handler.GetRevocationStatus, http.MethodGet, "/api/mtls/revocation", "", nil)
+	last := wantStatus(t, call(t, handler.GetRevocationStatus, http.MethodGet, "/api/mtls/revocation", "", nil), http.StatusOK)
 	if traefik.calls.Load() != before {
 		t.Errorf("the answer kept after the change was not reused")
+	}
+	if last["middlewares"] != newer["middlewares"] {
+		t.Errorf("the answer reused has %v middlewares, want the newer check's %v", last["middlewares"], newer["middlewares"])
 	}
 }

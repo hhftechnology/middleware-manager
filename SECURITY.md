@@ -44,7 +44,15 @@ as long as the last, from a second up to a minute, and is answered with 429.
 Successful sign-ins are logged with the address. Behind a reverse proxy, list
 it in `TRUSTED_PROXIES` so each client is counted on its own; the client is
 read from the right of `X-Forwarded-For`, past the proxies listed, and the
-header is ignored on a connection from any other address.
+header is ignored on a connection from any other address. Each proxy listed
+must append the address it received the request from to `X-Forwarded-For`, as
+Traefik and nginx's `$proxy_add_x_forwarded_for` do. A proxy that forwards the
+header unchanged lets a client name any address and so pick its own count, so
+do not list it.
+
+Deleting the certificate authority removes its trust files from every
+certificates folder it used. A folder outside `MTLS_CERTS_ROOT` is never
+touched; the delete names it, and its files must be removed by hand.
 
 The service listens on `127.0.0.1` unless `LISTEN_ADDR` says otherwise; the
 Docker image sets `0.0.0.0` so its published port works.

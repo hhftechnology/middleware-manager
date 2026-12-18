@@ -21,6 +21,15 @@ export const mtlsConfigSchema = z.object({
 })
 export type MTLSConfig = z.infer<typeof mtlsConfigSchema>
 
+/**
+ * The answer to deleting the CA. warning is set when the CA was deleted but
+ * some of its files could not be removed, and says which folders to clear.
+ */
+export const deleteCASchema = z.object({
+  message: z.string().optional(),
+  warning: z.string().optional(),
+})
+
 export const clientSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -97,7 +106,7 @@ export const mtlsApi = {
   config: () => request('GET', '/api/mtls/config', mtlsConfigSchema),
   setEnabled: (enabled: boolean) => request('PUT', `/api/mtls/${enabled ? 'enable' : 'disable'}`, anyBody),
   createCA: (ca: NewCA) => request('POST', '/api/mtls/ca', anyBody, { body: ca }),
-  deleteCA: () => request('DELETE', '/api/mtls/ca', anyBody),
+  deleteCA: () => request('DELETE', '/api/mtls/ca', deleteCASchema),
   rolloverCA: (ca: CARollover) => request('POST', '/api/mtls/ca/rollover', anyBody, { body: ca }),
   /** Names the replaced authority the page showed, so a stale confirmation changes nothing. */
   endCAOverlap: (previousFingerprint: string) =>

@@ -7,7 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
+	"slices"
 	"testing"
 )
 
@@ -75,27 +75,68 @@ func TestDeletingACAClearsTheFoldersItWasMovedOutOf(t *testing.T) {
 	}
 }
 
-func TestRetiredFoldersAreBounded(t *testing.T) {
-	value := ""
-	for i := range maxRetiredPaths + 4 {
-		value = withRetiredPath(value, fmt.Sprintf("/certs/%d", i), "/certs/now")
+func TestEveryRetiredFolderIsKept(t *testing.T) {
+	var paths []string
+	for i := range 40 {
+		paths = withRetiredPath(paths, fmt.Sprintf("/certs/%d", i), "/certs/now")
 	}
-	paths := splitRetiredPaths(value)
-	if len(paths) != maxRetiredPaths || paths[0] != "/certs/4" {
-		t.Errorf("kept %d folders starting at %q, want the newest %d", len(paths), paths[0], maxRetiredPaths)
+	// None is dropped, however many: each may still hold trust files.
+	if len(paths) != 40 || paths[0] != "/certs/0" || paths[39] != "/certs/39" {
+		t.Errorf("kept %d folders, %q ... , want all 40 in order", len(paths), paths[:1])
 	}
 	// Moving back to a remembered folder takes it off the list, and a folder
 	// is listed once.
-	value = withRetiredPath(value, "/certs/now", "/certs/7")
-	value = withRetiredPath(value, "/certs/now", "/certs/7")
-	if strings.Contains(value, "/certs/7\n") || strings.HasSuffix(value, "/certs/7") {
-		t.Errorf("the folder in use is still listed: %q", value)
+	paths = withRetiredPath(paths, "/certs/now", "/certs/7")
+	paths = withRetiredPath(paths, "/certs/now", "/certs/7")
+	if slices.Contains(paths, "/certs/7") {
+		t.Errorf("the folder in use is still listed: %q", paths)
 	}
-	if strings.Count(value, "/certs/now") != 1 {
-		t.Errorf("a folder is listed twice: %q", value)
+	if n := len(slices.DeleteFunc(slices.Clone(paths), func(p string) bool { return p != "/certs/now" })); n != 1 {
+		t.Errorf("a folder is listed %d times: %q", n, paths)
 	}
-	if withRetiredPath("", "", "/x") != "" || withRetiredPath("", "/x", "/x") != "" {
+	if withRetiredPath(nil, "", "/x") != nil || withRetiredPath(nil, "/x", "/x") != nil {
 		t.Error("an empty or current folder was listed")
+	}
+}
+
+func TestRetiredFolderNamesAreKeptExactly(t *testing.T) {
+	names := []string{" leading space", "trailing space ", "two\nlines", "/certs/plain"}
+	if got := parseRetiredPaths(encodeRetiredPaths(names)); !slices.Equal(got, names) {
+		t.Errorf("read back %q, want %q", got, names)
+	}
+	if encodeRetiredPaths(nil) != "" || parseRetiredPaths("") != nil {
+		t.Error("no folders is not stored as an empty value")
+	}
+	// An earlier build kept one folder a line.
+	if got := parseRetiredPaths("/certs/a\n\n/certs/b c"); !slices.Equal(got, []string{"/certs/a", "/certs/b c"}) {
+		t.Errorf("read the old form as %q", got)
+	}
+}
+
+func TestAMoveSavesTheFolderItLeftWithTheNewFolder(t *testing.T) {
+	cg, _, root := newCAGenerator(t)
+	ctx := context.Background()
+	if _, err := cg.UpdateCertsBasePath(ctx, "second"); err != nil {
+		t.Fatal(err)
+	}
+	var retired string
+	if err := cg.db.QueryRow(`SELECT retired_certs_paths FROM mtls_config WHERE id = 1`).Scan(&retired); err != nil {
+		t.Fatal(err)
+	}
+	if got := parseRetiredPaths(retired); !slices.Equal(got, []string{filepath.Join(root, "certs")}) {
+		t.Errorf("folders moved out of = %q, want the first folder", got)
+	}
+	// A move refused because the CA changed saves nothing, the folder it
+	// would have left included.
+	if _, err := cg.db.Exec(`UPDATE mtls_config SET ca_cert = 'another' WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
+	if err := cg.saveMovedFolder(ctx, filepath.Join(root, "third"), "x", "not the stored CA", filepath.Join(root, "second")); err == nil {
+		t.Fatal("a move for a CA that changed was saved")
+	}
+	var after string
+	if err := cg.db.QueryRow(`SELECT retired_certs_paths FROM mtls_config WHERE id = 1`).Scan(&after); err != nil || after != retired {
+		t.Errorf("folders moved out of after a refused move = %q, %v, want %q", after, err, retired)
 	}
 }
 
