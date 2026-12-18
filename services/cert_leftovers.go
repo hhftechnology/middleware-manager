@@ -155,11 +155,18 @@ func (cg *CertGenerator) removeOwnedFiles(basePath string, id *caIdentity, names
 }
 
 // readRegularCAFile never reads non-regular files (including pipes or links).
-// The nonblocking open also handles a FIFO replacing a regular check result.
+// A directory at an expected file path is a cleanup error. Other special files
+// are left alone; the nonblocking open handles a FIFO replacing a regular file.
 func readRegularCAFile(root *os.Root, path string) ([]byte, error) {
 	info, err := root.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() {
+	if err != nil {
 		return nil, err
+	}
+	if info.IsDir() {
+		return nil, errors.New("expected a regular file, found a directory")
+	}
+	if !info.Mode().IsRegular() {
+		return nil, nil
 	}
 	file, err := root.OpenFile(path, os.O_RDONLY|caReadNonblock, 0)
 	if err != nil {
@@ -167,8 +174,14 @@ func readRegularCAFile(root *os.Root, path string) ([]byte, error) {
 	}
 	defer file.Close()
 	info, err = file.Stat()
-	if err != nil || !info.Mode().IsRegular() {
+	if err != nil {
 		return nil, err
+	}
+	if info.IsDir() {
+		return nil, errors.New("expected a regular file, found a directory")
+	}
+	if !info.Mode().IsRegular() {
+		return nil, nil
 	}
 	return io.ReadAll(file)
 }
