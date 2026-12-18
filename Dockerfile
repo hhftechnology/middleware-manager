@@ -1,7 +1,8 @@
 # Build UI stage. pnpm comes from corepack at the version package.json pins,
 # and the lockfile is used as committed, so the image builds the same
 # dependencies the tests ran against.
-FROM node:22-alpine AS ui-builder
+# Only the static dist is copied to the target image; build it without QEMU.
+FROM --platform=$BUILDPLATFORM node:22-alpine AS ui-builder
 
 WORKDIR /app
 
