@@ -193,6 +193,25 @@ func TestParseTrustedProxies(t *testing.T) {
 	if proxies.trusts(netip.MustParseAddr("192.0.2.6")) {
 		t.Error("a single trusted address trusts its neighbour")
 	}
+	// An IPv4-mapped range is the IPv4 range it names, since addresses are
+	// compared unmapped.
+	for entry, want := range map[string][]string{
+		"::ffff:10.0.0.2/128": {"10.0.0.2"},
+		"::ffff:10.0.0.0/104": {"10.0.0.1", "10.255.0.9"},
+	} {
+		mapped, bad := ParseTrustedProxies(entry)
+		if len(bad) != 0 || len(mapped) != 1 {
+			t.Fatalf("%s: understood %v, refused %v", entry, mapped, bad)
+		}
+		for _, addr := range want {
+			if !mapped.trusts(netip.MustParseAddr(addr)) {
+				t.Errorf("%s does not trust %s", entry, addr)
+			}
+		}
+		if mapped.trusts(netip.MustParseAddr("11.0.0.1")) {
+			t.Errorf("%s trusts an address outside it", entry)
+		}
+	}
 	if none, _ := ParseTrustedProxies(""); len(none) != 0 {
 		t.Errorf("an empty list trusts %v", none)
 	}

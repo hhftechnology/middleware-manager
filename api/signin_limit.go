@@ -62,6 +62,11 @@ func ParseTrustedProxies(list string) (TrustedProxies, []string) {
 			continue
 		}
 		if prefix, err := netip.ParsePrefix(entry); err == nil {
+			// Addresses are compared unmapped, so an IPv4-mapped range such
+			// as ::ffff:10.0.0.0/104 is kept as the IPv4 range it names.
+			if addr := prefix.Addr(); addr.Is4In6() && prefix.Bits() >= 96 {
+				prefix = netip.PrefixFrom(addr.Unmap(), prefix.Bits()-96)
+			}
 			proxies = append(proxies, prefix.Masked())
 			continue
 		}

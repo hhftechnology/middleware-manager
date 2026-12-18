@@ -242,6 +242,37 @@ func TestMTLSHandler_ClientLifecycle(t *testing.T) {
 	})
 }
 
+// TestMTLSHandler_DeleteCAThatLeavesFiles checks that a delete whose files
+// could not all be removed still succeeds and says which folders to clear.
+func TestMTLSHandler_DeleteCAThatLeavesFiles(t *testing.T) {
+	root := t.TempDir()
+	handler, db := newMTLSHandlerIn(t, root)
+	testutil.MustExec(t, db, `UPDATE mtls_config SET certs_base_path = ? WHERE id = 1`, root)
+	wantStatus(t, call(t, handler.CreateCA, http.MethodPost, "/api/mtls/ca", `{"common_name":"Test CA","validity_days":1}`, nil), http.StatusCreated)
+	// The root changed after the CA was made, so its folder may not be
+	// touched any more.
+	handler.CertGenerator.SetCertsRoot(filepath.Join(root, "elsewhere"))
+
+	got := wantStatus(t, call(t, handler.DeleteCA, http.MethodDelete, "/api/mtls/ca", "", nil), http.StatusOK)
+	warning, _ := got["warning"].(string)
+	if !strings.Contains(warning, root) {
+		t.Errorf("warning = %q, want it to name %s", warning, root)
+	}
+	if folders, _ := got["folders_left"].([]interface{}); len(folders) != 1 || folders[0] != root {
+		t.Errorf("folders_left = %v, want [%s]", got["folders_left"], root)
+	}
+	config, err := handler.CertGenerator.GetConfig()
+	if err != nil || config.HasCA {
+		t.Errorf("the CA is still stored: %v %v", config, err)
+	}
+}
+
+func TestCAFilesLeftWarningWithNoFolders(t *testing.T) {
+	if got := caFilesLeftWarning(nil); !strings.Contains(got, "could not be saved") {
+		t.Errorf("caFilesLeftWarning(nil) = %q", got)
+	}
+}
+
 func TestMTLSHandler_CheckPlugin(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name, content string) string {

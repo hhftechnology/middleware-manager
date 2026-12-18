@@ -749,7 +749,7 @@ Keeping certificates safe:
 | `DB_PATH` | `/data/middleware.db` | The SQLite database. Back it up: it holds every setting and your certificate authority. |
 | `CONFIG_DIR` | `/app/config` | Holds `config.json` and the templates files you keep. |
 | `PORT` | `3456` | The port the API and interface listen on. |
-| `TRUSTED_PROXIES` | unset | Comma-separated addresses or CIDR ranges of reverse proxies in front of Middleware Manager. Their `X-Forwarded-For` header names the client for the limit on wrong admin tokens; it is ignored from any other address. |
+| `TRUSTED_PROXIES` | unset | Comma-separated addresses or CIDR ranges of reverse proxies in front of Middleware Manager. Their `X-Forwarded-For` header names the client for the limit on wrong admin tokens; it is ignored from any other address. Each proxy listed must append the address it received the request from to `X-Forwarded-For`; one that forwards the header unchanged lets clients pick their own count, so leave it out. |
 | `LISTEN_ADDR` | `127.0.0.1` (`0.0.0.0` in the Docker image) | The address the API and interface listen on. Set `0.0.0.0` to reach a binary run directly from other machines. |
 | `UI_PATH` | `/app/ui/dist` | The built interface. |
 | `ADMIN_TOKEN` | empty | Protects the web UI and the API. The UI asks for it once per browser session, and a script sends it as `Authorization: Bearer <token>`. At least 16 characters and different from `PROVIDER_TOKEN`, or the service does not start. Without it the API is open, and certificate authority changes, certificate downloads and the revocation check are refused. After five wrong tokens from one address, further tries wait and answer 429. |

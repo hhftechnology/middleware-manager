@@ -202,7 +202,10 @@ function PreviousAuthority({ config }: { config: MTLSConfig }) {
 }
 
 function ExistingAuthority({ config }: { config: MTLSConfig }) {
-  const remove = useChange(() => mtlsApi.deleteCA(), { invalidate, success: 'Certificate authority deleted' })
+  const remove = useChange(() => mtlsApi.deleteCA(), {
+    invalidate,
+    success: (_args, result) => result.warning || 'Certificate authority deleted',
+  })
   const crl = useChange(
     async () => {
       const file = await mtlsApi.downloadCRL()

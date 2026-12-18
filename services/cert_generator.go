@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -12,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -231,10 +233,20 @@ func (cg *CertGenerator) DeleteCA() error {
 	}
 	defer tx.Rollback()
 
-	var basePath, retired sql.NullString
-	if err := tx.QueryRow(`SELECT certs_base_path, retired_certs_paths FROM mtls_config WHERE id = 1`).Scan(&basePath, &retired); err != nil && !errors.Is(err, sql.ErrNoRows) {
+	var basePath, retired, caCert sql.NullString
+	if err := tx.QueryRow(`SELECT certs_base_path, retired_certs_paths, ca_cert FROM mtls_config WHERE id = 1`).Scan(&basePath, &retired, &caCert); err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("failed to read the certificates folder: %w", err)
 	}
+	// Every folder that may still hold this CA's files: the one in use and
+	// those it was moved out of, including any a delete before this one could
+	// not clean. They stay recorded until their files are gone, so a delete
+	// that fails or stops halfway can be run again. The folder in use holds
+	// CA files only while there is a CA.
+	inUse := ""
+	if caCert.String != "" {
+		inUse = basePath.String
+	}
+	pending := withRetiredPath(parseRetiredPaths(retired.String), inUse, "")
 
 	// Delete all clients
 	_, err = tx.Exec(`DELETE FROM mtls_clients`)
@@ -260,10 +272,10 @@ func (cg *CertGenerator) DeleteCA() error {
 			ca_cert_path = '',
 			ca_subject = '',
 			ca_expiry = NULL,
-			retired_certs_paths = '',
+			retired_certs_paths = ?,
 			updated_at = ?
 		WHERE id = 1
-	`, time.Now())
+	`, encodeRetiredPaths(pending), time.Now())
 	if err != nil {
 		return fmt.Errorf("failed to reset CA config: %w", err)
 	}
@@ -272,52 +284,88 @@ func (cg *CertGenerator) DeleteCA() error {
 		return fmt.Errorf("failed to commit transaction: %w", err)
 	}
 
-	// The database is what counts: a file that cannot be removed is reported
-	// and does not undo the delete.
-	// The folders the CA was moved out of still hold its trust files, so
-	// they are cleared too.
-	for _, folder := range append([]string{basePath.String}, splitRetiredPaths(retired.String)...) {
-		if folder == "" {
-			continue
-		}
+	// The database is what counts: a file that cannot be removed does not
+	// undo the delete, but it is reported to the caller and its folder stays
+	// recorded for the next delete. A folder outside the certificates root is
+	// reported and not kept, since no later delete may touch it either.
+	var failures []error
+	var left, kept []string
+	for _, folder := range pending {
 		if err := cg.removeCAFiles(folder); err != nil {
 			slog.Warn("the CA was deleted, but its files could not all be removed; remove the ca folder in this certificates folder so nothing still trusts it", "folder", folder, "error", err)
+			failures = append(failures, fmt.Errorf("%s: %w", folder, err))
+			left = append(left, folder)
+			if !errors.Is(err, ErrCertsPathRefused) {
+				kept = append(kept, folder)
+			}
 		}
+	}
+	if _, err := cg.db.Exec(`UPDATE mtls_config SET retired_certs_paths = ? WHERE id = 1`, encodeRetiredPaths(kept)); err != nil {
+		failures = append(failures, fmt.Errorf("the folders still to clean could not be saved: %w", err))
+	}
+	if len(failures) > 0 {
+		return &CAFilesLeftError{Folders: left, Err: errors.Join(failures...)}
 	}
 	return nil
 }
 
-// maxRetiredPaths caps how many earlier certificates folders are remembered.
-const maxRetiredPaths = 16
+// CAFilesLeftError is what DeleteCA returns when the CA was deleted but some
+// of its files could not be removed. Folders lists the certificates folders
+// whose ca folder may still hold them.
+type CAFilesLeftError struct {
+	Folders []string
+	Err     error
+}
 
-// splitRetiredPaths reads the retired_certs_paths column.
-func splitRetiredPaths(value string) []string {
-	var paths []string
-	for _, line := range strings.Split(value, "\n") {
-		if line = strings.TrimSpace(line); line != "" {
-			paths = append(paths, line)
-		}
+func (e *CAFilesLeftError) Error() string {
+	return "the certificate authority was deleted, but its files could not all be removed: " + e.Err.Error()
+}
+
+func (e *CAFilesLeftError) Unwrap() error { return e.Err }
+
+// parseRetiredPaths reads the retired_certs_paths column: a JSON array, so a
+// folder name keeps every character it was saved with, spaces and line
+// breaks included. An earlier build of this release kept one folder a line,
+// which is still read.
+func parseRetiredPaths(value string) []string {
+	if value == "" {
+		return nil
 	}
-	return paths
+	var paths []string
+	if err := json.Unmarshal([]byte(value), &paths); err != nil {
+		paths = strings.Split(value, "\n")
+	}
+	return slices.DeleteFunc(paths, func(path string) bool { return path == "" })
+}
+
+// encodeRetiredPaths writes the retired_certs_paths column.
+func encodeRetiredPaths(paths []string) string {
+	if len(paths) == 0 {
+		return ""
+	}
+	encoded, err := json.Marshal(paths)
+	if err != nil {
+		// A list of strings always encodes.
+		panic(err)
+	}
+	return string(encoded)
 }
 
 // withRetiredPath adds old to the remembered folders and drops current, the
 // folder now in use, so a move back to an earlier folder does not mark it
-// for removal. The oldest are dropped past maxRetiredPaths.
-func withRetiredPath(value, old, current string) string {
+// for removal. Nothing else is dropped: every folder listed may still hold
+// trust files, and forgetting one would leave them after the CA is deleted.
+func withRetiredPath(paths []string, old, current string) []string {
 	var kept []string
-	for _, path := range splitRetiredPaths(value) {
-		if path != old && path != current {
+	for _, path := range paths {
+		if path != "" && path != old && path != current && !slices.Contains(kept, path) {
 			kept = append(kept, path)
 		}
 	}
 	if old != "" && old != current {
 		kept = append(kept, old)
 	}
-	if len(kept) > maxRetiredPaths {
-		kept = kept[len(kept)-maxRetiredPaths:]
-	}
-	return strings.Join(kept, "\n")
+	return kept
 }
 
 // removeCAFiles removes the CA bundles and the CRLs from a certificates
@@ -711,17 +759,6 @@ func (cg *CertGenerator) UpdateCertsBasePath(ctx context.Context, basePath strin
 	if err != nil {
 		return "", fmt.Errorf("the CA certificate could not be written under the new folder, so the folder was not changed: %w", err)
 	}
-	// The CA is matched as well, so a CA made or removed in the meantime is
-	// not given a path written for the one before it.
-	result, err := cg.db.ExecContext(ctx, `
-		UPDATE mtls_config SET certs_base_path = ?, ca_cert_path = ?, updated_at = ? WHERE id = 1 AND ca_cert = ?
-	`, dir, certPath, time.Now(), config.CACert)
-	if err != nil {
-		return "", fmt.Errorf("failed to update certs base path: %w", err)
-	}
-	if n, _ := result.RowsAffected(); n == 0 {
-		return "", errors.New("the certificate authority changed while the folder was being moved; try again")
-	}
 	// The ca folders are compared, not the folders above them: a new folder
 	// whose ca is a link to the old one holds the very lists just written.
 	// Only a folder known to be the same is spared: one that cannot be
@@ -731,6 +768,17 @@ func (cg *CertGenerator) UpdateCertsBasePath(ctx context.Context, basePath strin
 	// certificates root; the new one always is.
 	_, oldErr := cg.certsDir(state.basePath)
 	oldUsable := state.basePath != "" && oldErr == nil && !same
+	// The old folder's trust files are left, since something may still read
+	// them, and the folder is remembered so deleting the CA removes them. It
+	// is saved in the same write as the new folder, so the move cannot be
+	// kept while the folder it left is forgotten.
+	retiredFrom := ""
+	if oldUsable {
+		retiredFrom = state.basePath
+	}
+	if err := cg.saveMovedFolder(ctx, dir, certPath, config.CACert, retiredFrom); err != nil {
+		return "", err
+	}
 	if err := cg.refreshCRLLocked(); err != nil {
 		slog.Warn("the mTLS certificate revocation list could not be written under the new folder", "error", err)
 		// A list that was already in the new folder was not written by this
@@ -750,23 +798,39 @@ func (cg *CertGenerator) UpdateCertsBasePath(ctx context.Context, basePath strin
 		if err := cg.retireCRLFiles(state.basePath); err != nil {
 			slog.Warn("the revocation lists in the old certificates folder could not be removed; remove crl.pem and crl-previous.pem there", "error", err)
 		}
-		// Its trust files are left, since something may still read them,
-		// and the folder is remembered so deleting the CA removes them.
-		if err := cg.rememberRetiredPath(ctx, state.basePath, dir); err != nil {
-			slog.Warn("the old certificates folder could not be remembered; if the CA is deleted later, remove the ca folder there by hand", "folder", state.basePath, "error", err)
-		}
 	}
 	return dir, nil
 }
 
-// rememberRetiredPath records old as a folder the CA was moved out of.
-func (cg *CertGenerator) rememberRetiredPath(ctx context.Context, old, current string) error {
-	var retired sql.NullString
-	if err := cg.db.QueryRowContext(ctx, `SELECT retired_certs_paths FROM mtls_config WHERE id = 1`).Scan(&retired); err != nil {
-		return err
+// saveMovedFolder saves the new certificates folder, the path of the CA
+// certificate in it and the folders the CA was moved out of, in one
+// transaction. retiredFrom, when set, is added to those folders, and dir is
+// dropped from them since it is in use again. The CA is matched as well, so a
+// CA made or removed in the meantime is not given a path written for the one
+// before it.
+func (cg *CertGenerator) saveMovedFolder(ctx context.Context, dir, certPath, caCert, retiredFrom string) error {
+	tx, err := cg.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("failed to update certs base path: %w", err)
 	}
-	_, err := cg.db.ExecContext(ctx, `UPDATE mtls_config SET retired_certs_paths = ? WHERE id = 1`, withRetiredPath(retired.String, old, current))
-	return err
+	defer func() { _ = tx.Rollback() }()
+	var retired sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT retired_certs_paths FROM mtls_config WHERE id = 1`).Scan(&retired); err != nil {
+		return fmt.Errorf("failed to update certs base path: %w", err)
+	}
+	result, err := tx.ExecContext(ctx, `
+		UPDATE mtls_config SET certs_base_path = ?, ca_cert_path = ?, retired_certs_paths = ?, updated_at = ? WHERE id = 1 AND ca_cert = ?
+	`, dir, certPath, encodeRetiredPaths(withRetiredPath(parseRetiredPaths(retired.String), retiredFrom, dir)), time.Now(), caCert)
+	if err != nil {
+		return fmt.Errorf("failed to update certs base path: %w", err)
+	}
+	if n, _ := result.RowsAffected(); n == 0 {
+		return errors.New("the certificate authority changed while the folder was being moved; try again")
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("failed to update certs base path: %w", err)
+	}
+	return nil
 }
 
 // GetMiddlewareConfig retrieves the mTLS middleware plugin configuration
