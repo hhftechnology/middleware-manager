@@ -40,6 +40,20 @@ jobs:
       - name: Run tests
         run: go test -race -covermode=atomic -coverprofile=coverage.out ./...
 
+      - name: Verify ForwardAuth through real Traefik
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          trap 'rm -rf -- "$work"' EXIT
+          archive="$work/traefik.tar.gz"
+          curl --fail --silent --show-error --location --retry 2 --max-time 90 \
+            https://github.com/traefik/traefik/releases/download/v3.7.20/traefik_v3.7.20_linux_amd64.tar.gz \
+            --output "$archive"
+          printf '%s  %s\n' 389736d8b121d4d41e044294df03ba4d8fe4ea3744e38ae270c10fbdaab8e10a "$archive" | sha256sum --check
+          tar -xzf "$archive" -C "$work" traefik
+          MM_TRAEFIK_BIN="$work/traefik" go test -race -count=1 ./services -run '^TestForwardAuthThroughTraefik$' -v
+
       - name: Coverage floors
         run: ./scripts/check-coverage.sh coverage.out
 

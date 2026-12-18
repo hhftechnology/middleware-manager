@@ -103,9 +103,10 @@ type ConfigProxy struct {
 	// both under cacheMutex. A build is cached only if no invalidation came
 	// while it ran and no build started after it has been cached already, so
 	// a slow build cannot put back a configuration a change has replaced.
-	generation uint64
-	started    uint64
-	published  uint64
+	generation      uint64
+	cacheGeneration uint64
+	started         uint64
+	published       uint64
 	// warnings are the overrides the last merge left out, kept with the
 	// cache they describe.
 	warnings []ProxyWarning
@@ -176,7 +177,6 @@ func (cp *ConfigProxy) mergedConfig(ctx context.Context) (config *ProxiedTraefik
 	cp.cacheMutex.RUnlock()
 
 	cp.cacheMutex.Lock()
-	staleCache := cp.cache
 	cp.started++
 	build, generation := cp.started, cp.generation
 	cp.cacheMutex.Unlock()
@@ -184,7 +184,13 @@ func (cp *ConfigProxy) mergedConfig(ctx context.Context) (config *ProxiedTraefik
 	// Build the base config OUTSIDE the lock to avoid blocking readers
 	config, owned, err := cp.baseConfig(ctx)
 	if err != nil {
-		return staleCache, staleCache != nil, fmt.Errorf("failed to build the base configuration: %w", err)
+		cp.cacheMutex.RLock()
+		var lastGood *ProxiedTraefikConfig
+		if cp.generation == generation && cp.cacheGeneration == generation {
+			lastGood = cp.cache
+		}
+		cp.cacheMutex.RUnlock()
+		return lastGood, lastGood != nil, fmt.Errorf("failed to build the base configuration: %w", err)
 	}
 
 	// Merge MW-manager additions (no lock needed, operates on local config)
@@ -215,24 +221,30 @@ func (cp *ConfigProxy) mergedConfig(ctx context.Context) (config *ProxiedTraefik
 		config.verbatim = config.upstream
 	}
 
-	// Lock only to swap the cache. A build overtaken by an invalidation or
-	// by a newer build still answers its own caller, but is not cached.
+	// A response is itself a publication: Traefik can apply it even if we
+	// never cache it. Do not answer with a superseded policy generation.
 	cp.cacheMutex.Lock()
-	current := generation == cp.generation && build > cp.published
-	changed := false
-	if current {
-		cp.cache = config
-		cp.cacheExpiry = time.Now().Add(cp.cacheDuration)
-		cp.published = build
-		changed = !reflect.DeepEqual(cp.warnings, warnings)
-		cp.warnings = warnings
-		cp.pangolinMTLS = pangolinMTLS
+	if build <= cp.published || generation != cp.generation {
+		var replacement *ProxiedTraefikConfig
+		if cp.cacheGeneration == cp.generation && time.Now().Before(cp.cacheExpiry) {
+			replacement = cp.cache
+		}
+		cp.cacheMutex.Unlock()
+		cp.notices.EndPass()
+		if replacement != nil {
+			return replacement, false, nil
+		}
+		return nil, false, errors.New("configuration changed during the build; retry the poll")
 	}
+	cp.cache = config
+	cp.cacheGeneration = generation
+	cp.cacheExpiry = time.Now().Add(cp.cacheDuration)
+	cp.published = build
+	changed := !reflect.DeepEqual(cp.warnings, warnings)
+	cp.warnings = warnings
+	cp.pangolinMTLS = pangolinMTLS
 	cp.cacheMutex.Unlock()
 	cp.notices.EndPass()
-	if !current {
-		slog.Debug("a configuration built before a change was not cached")
-	}
 
 	if changed {
 		for _, w := range warnings {

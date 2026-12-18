@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -216,5 +217,37 @@ func TestIndexFetchCountsEachRouterOnce(t *testing.T) {
 	)
 	if got := index.newOnHost["a.example.com"]; got != 1 {
 		t.Errorf("newOnHost = %d, want 1 for one router listed twice and one without a service", got)
+	}
+}
+
+func TestResourceWatcherDoesNotRebindHostOnlyProtection(t *testing.T) {
+	for _, tc := range []struct {
+		name, policy string
+	}{
+		{"mutual TLS", `UPDATE resources SET mtls_enabled = 1 WHERE id = 'protected'`},
+		{"managed middleware", `INSERT INTO middlewares (id, name, type, config) VALUES ('policy', 'Policy', 'headers', '{}');
+			INSERT INTO resource_middlewares (resource_id, middleware_id) VALUES ('protected', 'policy')`},
+		{"external middleware", `INSERT INTO resource_external_middlewares (resource_id, middleware_name) VALUES ('protected', 'policy@file')`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := newTestDB(t)
+			const host = "app.example.test"
+			if _, err := db.Exec(`INSERT INTO resources (id,pangolin_router_id,host,service_id,org_id,site_id,status)
+				VALUES ('protected','old-id',?,'svc','org','site','active')`, host); err != nil {
+				t.Fatal(err)
+			}
+			for statement := range strings.SplitSeq(tc.policy, ";") {
+				if _, err := db.Exec(statement); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rw := &ResourceWatcher{db: db, fetcher: fixedResources{{ID: "new-id", Host: host, ServiceID: "svc"}}}
+			if err := rw.checkResources(); err == nil || !strings.Contains(err.Error(), "does not prove the identity") {
+				t.Fatalf("unverified replacement result: %v", err)
+			}
+			if owners := activeOwners(t, db, host); !reflect.DeepEqual(owners, map[string]string{"old-id": "protected"}) {
+				t.Fatalf("assignment identity changed or was retired: %v", owners)
+			}
+		})
 	}
 }

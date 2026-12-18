@@ -33,6 +33,12 @@ func (cp *ConfigProxy) mergeMiddlewareManagerConfig(config *ProxiedTraefikConfig
 		return nil, nil, fmt.Errorf("failed to fetch resources: %w", err)
 	}
 
+	if owned == nil {
+		if err := cp.validateProtectedRouterBindings(config.HTTP.Routers, resources); err != nil {
+			return nil, nil, err
+		}
+	}
+
 	// Load global security config
 	securityCfg, err := cp.loadSecurityConfig()
 	if err != nil {

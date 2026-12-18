@@ -1640,12 +1640,8 @@ func TestMapToOrderedTLSKeepsEveryDomainShape(t *testing.T) {
 	}
 }
 
-// TestABuildOvertakenByAChangeIsNotCached covers a build still running when
-// a change invalidates the cache: its result answers its own caller but is
-// not cached, so the next request builds again from the changed state. It
-// also covers two builds at once: the one that started later is cached, and
-// the earlier one, finishing last, does not replace it.
-func TestABuildOvertakenByAChangeIsNotCached(t *testing.T) {
+// TestASupersededBuildIsNotServed checks both invalidation and overlapping polls.
+func TestASupersededBuildIsNotServed(t *testing.T) {
 	db := newTestDB(t)
 	cm := newTestConfigManager(t)
 
@@ -1667,16 +1663,19 @@ func TestABuildOvertakenByAChangeIsNotCached(t *testing.T) {
 	cp.cacheDuration = time.Hour
 
 	// A change lands while the first build is running.
-	done := make(chan *ProxiedTraefikConfig)
+	done := make(chan error, 1)
 	go func() {
-		config, _ := cp.GetMergedConfig(context.Background())
-		done <- config
+		config, err := cp.GetMergedConfig(context.Background())
+		if config != nil {
+			err = fmt.Errorf("the first caller got superseded config: %v", config.HTTP.Routers)
+		}
+		done <- err
 	}()
 	<-entered
 	cp.InvalidateCache()
 	close(release[1])
-	if config := <-done; config == nil || config.HTTP.Routers["r1"] == nil {
-		t.Fatalf("the first caller got %v, want its own build", config)
+	if err := <-done; err == nil || !strings.Contains(err.Error(), "configuration changed during the build") {
+		t.Fatalf("the first caller got %v, want an invalidated build error", err)
 	}
 
 	// Two builds overlap; the later one finishes first.
@@ -1701,7 +1700,9 @@ func TestABuildOvertakenByAChangeIsNotCached(t *testing.T) {
 	}
 	<-entered
 	close(release[2])
-	<-first
+	if config := <-first; config == nil || config.HTTP.Routers["r3"] == nil {
+		t.Fatalf("the slower caller got %v, want the current result", config)
+	}
 
 	cached, err := cp.GetMergedConfig(context.Background())
 	if err != nil {

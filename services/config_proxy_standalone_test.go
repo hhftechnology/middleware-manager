@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/hhftechnology/middleware-manager/models"
 )
@@ -331,7 +332,8 @@ func TestStandaloneWhenTheTraefikAPIFails(t *testing.T) {
 	}
 
 	f.traefikFails.Store(true)
-	f.cp.InvalidateCache()
+	// Expiry alone is not a policy change.
+	f.cp.cacheExpiry = time.Now().Add(-time.Second)
 	stale, err := f.cp.GetMergedConfig(context.Background())
 	if err != nil {
 		t.Fatalf("GetMergedConfig() with the Traefik API failing after a good poll = %v, want the last good config", err)
@@ -341,6 +343,11 @@ func TestStandaloneWhenTheTraefikAPIFails(t *testing.T) {
 	}
 	if _, ok := stale.HTTP.Routers["whoami-auth"]; !ok {
 		t.Error("the last good configuration lost the copy")
+	}
+
+	f.cp.InvalidateCache()
+	if config, err := f.cp.GetMergedConfig(context.Background()); err == nil || config != nil {
+		t.Fatalf("poll after a policy invalidation = %v, %v; want an error, not the superseded configuration", config, err)
 	}
 }
 
