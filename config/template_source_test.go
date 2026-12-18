@@ -149,6 +149,14 @@ func TestAnOlderTemplatesFileStillGetsNewTemplates(t *testing.T) {
 	if !sameJSON(config, `{"average":7}`) {
 		t.Errorf("rate-limit = %s, want the operator's own {\"average\":7}", config)
 	}
+	var name, kind string
+	if err := db.QueryRow(`SELECT name, type, config FROM middlewares WHERE id = 'anubis'`).Scan(&name, &kind, &config); err != nil {
+		t.Fatalf("read Anubis template: %v", err)
+	}
+	if name != "Anubis" || kind != "forwardAuth" ||
+		!sameJSON(config, `{"address":"http://anubis:8080/.within.website/x/cmd/anubis/api/check","trustForwardHeader":false}`) {
+		t.Errorf("Anubis template = %q, %q, %s; want native ForwardAuth with the internal check URL and untrusted client headers", name, kind, config)
+	}
 }
 
 // TestAnUnreadableTemplatesFileStillGetsTheShippedTemplates checks that a

@@ -135,6 +135,18 @@ CREATE TABLE IF NOT EXISTS mtls_clients (
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+-- Revoked client certificates. A row outlives the client it came from, so
+-- deleting a revoked client never makes its certificate valid again. serial
+-- is the certificate's serial number in decimal; issuer is its issuer's
+-- distinguished name, DER encoded, in hexadecimal.
+CREATE TABLE IF NOT EXISTS mtls_revoked (
+    serial TEXT PRIMARY KEY,
+    name TEXT DEFAULT '',
+    issuer TEXT DEFAULT '',
+    expiry TIMESTAMP,
+    revoked_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
 -- Initialize mTLS config singleton row
 INSERT OR IGNORE INTO mtls_config (id) VALUES (1);
 

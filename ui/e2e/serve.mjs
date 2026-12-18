@@ -8,7 +8,7 @@
 import { execFileSync, spawn } from 'node:child_process'
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
 import { fileURLToPath } from 'node:url'
 
@@ -18,10 +18,15 @@ const port = process.env.E2E_PORT ?? '3466'
 const upstreamAddr = process.env.E2E_UPSTREAM_ADDR ?? '127.0.0.1:3467'
 
 const work = mkdtempSync(join(tmpdir(), 'mm-e2e-'))
-// The tests type this folder into the screen, so it is a path both sides know.
-const certsRoot = process.env.E2E_CERTS_ROOT ?? '/tmp/mm-e2e-certs'
-rmSync(certsRoot, { recursive: true, force: true })
-mkdirSync(certsRoot, { recursive: true })
+// Only clean up a directory this process exclusively created. Never use or
+// clear a path outside the temporary directory supplied by the test config.
+const requestedRoot = process.env.E2E_CERTS_ROOT
+if (requestedRoot && (dirname(resolve(requestedRoot)) !== resolve(tmpdir()) ||
+  !/^mm-e2e-certs-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(basename(requestedRoot)))) {
+  throw new Error('E2E_CERTS_ROOT must be a generated test directory directly under the system temp directory')
+}
+const certsRoot = requestedRoot ? resolve(requestedRoot) : join(work, 'certs-root')
+mkdirSync(certsRoot, { mode: 0o700 })
 const bin = join(work, 'bin')
 
 function build(output, pkg) {
@@ -76,6 +81,10 @@ const manager = spawn(join(bin, 'manager'), [], {
     ALLOW_LOCAL_DATA_SOURCES: 'true',
     CHECK_INTERVAL_SECONDS: '1',
     LOG_LEVEL: 'warn',
+    ADMIN_TOKEN: process.env.E2E_ADMIN_TOKEN ?? 'e2e-admin-token-0123456789',
+    // A token file from the caller's environment would win over the token
+    // the tests send, so the test manager never reads one.
+    ADMIN_TOKEN_FILE: '',
   },
 })
 children.push(manager)

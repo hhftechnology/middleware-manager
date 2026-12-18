@@ -17,7 +17,7 @@ import (
 // the tag it is built for, so the image, its tag and /api/version agree. The
 // release workflow reads this line too: it never tags a number lower than the
 // one written here, which is how a new major release such as 5.0.0 is started.
-var Version = "5.0.0"
+var Version = "5.1.0"
 
 // Commit and BuildTime are stamped with -ldflags -X by the Makefile, the
 // Dockerfile and CI. Left empty, they are read from the build's own VCS

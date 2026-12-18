@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"strings"
 )
@@ -73,7 +74,7 @@ func ValidateOutboundURL(raw string, allowLocal bool) error {
 	}
 
 	if ip := net.ParseIP(host); ip != nil {
-		if !allowLocal && isLocalAddress(ip) {
+		if !allowLocal && IsLocalAddress(ip) {
 			return fmt.Errorf("%w: %s", ErrURLLocalTarget, ip)
 		}
 		return nil
@@ -93,16 +94,16 @@ func ValidateOutboundURL(raw string, allowLocal bool) error {
 	// is checked below.
 	addresses, _ := net.LookupIP(host)
 	for _, ip := range addresses {
-		if isLocalAddress(ip) {
+		if IsLocalAddress(ip) {
 			return fmt.Errorf("%w: %q resolves to %s", ErrURLLocalTarget, host, ip)
 		}
 	}
 	return nil
 }
 
-// isLocalAddress reports whether an address names this machine, its link, or a
+// IsLocalAddress reports whether an address names this machine, its link, or a
 // cloud provider's metadata service.
-func isLocalAddress(ip net.IP) bool {
+func IsLocalAddress(ip net.IP) bool {
 	switch {
 	case ip.IsLoopback():
 		return true
@@ -118,4 +119,61 @@ func isLocalAddress(ip net.IP) bool {
 	default:
 		return false
 	}
+}
+
+// ErrCredentialsOverHTTP refuses a data source that would send its basic
+// auth or bearer token in clear text across a network this service does not
+// own.
+var ErrCredentialsOverHTTP = errors.New("credentials are sent only over https, or over http to a container name or a private address; use an https address or remove the credentials")
+
+// CredentialsSafeOver reports whether a request to u may carry a data
+// source's credentials. https always may. Plain http may only when the host
+// is on this machine or its private network: a container or service name
+// with no dot, localhost, or a loopback or private address. Anywhere else a
+// password or token over http can be read on the way.
+func CredentialsSafeOver(u *url.URL) bool {
+	if u == nil {
+		return false
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		return true
+	case "http":
+	default:
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "" {
+		return false
+	}
+	// netip reads an IPv6 address with a zone too, which net.ParseIP does
+	// not, so a zoned public address is not mistaken for a name with no dot.
+	if addr, err := netip.ParseAddr(host); err == nil {
+		addr = addr.Unmap()
+		return addr.IsLoopback() || addr.IsPrivate()
+	}
+	if strings.Contains(host, ":") {
+		return false // an address that could not be read
+	}
+	return host == "localhost" || strings.HasSuffix(host, ".localhost") || !strings.Contains(host, ".")
+}
+
+// CheckCredentialTransport refuses an address that would carry credentials
+// in clear text, as CredentialsSafeOver decides. An address with no
+// credentials to send is not checked.
+//
+// An empty address is not checked either: nothing is sent to it, and a data
+// source without one uses the address given at start, without credentials.
+func CheckCredentialTransport(raw string, hasCredentials bool) error {
+	if !hasCredentials || strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrURLUnparsable, err)
+	}
+	if !CredentialsSafeOver(u) {
+		return ErrCredentialsOverHTTP
+	}
+	return nil
 }

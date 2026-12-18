@@ -1,5 +1,5 @@
-import { screen, within } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { screen, waitFor, within } from '@testing-library/react'
+import { describe, expect, it, vi } from 'vitest'
 
 import { makeDataSource } from '@/test/fixtures'
 import { findTitle, renderApp } from '@/test/render'
@@ -72,6 +72,98 @@ describe('Settings', () => {
         },
       },
     ])
+  })
+
+  it('removes a saved token only when asked', async () => {
+    const { user, server } = renderApp('/settings', {
+      'GET /api/datasource': twoSources,
+      'PUT /api/datasource/traefik': { body: {} },
+    })
+    const form = await screen.findByRole('form', { name: 'Traefik connection' })
+    await user.click(within(form).getByRole('checkbox', { name: /Remove the saved token/ }))
+    await user.click(within(form).getByRole('button', { name: 'Save Traefik settings' }))
+    expect(await screen.findByText('Traefik settings saved')).toBeInTheDocument()
+    expect(server.writes()).toEqual([
+      {
+        method: 'PUT',
+        path: '/api/datasource/traefik',
+        body: {
+          type: 'traefik',
+          url: 'http://traefik:8080',
+          basic_auth: { username: '', password: '' },
+          bearer_token: '',
+          clear_bearer_token: true,
+        },
+      },
+    ])
+    expect(within(form).getByRole('checkbox', { name: /Remove the saved token/ })).not.toBeChecked()
+    expect(within(form).getByLabelText(/Bearer token/)).toBeEnabled()
+  })
+
+  it('names the static configuration file a Traefik loads', async () => {
+    const { user, server } = renderApp('/settings', {
+      'GET /api/datasource': twoSources,
+      'PUT /api/datasource/traefik': { body: {} },
+    })
+    const pangolin = await screen.findByRole('form', { name: 'Pangolin connection' })
+    expect(within(pangolin).queryByLabelText(/Static configuration file/)).not.toBeInTheDocument()
+    const form = await screen.findByRole('form', { name: 'Traefik connection' })
+    await user.type(within(form).getByLabelText(/Static configuration file/), ' edge.yml ')
+    await user.click(within(form).getByRole('button', { name: 'Save Traefik settings' }))
+    expect(await screen.findByText('Traefik settings saved')).toBeInTheDocument()
+    expect(server.writes()).toEqual([
+      {
+        method: 'PUT',
+        path: '/api/datasource/traefik',
+        body: {
+          type: 'traefik',
+          url: 'http://traefik:8080',
+          basic_auth: { username: '', password: '' },
+          bearer_token: '',
+          static_config_path: 'edge.yml',
+        },
+      },
+    ])
+  })
+
+  it('locks the token while a save runs, so nothing typed then is lost', async () => {
+    const { user } = renderApp('/settings', {
+      'GET /api/datasource': twoSources,
+      'PUT /api/datasource/traefik': { body: {} },
+    })
+    const answer = globalThis.fetch
+    const gate: { release?: () => void } = {}
+    const held = new Promise<void>((resolve) => {
+      gate.release = resolve
+    })
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.method === 'PUT') await held
+      return answer(input, init)
+    })
+    const form = await screen.findByRole('form', { name: 'Traefik connection' })
+    const token = within(form).getByLabelText(/Bearer token/)
+    await user.type(token, 'first-token')
+    await user.click(within(form).getByRole('button', { name: 'Save Traefik settings' }))
+    expect(token).toBeDisabled()
+    // Base UI's checkbox is a span: it marks itself disabled with data-disabled.
+    expect(within(form).getByRole('checkbox', { name: /Remove the saved token/ })).toHaveAttribute('data-disabled')
+    gate.release?.()
+    expect(await screen.findByText('Traefik settings saved')).toBeInTheDocument()
+    await waitFor(() => expect(token).toBeEnabled())
+    expect(token).toHaveValue('')
+  })
+
+  it('keeps the removal asked for when saving fails', async () => {
+    const { user } = renderApp('/settings', {
+      'GET /api/datasource': twoSources,
+      'PUT /api/datasource/traefik': { status: 500, body: { message: 'The database is busy' } },
+    })
+    const form = await screen.findByRole('form', { name: 'Traefik connection' })
+    await user.click(within(form).getByRole('checkbox', { name: /Remove the saved token/ }))
+    await user.click(within(form).getByRole('button', { name: 'Save Traefik settings' }))
+    expect(await within(form).findByText(/The database is busy/)).toBeInTheDocument()
+    expect(within(form).getByRole('checkbox', { name: /Remove the saved token/ })).toBeChecked()
+    expect(within(form).getByLabelText(/Bearer token/)).toBeDisabled()
   })
 
   it('switches to the other source', async () => {

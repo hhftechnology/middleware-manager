@@ -1,25 +1,41 @@
 package services
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"strings"
 
 	"github.com/hhftechnology/middleware-manager/database"
 	"github.com/hhftechnology/middleware-manager/internal/logging"
 	"github.com/hhftechnology/middleware-manager/models"
 )
 
-// loadGlobalMTLSConfig retrieves global mTLS settings (including plugin defaults).
+// afterMTLSConfigRead runs between the two reads of loadGlobalMTLSConfig. It
+// does nothing, and lets a test change the database at that moment.
+var afterMTLSConfigRead = func() {}
+
+// loadGlobalMTLSConfig retrieves global mTLS settings (including plugin
+// defaults). The trust bundle path and the revoked serials are read in one
+// read-only transaction, so the configuration never pairs one generation's
+// bundle with another's revocations: a CA deleted between two separate reads
+// would otherwise leave the old bundle in place with its revocations gone.
 func (cp *ConfigProxy) loadGlobalMTLSConfig() (*mtlsConfigData, error) {
+	tx, err := cp.db.BeginTx(context.Background(), &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, fmt.Errorf("failed to check mTLS config: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
 	var enabled int
 	var caCertPath string
 	var middlewareRules, middlewareRequestHeaders, middlewareRejectMessage sql.NullString
 	var middlewareRefreshInterval sql.NullInt64
 
-	err := cp.db.QueryRow(`
+	err = tx.QueryRow(`
 		SELECT enabled, ca_cert_path, middleware_rules, middleware_request_headers,
 		       middleware_reject_message, middleware_refresh_interval
 		FROM mtls_config WHERE id = 1
@@ -33,6 +49,7 @@ func (cp *ConfigProxy) loadGlobalMTLSConfig() (*mtlsConfigData, error) {
 		return nil, fmt.Errorf("failed to check mTLS config: %w", err)
 	}
 
+	afterMTLSConfigRead()
 	if enabled != 1 || caCertPath == "" {
 		return nil, nil
 	}
@@ -64,6 +81,12 @@ func (cp *ConfigProxy) loadGlobalMTLSConfig() (*mtlsConfigData, error) {
 		cfg.RefreshInterval = fmt.Sprintf("%ds", middlewareRefreshInterval.Int64)
 	}
 
+	serials, err := ActiveRevokedSerials(tx)
+	if err != nil {
+		return nil, err
+	}
+	cfg.RevokedSerials = serials
+
 	return cfg, nil
 }
 
@@ -74,7 +97,17 @@ func (cp *ConfigProxy) loadGlobalMTLSConfig() (*mtlsConfigData, error) {
 //
 // postQuantumOnly makes the option it sets accept only post-quantum key
 // exchange. It changes this service's options only, never the upstream's.
-func (cp *ConfigProxy) applyRouterTLS(config *ProxiedTraefikConfig, state *mergeState, resource *resourceData, routerKey string, router map[string]interface{}, mtlsCfg *mtlsConfigData, postQuantumOnly bool) []string {
+//
+// standalone says the router is this service's copy of a router another
+// provider runs. The original keeps serving the same host, and Traefik picks
+// a host's TLS options during the handshake, before router priority counts:
+// when the two routers name different options, Traefik uses its default
+// options for the host and asks for no client certificate at all. So the
+// copy is given this service's option only when the original already names
+// it, and is left alone with a warning otherwise. With mutual TLS on, that
+// copy still gets the resource's mtlswhitelist middleware, so its request
+// rules keep applying to whatever the copy serves.
+func (cp *ConfigProxy) applyRouterTLS(config *ProxiedTraefikConfig, state *mergeState, resource *resourceData, routerKey string, router map[string]interface{}, mtlsCfg *mtlsConfigData, postQuantumOnly, standalone bool) []string {
 	state.notePangolinMTLS(config, resource.ID, router)
 	wantMTLS := resource.MTLSEnabled && mtlsCfg != nil
 	// Hardened TLS applies when mTLS does not, because the mTLS option is
@@ -82,6 +115,32 @@ func (cp *ConfigProxy) applyRouterTLS(config *ProxiedTraefikConfig, state *merge
 	wantHardening := resource.TLSHardeningEnabled && !resource.MTLSEnabled
 	if !wantMTLS && !wantHardening {
 		return nil
+	}
+	// A router without a TLS block of its own falls through to
+	// routerTLSBlock, which explains it.
+	if tlsConfig, ok := router["tls"].(map[string]interface{}); standalone && ok {
+		want := tlsHardenedOption
+		if wantMTLS {
+			want = mtlsVerifyOption
+		}
+		if message := standaloneTLSConflict(tlsConfig, want); message != "" {
+			state.warn(ProxyWarning{ResourceID: resource.ID, Router: routerKey, Code: warnStandaloneTLS, Message: message})
+			if !wantMTLS {
+				return nil
+			}
+			// The copy can still take traffic, so it keeps the resource's
+			// mtlswhitelist middleware and its request rules: a route that
+			// relied on them must not start admitting what they refused.
+			name, entry := resourceMTLSMiddleware(resource, mtlsCfg, &cp.notices)
+			if !state.claim(objectKindMiddleware, name, resource.ID) {
+				return nil
+			}
+			state.add(config.HTTP.Middlewares, objectKindMiddleware, name, resource.ID, entry)
+			return []string{name}
+		}
+		// The original names this option, served by this provider: the copy
+		// names it the same way, so both routers agree.
+		tlsConfig["options"] = want
 	}
 	if code, message := state.routerTLSBlock(config, router); code != "" {
 		state.warn(ProxyWarning{ResourceID: resource.ID, Router: routerKey, Code: code, Message: message})
@@ -114,6 +173,22 @@ func (cp *ConfigProxy) applyRouterTLS(config *ProxiedTraefikConfig, state *merge
 	state.add(config.HTTP.Middlewares, objectKindMiddleware, name, resource.ID, entry)
 	tlsConfig["options"] = mtlsVerifyOption
 	return []string{name}
+}
+
+// standaloneTLSConflict says why the copy of a router may not take the TLS
+// option want, or returns "" when the original router, whose options the
+// copy carries, already names that option of this service's.
+func standaloneTLSConflict(tlsConfig map[string]interface{}, want string) string {
+	current, _ := tlsConfig["options"].(string)
+	base, provider, _ := strings.Cut(current, "@")
+	if base == want && (provider == "" || provider == httpProviderName) {
+		return ""
+	}
+	shown := "Traefik's default TLS options"
+	if base != "" && base != defaultTLSOption {
+		shown = fmt.Sprintf("the TLS option %q", current)
+	}
+	return fmt.Sprintf("The router Traefik already runs for this host uses %s. Traefik chooses a host's TLS options before router priority counts, so a copy with different options makes Traefik fall back to its defaults and ask for no client certificate. Set tls.options to %q on that router, and this setting applies at the next refresh.", shown, want+"@"+httpProviderName)
 }
 
 // mtlsVerifyOptions asks a client for a certificate signed by the configured

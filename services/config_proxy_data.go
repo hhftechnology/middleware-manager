@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"slices"
 
@@ -29,6 +28,9 @@ type mtlsConfigData struct {
 	RejectMessage   string
 	RejectCode      int
 	RefreshInterval string
+	// RevokedSerials are the serial numbers, in decimal, of the revoked
+	// client certificates the middleware refuses.
+	RevokedSerials []string
 }
 
 type resourceData struct {
@@ -111,9 +113,7 @@ func (cp *ConfigProxy) fetchResourceData() ([]*resourceData, error) {
 			&middlewareID, &middlewarePriority, &middlewareName, &customServiceID,
 		)
 		if err != nil {
-			notice(&cp.notices, "resource-scan", "a stored resource could not be read, so its settings are not applied",
-				slog.String("error", err.Error()))
-			continue
+			return nil, fmt.Errorf("failed to scan resource policy: %w", err)
 		}
 
 		data, exists := resourceMap[rID]

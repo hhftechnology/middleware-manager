@@ -1,7 +1,8 @@
 # Build UI stage. pnpm comes from corepack at the version package.json pins,
 # and the lockfile is used as committed, so the image builds the same
 # dependencies the tests ran against.
-FROM node:22-alpine AS ui-builder
+# Only the static dist is copied to the target image; build it without QEMU.
+FROM --platform=$BUILDPLATFORM node:22-alpine AS ui-builder
 
 WORKDIR /app
 
@@ -80,7 +81,8 @@ RUN mkdir -p /data /conf
 ENV PANGOLIN_API_URL=http://pangolin:3001/api/v1 \
     TRAEFIK_CONF_DIR=/conf \
     DB_PATH=/data/middleware.db \
-    PORT=3456
+    PORT=3456 \
+    LISTEN_ADDR=0.0.0.0
 
 # Expose the port
 EXPOSE 3456

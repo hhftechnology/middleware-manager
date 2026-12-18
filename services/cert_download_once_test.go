@@ -19,7 +19,7 @@ func TestTakeClientP12HandsTheBundleOutOnce(t *testing.T) {
 	if _, err := cg.GenerateCA(models.CreateCARequest{CommonName: "Once CA"}, root); err != nil {
 		t.Fatalf("GenerateCA() error = %v", err)
 	}
-	client, err := cg.GenerateClientCert(models.CreateClientRequest{Name: "once", P12Password: "password123"})
+	client, err := cg.GenerateClientCert(models.CreateClientRequest{Name: "once", P12Password: "password123-long"})
 	if err != nil {
 		t.Fatalf("GenerateClientCert() error = %v", err)
 	}
@@ -65,7 +65,7 @@ func TestTakeClientP12RacingTakesGetOneBundle(t *testing.T) {
 	if _, err := cg.GenerateCA(models.CreateCARequest{CommonName: "Race CA"}, root); err != nil {
 		t.Fatalf("GenerateCA() error = %v", err)
 	}
-	client, err := cg.GenerateClientCert(models.CreateClientRequest{Name: "race", P12Password: "password123"})
+	client, err := cg.GenerateClientCert(models.CreateClientRequest{Name: "race", P12Password: "password123-long"})
 	if err != nil {
 		t.Fatalf("GenerateClientCert() error = %v", err)
 	}

@@ -26,6 +26,10 @@ import (
 // instead of stalling it.
 var integrationClient = &http.Client{Timeout: 30 * time.Second}
 
+// integrationAdminToken is the admin token the walk runs with. Every call
+// sends it, as a script does; the sign-in routes are walked too.
+const integrationAdminToken = "integration-admin-0123456789"
+
 // call is one request of the integration walk. route is the pattern it
 // exercises, as the route table names it; path and body may hold {name}
 // placeholders that earlier calls filled in.
@@ -79,6 +83,11 @@ func TestIntegrationEveryRoute(t *testing.T) {
 	if err := os.WriteFile(staticConfig, []byte("entryPoints:\n  web:\n    address: \":80\"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	// The certificates root exists, as Traefik's mounted folder does: a
+	// rollover is refused when the bundle Traefik reads cannot be written.
+	if err := os.MkdirAll(filepath.Join(dir, "mtls"), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	settings := map[string]string{
 		"DB_PATH":                    filepath.Join(dir, "mm.db"),
 		"CONFIG_DIR":                 filepath.Join(dir, "config"),
@@ -92,6 +101,7 @@ func TestIntegrationEveryRoute(t *testing.T) {
 		"ALLOW_LOCAL_DATA_SOURCES":   "true",
 		"CHECK_INTERVAL_SECONDS":     "1",
 		"LOG_LEVEL":                  "error",
+		"ADMIN_TOKEN":                integrationAdminToken,
 	}
 	cfg := app.LoadConfig(func(key string) (string, bool) {
 		v, ok := settings[key]
@@ -173,6 +183,9 @@ func walk() []call {
 	return []call{
 		{route: "GET /health", path: "/health", want: ok},
 		{route: "GET /ready", path: "/ready", want: ok},
+		{route: "GET /api/auth/session", path: "/api/auth/session", want: ok},
+		{route: "POST /api/auth/login", path: "/api/auth/login", body: `{"token":"` + integrationAdminToken + `"}`, want: ok},
+		{route: "POST /api/auth/logout", path: "/api/auth/logout", want: ok},
 		{route: "GET /api/version", path: "/api/version", want: ok},
 
 		{route: "GET /api/resources/{id}", path: "/api/resources/{res}", want: ok},
@@ -245,17 +258,22 @@ func walk() []call {
 		{route: "PUT /api/mtls/config/path", path: "/api/mtls/config/path", body: `{"certs_base_path":"certs"}`, want: ok},
 		{route: "POST /api/mtls/ca", path: "/api/mtls/ca", body: `{"common_name":"Walk CA","validity_days":1}`, want: created},
 		{route: "GET /api/mtls/clients", path: "/api/mtls/clients", want: ok},
-		{route: "POST /api/mtls/clients", path: "/api/mtls/clients", body: `{"name":"laptop","p12_password":"walk-secret","validity_days":1}`, want: created, keep: keepID("client")},
+		{route: "POST /api/mtls/clients", path: "/api/mtls/clients", body: `{"name":"laptop","p12_password":"walk-secret-pass","validity_days":1}`, want: created, keep: keepID("client")},
 		{route: "GET /api/mtls/clients/{id}", path: "/api/mtls/clients/{client}", want: ok},
 		{route: "GET /api/mtls/clients/{id}/download", path: "/api/mtls/clients/{client}/download", want: ok},
 		{route: "PUT /api/mtls/clients/{id}/revoke", path: "/api/mtls/clients/{client}/revoke", want: ok},
+		{route: "GET /api/mtls/revocation", path: "/api/mtls/revocation", want: ok},
 		{route: "DELETE /api/mtls/clients/{id}", path: "/api/mtls/clients/{client}", want: ok},
+		{route: "GET /api/mtls/crl", path: "/api/mtls/crl", want: ok},
+		{route: "POST /api/mtls/ca/rollover", path: "/api/mtls/ca/rollover", body: `{"common_name":"Walk CA 2","validity_days":1,"overlap_days":1}`, want: ok, keep: keepField("previous_ca_fingerprint", "prevca")},
+		{route: "POST /api/mtls/ca/end-overlap", path: "/api/mtls/ca/end-overlap", body: `{"previous_ca_fingerprint":"{prevca}"}`, want: ok},
 		{route: "PUT /api/mtls/enable", path: "/api/mtls/enable", want: ok},
 		{route: "GET /api/mtls/middleware/config", path: "/api/mtls/middleware/config", want: ok},
 		{route: "PUT /api/mtls/middleware/config", path: "/api/mtls/middleware/config", body: `{"rules":"[]","reject_message":"Denied","refresh_interval":60}`, want: ok},
 		{route: "GET /api/mtls/plugin/check", path: "/api/mtls/plugin/check", want: ok},
 		{route: "PUT /api/mtls/disable", path: "/api/mtls/disable", want: ok},
 		{route: "DELETE /api/mtls/ca", path: "/api/mtls/ca", want: ok},
+		{route: "POST /api/mtls/ca/cleanup", path: "/api/mtls/ca/cleanup", want: ok},
 
 		{route: "GET /api/plugins/catalogue", path: "/api/plugins/catalogue", want: ok, keep: catalogueHas("rewritebody", "geoblock")},
 		{route: "GET /api/plugins/configpath", path: "/api/plugins/configpath", want: ok},
@@ -371,6 +389,7 @@ func do(t *testing.T, method, url, body string) answer {
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
+	req.Header.Set("Authorization", "Bearer "+integrationAdminToken)
 	resp, err := integrationClient.Do(req)
 	if err != nil {
 		t.Fatalf("%s %s: %v", method, url, err)
@@ -403,6 +422,22 @@ func keepID(name string) func(*testing.T, map[string]string, []byte) {
 			t.Fatalf("the answer has no id: %s", body)
 		}
 		vars[name] = strings.Trim(string(created.ID), `"`)
+	}
+}
+
+// keepField saves a string field of the answer as vars[name].
+func keepField(field, name string) func(*testing.T, map[string]string, []byte) {
+	return func(t *testing.T, vars map[string]string, body []byte) {
+		t.Helper()
+		var answer map[string]any
+		if err := json.Unmarshal(body, &answer); err != nil {
+			t.Fatalf("the answer is not JSON: %s", body)
+		}
+		value, _ := answer[field].(string)
+		if value == "" {
+			t.Fatalf("the answer has no %s: %s", field, body)
+		}
+		vars[name] = value
 	}
 }
 

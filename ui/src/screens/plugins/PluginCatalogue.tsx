@@ -26,6 +26,21 @@ interface InstallButtonProps {
 }
 
 function InstallButton({ plugin, onInstall, pending }: InstallButtonProps) {
+  // The original mtlswhitelist is never installed from here: the button puts
+  // HHF Technology's build in its place, installed or not.
+  if (plugin.replacedBy) {
+    return (
+      <Button
+        appearance="secondary"
+        size="small"
+        disabled={pending}
+        aria-label={`Install HHF Technology's build in place of ${plugin.displayName}`}
+        onClick={onInstall}
+      >
+        {plugin.isInstalled ? "Switch to HHF Technology's build" : "Install HHF Technology's build"}
+      </Button>
+    )
+  }
   if (plugin.isInstalled) return <Badge color="green">Installed</Badge>
   return (
     <Button
@@ -38,6 +53,12 @@ function InstallButton({ plugin, onInstall, pending }: InstallButtonProps) {
       Install
     </Button>
   )
+}
+
+/** What a catalogue entry installs: the plugin itself, or the build that replaces it. */
+function installTarget(plugin: CataloguePlugin): [string, string] {
+  if (plugin.replacedBy) return [plugin.replacedBy, plugin.replacedByVersion ?? '']
+  return [plugin.import, plugin.latestVersion]
 }
 
 /**
@@ -54,7 +75,7 @@ export function PluginCatalogue() {
     retry: false,
     staleTime: CATALOGUE_FRESH_MS,
   })
-  const install = useChange((plugin: CataloguePlugin) => pluginsApi.install(plugin.import, plugin.latestVersion), {
+  const install = useChange((plugin: CataloguePlugin) => pluginsApi.install(...installTarget(plugin)), {
     invalidate: [keys.plugins.all],
     success: (_plugin, result) => result.message,
   })
@@ -71,6 +92,18 @@ export function PluginCatalogue() {
           <Text size="sm" color="subtle">
             {plugin.summary}
           </Text>
+          {plugin.replacedBy ? (
+            <Text size="sm">
+              Not supported for mutual TLS. Install {plugin.replacedBy} instead: it refuses revoked certificates, checks
+              each certificate against the chain Traefik verified, and trusts X-Forwarded-For only from proxies you
+              list.
+            </Text>
+          ) : null}
+          {plugin.recommended ? (
+            <span>
+              <Badge color="green">Recommended for mutual TLS</Badge>
+            </span>
+          ) : null}
         </div>
       ),
     },

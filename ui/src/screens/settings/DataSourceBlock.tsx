@@ -9,6 +9,7 @@ import { FieldRow } from '@/components/FieldRow'
 import { Badge } from '@/design-system/components/Badge'
 import { Banner } from '@/design-system/components/Banner'
 import { Button } from '@/design-system/components/Button'
+import { Checkbox } from '@/design-system/components/Checkbox'
 import { ContentBlock } from '@/design-system/components/ContentBlock'
 import { Field } from '@/design-system/components/Field'
 import { Form } from '@/design-system/components/Form'
@@ -107,7 +108,17 @@ export function DataSourceBlock({
             aria-label={`${label} connection`}
             onSubmit={(event) => {
               event.preventDefault()
-              save.mutate({ ...draft, url: draft.url.trim() })
+              const file = draft.static_config_path?.trim()
+              save.mutate(
+                { ...draft, url: draft.url.trim(), ...(file === undefined ? {} : { static_config_path: file }) },
+                {
+                  // A removal that went through is done: the next save should
+                  // keep whatever token is typed, not remove it again. Both
+                  // token controls are locked while the save runs, so this
+                  // clears only what was sent.
+                  onSuccess: () => setDraft((d) => ({ ...d, bearer_token: '', clear_bearer_token: undefined })),
+                },
+              )
             }}
           >
             <ChangeError error={save.error} />
@@ -150,9 +161,35 @@ export function DataSourceBlock({
                 type="password"
                 autoComplete="new-password"
                 value={draft.bearer_token}
+                disabled={save.isPending || draft.clear_bearer_token === true}
                 onValueChange={(bearer_token) => setDraft((d) => ({ ...d, bearer_token }))}
               />
             </Field>
+            {source.bearer_token_set ? (
+              <Checkbox
+                label="Remove the saved token"
+                description="For an API that no longer asks for one."
+                checked={draft.clear_bearer_token === true}
+                disabled={save.isPending}
+                onCheckedChange={(checked) =>
+                  setDraft((d) => ({ ...d, bearer_token: '', clear_bearer_token: checked === true }))
+                }
+              />
+            ) : null}
+            {source.type === 'traefik' ? (
+              <Field
+                name={`${name}-static-config`}
+                label="Static configuration file"
+                description="The file this Traefik loads its plugins from, in the folder of Middleware Manager's own Traefik static configuration. With more than one Traefik, revocations are counted as enforced only on those whose file loads HHF Technology's mtlswhitelist."
+              >
+                <Input
+                  className="font-mono"
+                  placeholder="traefik.yml"
+                  value={draft.static_config_path ?? ''}
+                  onValueChange={(static_config_path) => setDraft((d) => ({ ...d, static_config_path }))}
+                />
+              </Field>
+            ) : null}
             <Form.Actions>
               <Button type="submit" disabled={save.isPending || draft.url.trim() === ''}>
                 Save {label} settings

@@ -2,6 +2,7 @@ package util
 
 import (
 	"errors"
+	"net/url"
 	"testing"
 )
 
@@ -76,4 +77,26 @@ func FuzzOutboundURL(f *testing.F) {
 			}
 		}
 	})
+}
+
+func TestCredentialsSafeOverZonedIPv6(t *testing.T) {
+	for _, c := range []struct {
+		raw  string
+		want bool
+	}{
+		{"http://[2606:4700:4700::1111%250]:8080/", false},
+		{"http://[2606:4700:4700::1111]:8080/", false},
+		{"http://[fd00::1%250]:8080/", true},
+		{"http://[::1]:8080/", true},
+		{"http://[::ffff:10.0.0.5]:8080/", true},
+		{"http://[::ffff:203.0.113.7]:8080/", false},
+	} {
+		u, err := url.Parse(c.raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := CredentialsSafeOver(u); got != c.want {
+			t.Errorf("CredentialsSafeOver(%s) = %v, want %v", c.raw, got, c.want)
+		}
+	}
 }

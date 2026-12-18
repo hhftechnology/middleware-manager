@@ -38,6 +38,8 @@ type Server struct {
 	configManager           *services.ConfigManager
 	configProxy             *services.ConfigProxy
 	traefikStaticConfigPath string
+	// auth checks the admin token on every management route.
+	auth *adminAuth
 	// readiness keeps a readiness check that keeps failing from being
 	// written to the log on every probe.
 	readiness logging.Failures
@@ -52,7 +54,9 @@ type Route struct {
 
 // ServerConfig contains configuration options for the server
 type ServerConfig struct {
-	Port        string
+	Port string
+	// ListenAddr is the address Start listens on; every address when empty.
+	ListenAddr  string
 	UIPath      string
 	Debug       bool
 	AllowCORS   bool
@@ -64,6 +68,15 @@ type ServerConfig struct {
 	// MTLSCertsRoot is the directory mTLS certificate files must stay inside.
 	// Empty refuses every certificate write.
 	MTLSCertsRoot string
+	// MTLSKeyPassphrase encrypts the mTLS CA private keys. Empty keeps them
+	// as plain PEM.
+	MTLSKeyPassphrase []byte
+	// MTLSKeyPassphraseUnreadable says a passphrase file was configured but
+	// could not be read, so no new CA key may be stored in plain.
+	MTLSKeyPassphraseUnreadable bool
+	// MTLSKeyPassphrasePrevious is the passphrase the CA keys were encrypted
+	// with before MTLSKeyPassphrase. Keys it opens are re-encrypted at start.
+	MTLSKeyPassphrasePrevious []byte
 	// PluginCatalogueURL is where the plugin catalogue is read. Empty means
 	// the public Traefik catalogue.
 	PluginCatalogueURL string
@@ -73,6 +86,14 @@ type ServerConfig struct {
 	// ProviderToken, when set, is the bearer token Traefik's HTTP provider
 	// must send to read the configuration endpoints.
 	ProviderToken string
+	// AdminToken, when set, is what a client must sign in with, or send as a
+	// bearer token, to use the management API. Without it the API stays
+	// open, except that certificate authority changes and certificate
+	// downloads are refused.
+	AdminToken string
+	// TrustedProxies are the reverse proxies whose X-Forwarded-For header
+	// names the client for the sign-in limit. Empty trusts none.
+	TrustedProxies TrustedProxies
 }
 
 // NewServer creates a new API server
@@ -125,7 +146,27 @@ func NewServer(dbWrapper *database.DB, config ServerConfig, configManager *servi
 	// Initialize MTLSHandler for mTLS certificate management
 	mtlsHandler := handlers.NewMTLSHandler(db)
 	mtlsHandler.SetTraefikConfigPath(traefikStaticConfigPath)
+	// The revocation check reads the static configuration the plugin is
+	// installed into, including a path changed in Settings since start.
+	mtlsHandler.StaticConfigPath = pluginHandler.CurrentStaticConfigPath
+	if configManager != nil {
+		mtlsHandler.Sources = configManager
+	}
 	mtlsHandler.CertGenerator.SetCertsRoot(config.MTLSCertsRoot)
+	mtlsHandler.CertGenerator.SetKeyPassphrase(config.MTLSKeyPassphrase)
+	if config.MTLSKeyPassphraseUnreadable {
+		mtlsHandler.CertGenerator.RequireKeyPassphrase()
+	}
+	if resealed, err := mtlsHandler.CertGenerator.ResealStoredKeys(config.MTLSKeyPassphrasePrevious); err != nil {
+		slog.Error("the mTLS CA keys could not all be re-encrypted with the new passphrase; keep MTLS_CA_KEY_PASSPHRASE_PREVIOUS set and restart to try again", "error", err, "re_encrypted", resealed)
+	} else if resealed > 0 {
+		slog.Info("the mTLS CA private keys were re-encrypted with the new passphrase; MTLS_CA_KEY_PASSPHRASE_PREVIOUS can be removed", "keys", resealed)
+	}
+	if sealed, err := mtlsHandler.CertGenerator.SealStoredKeys(); err != nil {
+		slog.Error("the mTLS CA keys could not all be encrypted; those left are still plain in the database", "error", err, "encrypted", sealed)
+	} else if sealed > 0 {
+		slog.Info("the mTLS CA private keys were encrypted with the passphrase", "keys", sealed)
+	}
 
 	// Initialize SecurityHandler for security features (TLS hardening, secure headers, duplicate detection)
 	securityHandler := handlers.NewSecurityHandler(db, configManager)
@@ -150,8 +191,9 @@ func NewServer(dbWrapper *database.DB, config ServerConfig, configManager *servi
 		configManager:           configManager,
 		configProxy:             configProxy,
 		traefikStaticConfigPath: traefikStaticConfigPath,
+		auth:                    newAdminAuthBehind(config.AdminToken, trustedOrigins(config), config.TrustedProxies),
 		srv: &http.Server{
-			Addr:              ":" + config.Port,
+			Addr:              net.JoinHostPort(config.ListenAddr, config.Port),
 			Handler:           router,
 			ReadTimeout:       15 * time.Second,
 			WriteTimeout:      15 * time.Second,
@@ -178,6 +220,11 @@ func (s *Server) setupRoutes(uiPath, providerToken string) {
 
 	// API routes
 	s.handle(http.MethodGet, "/api/version", s.version)
+
+	// Signing in with the admin token
+	s.handle(http.MethodGet, "/api/auth/session", s.auth.getSession)
+	s.handle(http.MethodPost, "/api/auth/login", s.auth.login)
+	s.handle(http.MethodPost, "/api/auth/logout", s.auth.logout)
 
 	// Middleware routes
 	s.handle(http.MethodGet, "/api/middlewares", s.middlewareHandler.GetMiddlewares)
@@ -258,6 +305,7 @@ func (s *Server) setupRoutes(uiPath, providerToken string) {
 	s.handle(http.MethodPut, "/api/mtls/disable", s.mtlsHandler.DisableMTLS)
 	s.handle(http.MethodPost, "/api/mtls/ca", s.mtlsHandler.CreateCA)
 	s.handle(http.MethodDelete, "/api/mtls/ca", s.mtlsHandler.DeleteCA)
+	s.handle(http.MethodPost, "/api/mtls/ca/cleanup", s.mtlsHandler.CleanupCAFiles)
 	s.handle(http.MethodPut, "/api/mtls/config/path", s.mtlsHandler.UpdateCertsBasePath)
 	s.handle(http.MethodGet, "/api/mtls/clients", s.mtlsHandler.GetClients)
 	s.handle(http.MethodPost, "/api/mtls/clients", s.mtlsHandler.CreateClient)
@@ -265,6 +313,10 @@ func (s *Server) setupRoutes(uiPath, providerToken string) {
 	s.handle(http.MethodGet, "/api/mtls/clients/{id}/download", s.mtlsHandler.DownloadClientP12)
 	s.handle(http.MethodPut, "/api/mtls/clients/{id}/revoke", s.mtlsHandler.RevokeClient)
 	s.handle(http.MethodDelete, "/api/mtls/clients/{id}", s.mtlsHandler.DeleteClient)
+	s.handle(http.MethodGet, "/api/mtls/crl", s.mtlsHandler.GetCRL)
+	s.handle(http.MethodGet, "/api/mtls/revocation", s.mtlsHandler.GetRevocationStatus)
+	s.handle(http.MethodPost, "/api/mtls/ca/rollover", s.mtlsHandler.RolloverCA)
+	s.handle(http.MethodPost, "/api/mtls/ca/end-overlap", s.mtlsHandler.EndCAOverlap)
 	// Plugin detection and middleware configuration
 	s.handle(http.MethodGet, "/api/mtls/plugin/check", s.mtlsHandler.CheckPlugin)
 	s.handle(http.MethodGet, "/api/mtls/middleware/config", s.mtlsHandler.GetMiddlewareConfig)
@@ -324,11 +376,12 @@ func (s *Server) setupRoutes(uiPath, providerToken string) {
 	})
 }
 
-// handle registers a route and records it in s.routes, so the route table
-// can be read back and held fixed. Paths no route claims are answered by the
-// fallback handler and are not recorded.
+// handle registers a route behind the admin token check its route needs and
+// records it in s.routes, so the route table can be read back and held fixed.
+// Paths no route claims are answered by the fallback handler and are not
+// recorded.
 func (s *Server) handle(method, path string, h http.HandlerFunc) {
-	s.mux.HandleFunc(method+" "+path, h)
+	s.mux.HandleFunc(method+" "+path, s.auth.guard(method, path, h))
 	s.routes = append(s.routes, Route{Method: method, Path: path})
 }
 
@@ -347,6 +400,9 @@ func isAPIPath(p string) bool {
 // configured port, a test on a port of its own. It does not watch for
 // signals; the process has one owner of its shutdown, and that is app.Run.
 func (s *Server) Serve(listener net.Listener) error {
+	// The CA's upkeep runs while the server does: it signs the CRL again
+	// before it expires and ends a rollover's overlap on time.
+	s.mtlsHandler.CertGenerator.StartMaintenance()
 	slog.Info("api server listening", slog.String("address", listener.Addr().String()))
 
 	if err := s.srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -359,6 +415,9 @@ func (s *Server) Serve(listener net.Listener) error {
 // flight, until ctx's deadline. A request still running then is cut off: the
 // alternative is a process that will not exit.
 func (s *Server) Stop(ctx context.Context) error {
+	// Upkeep stops on every way out, after the requests have drained, so the
+	// caller can close the database once Stop returns.
+	defer s.mtlsHandler.CertGenerator.StopMaintenance()
 	if err := s.srv.Shutdown(ctx); err != nil {
 		if closeErr := s.srv.Close(); closeErr != nil {
 			return fmt.Errorf("the server would not shut down: %w, and would not close: %w", err, closeErr)

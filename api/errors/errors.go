@@ -31,6 +31,9 @@ const (
 	// CodeUnauthorized covers a request without the credential its route
 	// asks for, such as the provider token on the Traefik provider endpoint.
 	CodeUnauthorized Code = "unauthorized"
+	// CodeForbidden covers a request this deployment refuses whoever sends
+	// it, such as a certificate authority change while no admin token is set.
+	CodeForbidden Code = "forbidden"
 	// CodeNotFound covers an addressed object that does not exist.
 	CodeNotFound Code = "not_found"
 	// CodeConflict covers a request that contradicts the stored state, such
@@ -42,6 +45,9 @@ const (
 	CodeUnprocessable Code = "unprocessable_entity"
 	// CodePayloadTooLarge covers a body over the cap for its route.
 	CodePayloadTooLarge Code = "payload_too_large"
+	// CodeTooManyRequests covers a caller held back after too many failed
+	// attempts, such as wrong admin tokens from one address.
+	CodeTooManyRequests Code = "too_many_requests"
 	// CodeTimeout covers work abandoned because the request's deadline passed
 	// or the caller went away.
 	CodeTimeout Code = "timeout"
@@ -69,10 +75,12 @@ type definition struct {
 var catalogue = map[Code]definition{
 	CodeInvalidRequest:      {http.StatusBadRequest, "The request is not valid."},
 	CodeUnauthorized:        {http.StatusUnauthorized, "This request needs a credential."},
+	CodeForbidden:           {http.StatusForbidden, "This request is not allowed here."},
 	CodeNotFound:            {http.StatusNotFound, "The requested object does not exist."},
 	CodeConflict:            {http.StatusConflict, "The request conflicts with the current state."},
 	CodeUnprocessable:       {http.StatusUnprocessableEntity, "The request could not be processed."},
 	CodePayloadTooLarge:     {http.StatusRequestEntityTooLarge, "The request body is too large."},
+	CodeTooManyRequests:     {http.StatusTooManyRequests, "Too many attempts. Wait a moment and try again."},
 	CodeTimeout:             {http.StatusGatewayTimeout, "The request took too long and was abandoned."},
 	CodeUpstreamUnavailable: {http.StatusBadGateway, "An upstream service could not be reached."},
 	CodeUnavailable:         {http.StatusServiceUnavailable, "The service cannot handle this request yet."},
@@ -223,6 +231,8 @@ func CodeFor(status int) Code {
 		return CodeUnprocessable
 	case http.StatusRequestEntityTooLarge:
 		return CodePayloadTooLarge
+	case http.StatusTooManyRequests:
+		return CodeTooManyRequests
 	case http.StatusGatewayTimeout:
 		return CodeTimeout
 	case http.StatusBadGateway:

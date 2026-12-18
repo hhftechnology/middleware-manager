@@ -467,7 +467,7 @@ func TestDataSourceHandler_SecretsAreWriteOnly(t *testing.T) {
 
 	body, _ := json.Marshal(map[string]interface{}{
 		"type":         "pangolin",
-		"url":          "http://pangolin.example.com:3001/api/v1",
+		"url":          "https://pangolin.example.com:3001/api/v1",
 		"basic_auth":   map[string]string{"username": "admin", "password": password},
 		"bearer_token": token,
 	})
@@ -512,7 +512,7 @@ func TestDataSourceHandler_SecretsAreWriteOnly(t *testing.T) {
 	// An update that has no secret to send keeps the stored one.
 	nextBody, _ := json.Marshal(map[string]interface{}{
 		"type":       "pangolin",
-		"url":        "http://pangolin.example.com:3002/api/v1",
+		"url":        "https://pangolin.example.com:3002/api/v1",
 		"basic_auth": map[string]string{"username": "admin", "password": ""},
 	})
 	cNext, recNext := testutil.NewRequest(t, http.MethodPut, "/api/datasource/pangolin", bytes.NewReader(nextBody))
@@ -526,7 +526,7 @@ func TestDataSourceHandler_SecretsAreWriteOnly(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the stored data source: %v", err)
 	}
-	if after.URL != "http://pangolin.example.com:3002/api/v1" {
+	if after.URL != "https://pangolin.example.com:3002/api/v1" {
 		t.Errorf("stored url = %q, want the new one", after.URL)
 	}
 	if after.BasicAuth.Password != password {
@@ -591,5 +591,32 @@ func TestDataSourceHandler_TestDataSourceConnection_NoAddressUsesStored(t *testi
 		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"success":true`) {
 			t.Errorf("body %q: got %d %s, want the stored source tested successfully", body, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+// TestDataSourceHandler_CredentialsNeedHTTPS holds that a data source is not
+// saved, or tested, with credentials it would send in clear text to a public
+// host, and that the answer says what to change.
+func TestDataSourceHandler_CredentialsNeedHTTPS(t *testing.T) {
+	cm := testutil.NewTestConfigManager(t)
+	handler := NewDataSourceHandler(cm, true)
+	body, _ := json.Marshal(map[string]interface{}{
+		"type":         "traefik",
+		"url":          "http://traefik.example.com:8080",
+		"bearer_token": "zztokenzz",
+	})
+
+	c, rec := testutil.NewRequest(t, http.MethodPut, "/api/datasource/traefik", bytes.NewReader(body))
+	c.SetPathValue("name", "traefik")
+	handler.UpdateDataSource(rec, c)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "https") {
+		t.Errorf("UpdateDataSource = %d %s, want 400 asking for https", rec.Code, rec.Body.String())
+	}
+
+	c, rec = testutil.NewRequest(t, http.MethodPost, "/api/datasource/traefik/test", bytes.NewReader(body))
+	c.SetPathValue("name", "traefik")
+	handler.TestDataSourceConnection(rec, c)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "https") {
+		t.Errorf("TestDataSourceConnection = %d %s, want 400 asking for https", rec.Code, rec.Body.String())
 	}
 }

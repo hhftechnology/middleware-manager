@@ -2,6 +2,8 @@ package services
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -183,6 +185,7 @@ func (rw *ResourceWatcher) checkResources() error {
 	}
 
 	// Process resources
+	var storeErr error
 	for _, resource := range resources.Resources {
 		// Skip invalid resources
 		if resource.Host == "" || resource.ServiceID == "" {
@@ -196,11 +199,20 @@ func (rw *ResourceWatcher) checkResources() error {
 			"a resource from the data source is stored again",
 			slog.String("router", resource.ID), slog.String("host", resource.Host))
 		if err != nil {
+			if storeErr == nil {
+				storeErr = err
+			}
 			continue
 		}
 
 		// Mark this internal resource ID as found
 		foundInternalIDs[internalID] = true
+	}
+
+	// A partial reconciliation cannot prove which active policies disappeared.
+	// Keep them until a complete pass can distinguish missing from failed.
+	if storeErr != nil {
+		return fmt.Errorf("resource reconciliation incomplete; active resources retained: %w", storeErr)
 	}
 
 	// Mark resources as disabled if they no longer exist in the data source
@@ -251,6 +263,10 @@ func (rw *ResourceWatcher) updateOrCreateResource(resource models.Resource, inde
 		return internalID, nil
 	}
 
+	if !errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("failed to look up exact router identity: %w", err)
+	}
+
 	// Step 2: the router may have been renamed in Pangolin, so look for its
 	// resource by host. Only an unambiguous rename moves a resource (#113).
 	internalID, err = rw.renamedResource(resource.Host, index)
@@ -265,17 +281,26 @@ func (rw *ResourceWatcher) updateOrCreateResource(resource models.Resource, inde
 	}
 
 	// Step 3: Check for legacy resources (where id = pangolin_router_id, no internal UUID yet)
+	var hasPolicy bool
 	err = rw.db.QueryRow(`
-        SELECT id, status FROM resources
-        WHERE id = ? OR pangolin_router_id IS NULL AND host = ?
-    `, pangolinRouterID, resource.Host).Scan(&internalID, &status)
+        SELECT r.id, r.status, (`+storedSecurityPolicy+`)
+        FROM resources r WHERE r.id = ? OR r.pangolin_router_id IS NULL AND r.host = ?
+        ORDER BY r.id = ? DESC, r.id
+    `, pangolinRouterID, resource.Host, pangolinRouterID).Scan(&internalID, &status, &hasPolicy)
 
 	if err == nil {
+		if internalID != pangolinRouterID && hasPolicy {
+			return "", fmt.Errorf("cannot rebind legacy resource %s: the host does not prove the identity of its protected route", internalID)
+		}
 		// Found legacy resource - update it (only if changed)
 		if err := rw.updateExistingResourceByInternalID(internalID, pangolinRouterID, resource); err != nil {
 			return "", err
 		}
 		return internalID, nil
+	}
+
+	if !errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("failed to look up legacy router identity: %w", err)
 	}
 
 	// Step 4: No existing resource found, create a new one with UUID

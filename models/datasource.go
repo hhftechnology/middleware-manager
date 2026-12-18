@@ -29,6 +29,15 @@ type DataSourceConfig struct {
 	// Pangolin requires it on /api/v1/traefik-config whenever its own
 	// traefik.config_token is set, and answers 401 without it.
 	BearerToken string `json:"bearer_token,omitempty"`
+	// ClearBearerToken, sent with an update, removes the saved bearer token;
+	// a blank BearerToken otherwise keeps it. It is never saved.
+	ClearBearerToken bool `json:"clear_bearer_token,omitempty"`
+	// StaticConfigPath names the static configuration file this Traefik
+	// loads, inside the folder of Middleware Manager's own Traefik static
+	// configuration. Each Traefik loads its plugin build from its own static
+	// configuration, so with several Traefik data sources a revocation is
+	// confirmed only on those whose file names HHF Technology's build.
+	StaticConfigPath string `json:"static_config_path,omitempty"`
 }
 
 // RedactedPassword is the value the API used to return in place of a stored
@@ -52,7 +61,8 @@ type PublicDataSourceConfig struct {
 		Username    string `json:"username"`
 		PasswordSet bool   `json:"password_set"`
 	} `json:"basic_auth"`
-	BearerTokenSet bool `json:"bearer_token_set"`
+	BearerTokenSet   bool   `json:"bearer_token_set"`
+	StaticConfigPath string `json:"static_config_path,omitempty"`
 }
 
 // Public returns the configuration with its secrets removed.
@@ -62,10 +72,11 @@ type PublicDataSourceConfig struct {
 // API would otherwise echo back in full.
 func (dc DataSourceConfig) Public() PublicDataSourceConfig {
 	public := PublicDataSourceConfig{
-		Type:           dc.Type,
-		URL:            RedactURLCredentials(dc.URL),
-		SkipTLSVerify:  dc.SkipTLSVerify,
-		BearerTokenSet: dc.BearerToken != "",
+		Type:             dc.Type,
+		URL:              RedactURLCredentials(dc.URL),
+		SkipTLSVerify:    dc.SkipTLSVerify,
+		BearerTokenSet:   dc.BearerToken != "",
+		StaticConfigPath: dc.StaticConfigPath,
 	}
 	public.BasicAuth.Username = dc.BasicAuth.Username
 	public.BasicAuth.PasswordSet = dc.BasicAuth.Password != ""

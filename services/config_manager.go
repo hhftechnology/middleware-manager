@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/hhftechnology/middleware-manager/models"
+	"github.com/hhftechnology/middleware-manager/util"
 )
 
 // ConfigManager manages system configuration
@@ -332,6 +333,10 @@ func (cm *ConfigManager) UpdateDataSource(name string, config models.DataSourceC
 	if existing, ok := cm.config.DataSources[name]; ok {
 		newConfig = carryForwardSecrets(newConfig, existing)
 	}
+	newConfig.ClearBearerToken = false
+	if err := util.CheckCredentialTransport(newConfig.URL, newConfig.BearerToken != "" || newConfig.BasicAuth.Username != ""); err != nil {
+		return err
+	}
 
 	// Update the config
 	cm.config.DataSources[name] = newConfig
@@ -354,7 +359,7 @@ func carryForwardSecrets(incoming, existing models.DataSourceConfig) models.Data
 	if incoming.BasicAuth.Password == "" || incoming.BasicAuth.Password == models.RedactedPassword {
 		incoming.BasicAuth.Password = existing.BasicAuth.Password
 	}
-	if incoming.BearerToken == "" {
+	if incoming.BearerToken == "" && !incoming.ClearBearerToken {
 		incoming.BearerToken = existing.BearerToken
 	}
 	return incoming

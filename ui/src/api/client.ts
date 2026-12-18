@@ -50,7 +50,14 @@ async function readBody(response: Response): Promise<unknown> {
   }
 }
 
+/**
+ * The event the page hears when the server asks for a sign-in: a session that
+ * ran out, or one that was never made. The sign-in gate listens for it.
+ */
+export const SIGNED_OUT_EVENT = 'mm:signed-out'
+
 function toError(status: number, body: unknown): ApiError {
+  if (status === 401 && typeof window !== 'undefined') window.dispatchEvent(new Event(SIGNED_OUT_EVENT))
   const parsed = errorBody.safeParse(body)
   if (parsed.success) {
     const message = parsed.data.message ?? parsed.data.error
@@ -130,10 +137,14 @@ export function filenameFrom(header: string | null, fallback: string): string {
  * Fetches a file. A failure is an ApiError read from the server's envelope,
  * as for every other call, so a screen shows the server's own message.
  */
-export async function requestFile(path: string, fallbackName: string): Promise<ServerFile> {
+export async function requestFile(
+  path: string,
+  fallbackName: string,
+  headers?: Record<string, string>,
+): Promise<ServerFile> {
   let response: Response
   try {
-    response = await fetch(path, { method: 'GET' })
+    response = await fetch(path, headers ? { method: 'GET', headers } : { method: 'GET' })
   } catch (cause) {
     if (cause instanceof DOMException && cause.name === 'AbortError') throw cause
     throw new ApiError('Middleware Manager could not be reached.', 0, 'network')

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/hhftechnology/middleware-manager/models"
+	"github.com/hhftechnology/middleware-manager/util"
 )
 
 func TestConfigProxyCachesAndInvalidates(t *testing.T) {
@@ -534,7 +536,7 @@ func TestGetMergedConfigIsByteIdentical(t *testing.T) {
 
 	if _, err := db.Exec(
 		`INSERT INTO resources (id, pangolin_router_id, host, service_id, org_id, site_id, status, entrypoints, router_priority, router_priority_manual)
-		 VALUES ('res-1', '', 'app.example.com', 'svc', 'org', 'site', 'active', 'websecure', 150, 1)`,
+		 VALUES ('res-1', 'app-secure', 'app.example.com', 'svc', 'org', 'site', 'active', 'websecure', 150, 1)`,
 	); err != nil {
 		t.Fatalf("insert resource: %v", err)
 	}
@@ -585,6 +587,9 @@ func TestGetMergedConfigIsByteIdentical(t *testing.T) {
 			t.Fatalf("call %d: marshal: %v", i, err)
 		}
 		if first == nil {
+			if got := middlewareKeys(config); !slices.Equal(got, []string{"mw-0", "mw-1", "mw-2"}) {
+				t.Fatalf("merged middleware = %v, want all three assigned definitions", got)
+			}
 			first = encoded
 			continue
 		}
@@ -1001,7 +1006,7 @@ func TestApplyDataSourceCredentials(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			req, err := http.NewRequest(http.MethodGet, "http://upstream.example.com", nil)
+			req, err := http.NewRequest(http.MethodGet, "https://upstream.example.com", nil)
 			if err != nil {
 				t.Fatalf("new request: %v", err)
 			}
@@ -1024,6 +1029,54 @@ func TestApplyDataSourceCredentials(t *testing.T) {
 				t.Errorf("basic auth user = %q (set=%v), want %q", user, hasBasic, tc.wantUser)
 			}
 		})
+	}
+}
+
+// TestCredentialsStayOffPlainHTTPToPublicHosts covers the one transport rule
+// for every data source: credentials go over https, or over plain http only
+// to a container name or a private or loopback address.
+func TestCredentialsStayOffPlainHTTPToPublicHosts(t *testing.T) {
+	bearer := models.DataSourceConfig{BearerToken: "tok"}
+	for _, c := range []struct {
+		url  string
+		sent bool
+	}{
+		{"https://traefik.example.com/api", true},
+		{"http://traefik:8080/api", true},
+		{"http://localhost:8080/api", true},
+		{"http://10.0.0.5:8080/api", true},
+		{"http://127.0.0.1:8080/api", true},
+		{"http://traefik.example.com/api", false},
+		{"http://203.0.113.7/api", false},
+	} {
+		req, err := http.NewRequest(http.MethodGet, c.url, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		applyDataSourceCredentials(req, bearer)
+		if got := req.Header.Get("Authorization") != ""; got != c.sent {
+			t.Errorf("%s: credentials sent = %v, want %v", c.url, got, c.sent)
+		}
+	}
+
+	cm := newTestConfigManager(t)
+	if err := cm.UpdateDataSource("public", models.DataSourceConfig{Type: models.TraefikAPI, URL: "http://traefik.example.com", BearerToken: "tok"}); !errors.Is(err, util.ErrCredentialsOverHTTP) {
+		t.Errorf("saving credentials for plain http to a public host = %v, want it refused", err)
+	}
+	if err := cm.UpdateDataSource("public", models.DataSourceConfig{Type: models.TraefikAPI, URL: "https://traefik.example.com", BearerToken: "tok"}); err != nil {
+		t.Errorf("saving credentials for https = %v, want it saved", err)
+	}
+	// A blank token keeps the saved one, so the move to plain http is refused...
+	if err := cm.UpdateDataSource("public", models.DataSourceConfig{Type: models.TraefikAPI, URL: "http://traefik.example.com"}); !errors.Is(err, util.ErrCredentialsOverHTTP) {
+		t.Errorf("a blank token over plain http = %v, want the saved token kept and refused", err)
+	}
+	// ...until the token is removed.
+	if err := cm.UpdateDataSource("public", models.DataSourceConfig{Type: models.TraefikAPI, URL: "http://traefik.example.com", ClearBearerToken: true}); err != nil {
+		t.Fatalf("removing the token = %v, want it saved", err)
+	}
+	saved := cm.GetDataSources()["public"]
+	if saved.BearerToken != "" || saved.ClearBearerToken {
+		t.Errorf("saved source = %+v, want no token and no clear flag", saved)
 	}
 }
 
@@ -1454,13 +1507,18 @@ func TestGetMergedConfigServesTheLastConfigWhenPangolinFails(t *testing.T) {
 		t.Fatalf("first GetMergedConfig() error = %v", err)
 	}
 	down.Store(true)
-	cp.InvalidateCache()
+	// Time-based expiry is not a policy invalidation.
+	cp.cacheExpiry = time.Now().Add(-time.Second)
 	second, err := cp.GetMergedConfig(context.Background())
 	if err != nil {
 		t.Fatalf("GetMergedConfig() with Pangolin down error = %v", err)
 	}
 	if second != first {
 		t.Error("the configuration served with Pangolin down is not the last one built")
+	}
+	cp.InvalidateCache()
+	if config, err := cp.GetMergedConfig(context.Background()); err == nil || config != nil {
+		t.Fatalf("poll after a policy invalidation = %v, %v; want an error rather than the superseded policy", config, err)
 	}
 
 	fresh := NewConfigProxy(newTestDB(t), nil, server.URL)
@@ -1590,12 +1648,8 @@ func TestMapToOrderedTLSKeepsEveryDomainShape(t *testing.T) {
 	}
 }
 
-// TestABuildOvertakenByAChangeIsNotCached covers a build still running when
-// a change invalidates the cache: its result answers its own caller but is
-// not cached, so the next request builds again from the changed state. It
-// also covers two builds at once: the one that started later is cached, and
-// the earlier one, finishing last, does not replace it.
-func TestABuildOvertakenByAChangeIsNotCached(t *testing.T) {
+// TestASupersededBuildIsNotServed checks both invalidation and overlapping polls.
+func TestASupersededBuildIsNotServed(t *testing.T) {
 	db := newTestDB(t)
 	cm := newTestConfigManager(t)
 
@@ -1617,16 +1671,19 @@ func TestABuildOvertakenByAChangeIsNotCached(t *testing.T) {
 	cp.cacheDuration = time.Hour
 
 	// A change lands while the first build is running.
-	done := make(chan *ProxiedTraefikConfig)
+	done := make(chan error, 1)
 	go func() {
-		config, _ := cp.GetMergedConfig(context.Background())
-		done <- config
+		config, err := cp.GetMergedConfig(context.Background())
+		if config != nil {
+			err = fmt.Errorf("the first caller got superseded config: %v", config.HTTP.Routers)
+		}
+		done <- err
 	}()
 	<-entered
 	cp.InvalidateCache()
 	close(release[1])
-	if config := <-done; config == nil || config.HTTP.Routers["r1"] == nil {
-		t.Fatalf("the first caller got %v, want its own build", config)
+	if err := <-done; err == nil || !strings.Contains(err.Error(), "configuration changed during the build") {
+		t.Fatalf("the first caller got %v, want an invalidated build error", err)
 	}
 
 	// Two builds overlap; the later one finishes first.
@@ -1651,7 +1708,9 @@ func TestABuildOvertakenByAChangeIsNotCached(t *testing.T) {
 	}
 	<-entered
 	close(release[2])
-	<-first
+	if config := <-first; config == nil || config.HTTP.Routers["r3"] == nil {
+		t.Fatalf("the slower caller got %v, want the current result", config)
+	}
 
 	cached, err := cp.GetMergedConfig(context.Background())
 	if err != nil {
@@ -1660,4 +1719,48 @@ func TestABuildOvertakenByAChangeIsNotCached(t *testing.T) {
 	if hits.Load() != 3 || cached.HTTP.Routers["r3"] == nil {
 		t.Errorf("after both builds: %d upstream reads and routers %v; want 3 reads and the later build cached", hits.Load(), cached.HTTP.Routers)
 	}
+}
+
+func TestCredentialsAreNotFollowedToPlainHTTP(t *testing.T) {
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			t.Error("the credentials reached a plain http address through a redirect")
+		}
+	}))
+	defer plain.Close()
+	// The address the redirect names: a public host over plain http.
+	target := "http://203.0.113.7/next"
+
+	req, err := http.NewRequest(http.MethodGet, target, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer tok")
+	if err := credentialRedirectPolicy(req, []*http.Request{{}}); err == nil {
+		t.Error("a redirect carrying credentials to plain http on a public host was followed")
+	}
+	req.Header.Del("Authorization")
+	if err := credentialRedirectPolicy(req, []*http.Request{{}}); err != nil {
+		t.Errorf("a redirect with no credentials was refused: %v", err)
+	}
+	if err := credentialRedirectPolicy(req, make([]*http.Request, maxRedirects)); err == nil {
+		t.Error("more redirects than Go allows were followed")
+	}
+
+	// Both pooled clients use the policy.
+	if GetHTTPClient().CheckRedirect == nil || HTTPClientWithTimeout(time.Second).CheckRedirect == nil {
+		t.Error("a pooled client has no redirect policy")
+	}
+
+	// A redirect to a private address over http keeps working.
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, plain.URL, http.StatusFound)
+	}))
+	defer redirect.Close()
+	req, _ = http.NewRequest(http.MethodGet, redirect.URL, nil)
+	resp, err := GetHTTPClient().Do(req)
+	if err != nil {
+		t.Fatalf("a redirect with no credentials failed: %v", err)
+	}
+	resp.Body.Close()
 }

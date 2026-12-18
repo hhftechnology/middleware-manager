@@ -34,6 +34,10 @@ func NewDataSourceHandler(configManager *services.ConfigManager, allowLocalTarge
 	}
 }
 
+// credentialsOverHTTPMessage answers a data source that would send its
+// credentials in clear text.
+const credentialsOverHTTPMessage = "Credentials are sent only over https, or over http to a container name or a private address. Use an https address, or remove the credentials."
+
 // checkTarget validates an address this service has been asked to call.
 //
 // The reason is logged rather than returned: the caller is unauthenticated, and
@@ -119,7 +123,11 @@ func (h *DataSourceHandler) UpdateDataSource(w http.ResponseWriter, r *http.Requ
 	}
 
 	if err := h.ConfigManager.UpdateDataSource(name, config); err != nil {
-		ResponseWithErrorFor(w, r, http.StatusBadRequest, "The data source could not be updated.", err)
+		message := "The data source could not be updated."
+		if errors.Is(err, util.ErrCredentialsOverHTTP) {
+			message = credentialsOverHTTPMessage
+		}
+		ResponseWithErrorFor(w, r, http.StatusBadRequest, message, err)
 		return
 	}
 
@@ -166,6 +174,11 @@ func (h *DataSourceHandler) TestDataSourceConnection(w http.ResponseWriter, r *h
 		const message = "The address is not an acceptable data source URL."
 		apierrors.RespondWithFields(w, r, apierrors.CodeInvalidRequest, message, err, slog.LevelInfo,
 			testFailure(name, message))
+		return
+	}
+	if err := util.CheckCredentialTransport(config.URL, config.BearerToken != "" || config.BasicAuth.Username != ""); err != nil {
+		apierrors.RespondWithFields(w, r, apierrors.CodeInvalidRequest, credentialsOverHTTPMessage, err, slog.LevelInfo,
+			testFailure(name, credentialsOverHTTPMessage))
 		return
 	}
 

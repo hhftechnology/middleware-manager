@@ -62,6 +62,18 @@ describe('data sources', () => {
     })
   })
 
+  it('keeps the static configuration file a Traefik named', () => {
+    const source = makeDataSource({ type: 'traefik', url: 'http://traefik:8080', static_config_path: 'edge.yml' })
+    expect(inputFrom(source)).toEqual({
+      type: 'traefik',
+      url: 'http://traefik:8080',
+      basic_auth: { username: '', password: '' },
+      bearer_token: '',
+      static_config_path: 'edge.yml',
+    })
+    expect(inputFrom({ ...source, static_config_path: '' })).not.toHaveProperty('static_config_path')
+  })
+
   it.each([
     ['pangolin', 'Pangolin'],
     ['traefik', 'Traefik'],

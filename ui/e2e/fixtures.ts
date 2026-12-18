@@ -143,7 +143,9 @@ export async function choose(scope: Page | Locator, page: Page, label: string, o
 }
 
 /** The folder the test manager may keep certificates in, as e2e/serve.mjs sets it. */
-export const CERTS_FOLDER = `${process.env.E2E_CERTS_ROOT ?? '/tmp/mm-e2e-certs'}/certs`
+const certsRoot = process.env.E2E_CERTS_ROOT
+if (!certsRoot) throw new Error('The test configuration must supply E2E_CERTS_ROOT')
+export const CERTS_FOLDER = `${certsRoot}/certs`
 
 /** A dynamic configuration as Traefik reads it, with the sections these tests look at. */
 export interface DynamicConfig {

@@ -415,3 +415,39 @@ INSERT INTO resources (id, host, service_id, org_id, site_id, router_priority, s
 		t.Errorf("manual %d, router id %q; want the existing flag left alone and the router id filled", manual, routerID)
 	}
 }
+
+// TestDropStoredMTLSSecrets covers the upgrade that removes the root CA key
+// and the .p12 password hints earlier releases kept.
+func TestDropStoredMTLSSecrets(t *testing.T) {
+	db := newTestDB(t)
+	mustExec(t, db, `UPDATE mtls_config SET ca_root_key = 'old root key' WHERE id = 1`)
+	mustExec(t, db, `INSERT INTO mtls_clients (id, name, cert, key, p12_password_hint) VALUES ('c1', 'laptop', '', '', 'p***d')`)
+	for _, drop := range []func(*sql.DB) error{dropMTLSRootKey, dropMTLSPasswordHints} {
+		if err := drop(db.DB); err != nil {
+			t.Fatal(err)
+		}
+		// A second run changes nothing.
+		if err := drop(db.DB); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var rootKey, hint string
+	if err := db.QueryRow(`SELECT ca_root_key FROM mtls_config WHERE id = 1`).Scan(&rootKey); err != nil || rootKey != "" {
+		t.Errorf("ca_root_key = %q, %v; want it removed", rootKey, err)
+	}
+	if err := db.QueryRow(`SELECT p12_password_hint FROM mtls_clients WHERE id = 'c1'`).Scan(&hint); err != nil || hint != "" {
+		t.Errorf("p12_password_hint = %q, %v; want it removed", hint, err)
+	}
+
+	raw, err := sql.Open("sqlite3", sqliteDSN(filepath.Join(t.TempDir(), "empty.db")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if err := dropMTLSRootKey(raw); err == nil || !strings.Contains(err.Error(), "root CA key") {
+		t.Errorf("dropMTLSRootKey() with no table: error = %v", err)
+	}
+	if err := dropMTLSPasswordHints(raw); err == nil || !strings.Contains(err.Error(), "password hints") {
+		t.Errorf("dropMTLSPasswordHints() with no table: error = %v", err)
+	}
+}

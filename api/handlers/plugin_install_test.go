@@ -10,6 +10,7 @@ import (
 
 	"github.com/hhftechnology/middleware-manager/internal/testutil"
 	"github.com/hhftechnology/middleware-manager/models"
+	"github.com/hhftechnology/middleware-manager/services"
 	"gopkg.in/yaml.v3"
 )
 
@@ -93,6 +94,15 @@ func TestPluginHandler_InstallPlugin(t *testing.T) {
 			wantVersion: "v0.3.9",
 			goneKey:     "geoblock",
 		},
+		{
+			name:        "the supported mTLS build replaces another build under the key the mTLS middlewares name",
+			existing:    "entryPoints:\n  web:\n    address: \":80\"\nexperimental:\n  plugins:\n    mtlswhitelist:\n      moduleName: github.com/smerschjohann/mtlswhitelist\n      version: v0.3.0\n    hhf:\n      moduleName: github.com/hhftechnology/mtlswhitelist\n      version: v0.4.0\n",
+			body:        `{"moduleName":"github.com/hhftechnology/mtlswhitelist","version":"v0.5.0"}`,
+			wantStatus:  http.StatusOK,
+			wantKey:     "mtlswhitelist",
+			wantVersion: "v0.5.0",
+			keepKey:     "hhf",
+		},
 		{name: "a module name with no last segment", body: `{"moduleName":"github.com/example/"}`, wantStatus: http.StatusBadRequest, wantCode: "invalid_request"},
 		{name: "an experimental section that is not a map", existing: "experimental: on\n", body: `{"moduleName":"example.com/x"}`, wantStatus: http.StatusInternalServerError, wantCode: "internal_error"},
 		{name: "a plugins section that is not a map", existing: "experimental:\n  plugins: [a]\n", body: `{"moduleName":"example.com/x"}`, wantStatus: http.StatusInternalServerError, wantCode: "internal_error"},
@@ -137,6 +147,9 @@ func TestPluginHandler_InstallPlugin(t *testing.T) {
 				if _, ok := pluginEntry(config, tt.goneKey); ok {
 					t.Errorf("a second entry %q was added for a module already configured: %v", tt.goneKey, config)
 				}
+			}
+			if tt.wantKey == "mtlswhitelist" && entry["moduleName"] != "github.com/hhftechnology/mtlswhitelist" {
+				t.Errorf("the mTLS middlewares' key still loads %v", entry["moduleName"])
 			}
 			if tt.wantKey == "geo" {
 				if settings, _ := entry["settings"].(map[string]interface{}); settings == nil {
@@ -278,5 +291,29 @@ func TestGetPluginKey(t *testing.T) {
 		if got := getPluginKey(tt.module); got != tt.want {
 			t.Errorf("getPluginKey(%q) = %q, want %q", tt.module, got, tt.want)
 		}
+	}
+}
+
+// TestRevocationFollowsTheStaticConfigPathInSettings pins that a static
+// configuration path saved in Settings is the one the revocation check reads,
+// not the one set at start.
+func TestRevocationFollowsTheStaticConfigPathInSettings(t *testing.T) {
+	plugins, startPath := newPluginHandlerAt(t, "experimental:\n  plugins: {}\n")
+	moved := filepath.Join(filepath.Dir(startPath), "moved.yml")
+	if err := os.WriteFile(moved, []byte("experimental:\n  plugins:\n    mtlswhitelist:\n      moduleName: "+services.RevocationPluginModule+"\n      version: v0.5.0\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mtls := NewMTLSHandler(testutil.NewTempDB(t).DB)
+	mtls.SetTraefikConfigPath(startPath)
+	if mtls.pluginEnforcesRevocation() {
+		t.Fatal("the file set at start names no plugin, yet it counts as refusing revoked certificates")
+	}
+	mtls.StaticConfigPath = plugins.CurrentStaticConfigPath
+	wantStatus(t, call(t, plugins.UpdateTraefikStaticConfigPath, http.MethodPut, "/api/plugins/configpath", `{"path":"`+moved+`"}`, nil), http.StatusOK)
+	if got := plugins.CurrentStaticConfigPath(); got != moved {
+		t.Errorf("CurrentStaticConfigPath() = %q, want %q", got, moved)
+	}
+	if !mtls.pluginEnforcesRevocation() || !mtls.revocationCapable() {
+		t.Error("the path saved in Settings names HHF Technology's build, but the revocation check still reads the file set at start")
 	}
 }

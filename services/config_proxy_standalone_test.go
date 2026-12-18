@@ -11,12 +11,13 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/hhftechnology/middleware-manager/models"
 )
 
 // runningRoutersJSON is what the fake Traefik API reports: a Docker router
-// with every kind of reference and two fields this service has no model for,
+// with every kind of reference and two settings this service has no model for,
 // its HTTP to HTTPS redirect on the same host, a copy this service served
 // earlier, and an internal router.
 const runningRoutersJSON = `[
@@ -33,7 +34,7 @@ const runningRoutersJSON = `[
 
 // wantCopyJSON is this service's copy of whoami@docker with the crowdsec
 // middleware assigned: the original's own middleware kept and qualified, its
-// service and TLS options qualified, its unmodelled fields kept, its running
+// service and TLS options qualified, its other settings kept, its running
 // state dropped, and a priority one above the original's rule length (23).
 const wantCopyJSON = `{
  "entryPoints":["websecure"],"middlewares":["mw-crowdsec","authelia@docker"],
@@ -331,7 +332,8 @@ func TestStandaloneWhenTheTraefikAPIFails(t *testing.T) {
 	}
 
 	f.traefikFails.Store(true)
-	f.cp.InvalidateCache()
+	// Expiry alone is not a policy change.
+	f.cp.cacheExpiry = time.Now().Add(-time.Second)
 	stale, err := f.cp.GetMergedConfig(context.Background())
 	if err != nil {
 		t.Fatalf("GetMergedConfig() with the Traefik API failing after a good poll = %v, want the last good config", err)
@@ -341,6 +343,11 @@ func TestStandaloneWhenTheTraefikAPIFails(t *testing.T) {
 	}
 	if _, ok := stale.HTTP.Routers["whoami-auth"]; !ok {
 		t.Error("the last good configuration lost the copy")
+	}
+
+	f.cp.InvalidateCache()
+	if config, err := f.cp.GetMergedConfig(context.Background()); err == nil || config != nil {
+		t.Fatalf("poll after a policy invalidation = %v, %v; want an error, not the superseded configuration", config, err)
 	}
 }
 
@@ -370,8 +377,8 @@ func TestStandaloneSwitchesBackToPangolin(t *testing.T) {
 	if names := routerNames(config); !reflect.DeepEqual(names, []string{"1-router"}) {
 		t.Errorf("routers after switching back = %v, want only Pangolin's", names)
 	}
-	if mws := middlewareKeys(config); !reflect.DeepEqual(mws, []string{"mw-crowdsec"}) {
-		t.Errorf("middlewares after switching back = %v, want only the assigned one", mws)
+	if mws := middlewareKeys(config); len(mws) != 0 {
+		t.Errorf("middlewares after switching back = %v, want no standalone policy on Pangolin", mws)
 	}
 }
 
@@ -497,5 +504,195 @@ func TestResourceChangesItsRouter(t *testing.T) {
 				t.Errorf("resourceChangesItsRouter() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// TestStandaloneTLSOption covers the TLS option of a standalone copy. Traefik
+// picks a host's TLS options during the handshake, before router priority
+// counts, so a copy that names other options than the router it copies makes
+// Traefik use its defaults for the host and ask for no client certificate.
+// The copy takes this service's option only when the original names it.
+func TestStandaloneTLSOption(t *testing.T) {
+	const (
+		globalMTLS = `UPDATE mtls_config SET enabled = 1, ca_cert_path = '/certs/ca.crt' WHERE id = 1`
+		mtlsRes    = `UPDATE resources SET mtls_enabled = 1 WHERE id = 'res-1'`
+		hardenRes  = `UPDATE resources SET tls_hardening_enabled = 1 WHERE id = 'res-1'`
+	)
+	withOptions := func(options string) string {
+		return strings.Replace(runningRoutersJSON, `"options":"modern"`, options, 1)
+	}
+	tests := []struct {
+		name        string
+		routers     string
+		statements  []string
+		wantOption  string
+		wantWarning string
+		wantCode    string
+	}{
+		{
+			name:        "an original that serves plain HTTP gets the no-TLS warning",
+			routers:     strings.Replace(runningRoutersJSON, `"tls":{"certResolver":"le","options":"modern"},`, "", 1),
+			statements:  []string{globalMTLS, mtlsRes},
+			wantWarning: "does not use TLS",
+			wantCode:    warnRouterWithoutTLS,
+		},
+		{
+			name:        "an original with its own option keeps the copy off mTLS",
+			routers:     runningRoutersJSON,
+			statements:  []string{globalMTLS, mtlsRes},
+			wantWarning: `the TLS option "modern@docker"`,
+		},
+		{
+			name:        "an original on Traefik's default options keeps the copy off mTLS",
+			routers:     withOptions(`"options":"default"`),
+			statements:  []string{globalMTLS, mtlsRes},
+			wantWarning: "Traefik's default TLS options",
+		},
+		{
+			name:        "an original with no options keeps the copy off hardening",
+			routers:     strings.Replace(runningRoutersJSON, `,"options":"modern"`, "", 1),
+			statements:  []string{hardenRes},
+			wantWarning: "Traefik's default TLS options",
+		},
+		{
+			name:       "an original that names this service's mTLS option gets it on the copy",
+			routers:    withOptions(`"options":"mm-mtls-verify@http"`),
+			statements: []string{globalMTLS, mtlsRes},
+			wantOption: mtlsVerifyOption,
+		},
+		{
+			name:       "an original that names the hardened option gets it on the copy",
+			routers:    withOptions(`"options":"mm-tls-hardened@http"`),
+			statements: []string{hardenRes},
+			wantOption: tlsHardenedOption,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			f := newStandaloneFixture(t, tt.routers)
+			f.addResource(t, "res-1", "whoami", "app.example.com", 10)
+			f.assign(t, "res-1", "mw-crowdsec")
+			for _, statement := range tt.statements {
+				mustExec(t, f.db, statement)
+			}
+
+			config, err := f.cp.GetMergedConfig(context.Background())
+			if err != nil {
+				t.Fatalf("GetMergedConfig() = %v", err)
+			}
+			copied := routerJSON(t, config.HTTP.Routers["whoami-auth"])
+			tlsConfig, _ := copied["tls"].(map[string]interface{})
+			option, _ := tlsConfig["options"].(string)
+			middlewares, _ := json.Marshal(copied["middlewares"])
+
+			code := warnStandaloneTLS
+			if tt.wantCode != "" {
+				code = tt.wantCode
+			}
+			var warning *ProxyWarning
+			for _, w := range f.cp.Warnings() {
+				if w.Code == code {
+					w := w
+					warning = &w
+				}
+			}
+			if tt.wantWarning != "" {
+				if warning == nil {
+					t.Fatalf("no %s warning; warnings = %+v", code, f.cp.Warnings())
+				}
+				if warning.ResourceID != "res-1" || !strings.Contains(warning.Message, tt.wantWarning) {
+					t.Errorf("warning = %+v, want one for res-1 naming %s", *warning, tt.wantWarning)
+				}
+				if option == mtlsVerifyOption || option == tlsHardenedOption {
+					t.Errorf("the copy names %s, which would clash with the original", option)
+				}
+				// With mTLS asked for, the copy keeps the whitelist's request
+				// rules; hardening alone adds no middleware.
+				wantMiddleware := tt.wantCode == "" && strings.Contains(strings.Join(tt.statements, ";"), "mtls_enabled")
+				if got := strings.Contains(string(middlewares), "mtlsauth"); got != wantMiddleware {
+					t.Errorf("the copy's mTLS middleware present = %v, want %v: %s", got, wantMiddleware, middlewares)
+				}
+				return
+			}
+			if warning != nil {
+				t.Errorf("unexpected warning %+v", *warning)
+			}
+			if option != tt.wantOption {
+				t.Errorf("the copy's TLS option = %q, want %q", option, tt.wantOption)
+			}
+			if tt.wantOption == mtlsVerifyOption && !strings.Contains(string(middlewares), "mtlsauth") {
+				t.Errorf("the copy has no mTLS middleware: %s", middlewares)
+			}
+		})
+	}
+}
+
+// TestStandaloneRouterKeepsOnlyRouterConfiguration covers a router as Traefik's
+// API reports it. The API adds what it knows about the running router to the
+// router's own configuration: its name and provider, its status, the entry
+// points it uses and its errors, its priority again as a string (priorityStr,
+// from v3.7), and in v3.8 Kubernetes metadata. Traefik's HTTP provider reads
+// none of these: it refuses the whole payload over the first one it does not
+// know ("field not found, node: priorityStr"), so no copy, and none of this
+// service's middlewares, would load. The copy keeps every setting the router
+// is configured with and nothing else.
+func TestStandaloneRouterKeepsOnlyRouterConfiguration(t *testing.T) {
+	const reported = `{
+	 "name":"app@docker","provider":"docker","status":"enabled","using":["websecure"],
+	 "error":["a warning"],"priorityStr":"40","metadata":{"kubernetes":{}},
+	 "entryPoints":["websecure","websecure-v6"],"middlewares":["first","second@file","third"],
+	 "service":"app","rule":"Host(` + "`app.example.com`" + `)","ruleSyntax":"v3","priority":40,
+	 "parentRefs":["parent@docker"],
+	 "tls":{"options":"modern","certResolver":"le","domains":[{"main":"example.com","sans":["*.example.com"]}]},
+	 "observability":{"accessLogs":true,"metrics":false,"tracing":true,"traceVerbosity":"minimal"},
+	 "respondingTimeouts":{"readTimeout":"5s","writeTimeout":"10s"}
+	}`
+	const want = `{
+	 "entryPoints":["websecure","websecure-v6"],"middlewares":["first@docker","second@file","third@docker"],
+	 "service":"app@docker","rule":"Host(` + "`app.example.com`" + `)","ruleSyntax":"v3","priority":41,
+	 "parentRefs":["parent@docker"],
+	 "tls":{"options":"modern@docker","certResolver":"le","domains":[{"main":"example.com","sans":["*.example.com"]}]},
+	 "observability":{"accessLogs":true,"metrics":false,"tracing":true,"traceVerbosity":"minimal"},
+	 "respondingTimeouts":{"readTimeout":"5s","writeTimeout":"10s"}
+	}`
+
+	var running, wantRouter map[string]interface{}
+	if err := json.Unmarshal([]byte(reported), &running); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(want), &wantRouter); err != nil {
+		t.Fatal(err)
+	}
+	got, err := standaloneRouter(running, 0)
+	if err != nil {
+		t.Fatalf("standaloneRouter() = %v", err)
+	}
+	if gotRouter := routerJSON(t, got); !reflect.DeepEqual(gotRouter, wantRouter) {
+		gotJSON, _ := json.MarshalIndent(gotRouter, "", " ")
+		t.Errorf("copy =\n%s\nwant\n%s", gotJSON, want)
+	}
+	// The copy is built from a copy: the router Traefik reported is unchanged.
+	if running["priorityStr"] != "40" || running["service"] != "app" {
+		t.Errorf("the running router was changed: %v", running)
+	}
+}
+
+// TestStandaloneRouterOnTraefiksDefaultTLSOptions covers a router with TLS and
+// no options of its own. Traefik's API reports its options as "default", and
+// Traefik keeps its default options under that name for every provider: named
+// "default@docker", the copy would refer to options that do not exist, and
+// Traefik would not build it ("unknown TLS options: default@docker").
+func TestStandaloneRouterOnTraefiksDefaultTLSOptions(t *testing.T) {
+	running := map[string]interface{}{
+		"name": "app@file", "provider": "file", "rule": "Host(`app.example.com`)",
+		"service": "app", "tls": map[string]interface{}{"options": "default"},
+	}
+	got, err := standaloneRouter(running, 0)
+	if err != nil {
+		t.Fatalf("standaloneRouter() = %v", err)
+	}
+	tlsConfig, _ := routerJSON(t, got)["tls"].(map[string]interface{})
+	if tlsConfig["options"] != "default" {
+		t.Errorf("tls = %v, want the options left as Traefik's default", tlsConfig)
 	}
 }

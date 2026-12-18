@@ -107,9 +107,16 @@ func TestMTLSHandler_ClientLifecycle(t *testing.T) {
 	}
 
 	// A name with a quote and a semicolon is what would rewrite an unquoted
-	// Content-Disposition header.
-	name := `laptop"; filename=evil.sh`
-	request, err := json.Marshal(map[string]interface{}{"name": name, "p12_password": "secret", "validity_days": 1})
+	// Content-Disposition header. Such a name is refused when the client is
+	// made, so it never reaches the header.
+	unsafe, err := json.Marshal(map[string]interface{}{"name": `laptop"; filename=evil.sh`, "p12_password": "secret-passphrase", "validity_days": 1})
+	if err != nil {
+		t.Fatalf("Marshal: %v", err)
+	}
+	wantError(t, call(t, handler.CreateClient, http.MethodPost, "/api/mtls/clients", string(unsafe), nil), http.StatusBadRequest, "invalid_request")
+
+	name := "laptop.home@example_1"
+	request, err := json.Marshal(map[string]interface{}{"name": name, "p12_password": "secret-passphrase", "validity_days": 1})
 	if err != nil {
 		t.Fatalf("Marshal: %v", err)
 	}
@@ -233,6 +240,83 @@ func TestMTLSHandler_ClientLifecycle(t *testing.T) {
 			t.Error("the CA is still reported after it was deleted")
 		}
 	})
+}
+
+// TestMTLSHandler_DeleteCAThatLeavesFiles checks that a delete whose files
+// could not all be removed still succeeds and says which folders to clear.
+func TestMTLSHandler_DeleteCAThatLeavesFiles(t *testing.T) {
+	root := t.TempDir()
+	handler, db := newMTLSHandlerIn(t, root)
+	testutil.MustExec(t, db, `UPDATE mtls_config SET certs_base_path = ? WHERE id = 1`, root)
+	wantStatus(t, call(t, handler.CreateCA, http.MethodPost, "/api/mtls/ca", `{"common_name":"Test CA","validity_days":1}`, nil), http.StatusCreated)
+	// The root changed after the CA was made, so its folder may not be
+	// touched any more.
+	handler.CertGenerator.SetCertsRoot(filepath.Join(root, "elsewhere"))
+
+	got := wantStatus(t, call(t, handler.DeleteCA, http.MethodDelete, "/api/mtls/ca", "", nil), http.StatusOK)
+	warning, _ := got["warning"].(string)
+	if !strings.Contains(warning, root) {
+		t.Errorf("warning = %q, want it to name %s", warning, root)
+	}
+	if folders, _ := got["folders_left"].([]interface{}); len(folders) != 1 || folders[0] != root {
+		t.Errorf("folders_left = %v, want [%s]", got["folders_left"], root)
+	}
+	config, err := handler.CertGenerator.GetConfig()
+	if err != nil || config.HasCA {
+		t.Errorf("the CA is still stored: %v %v", config, err)
+	}
+}
+
+func TestMTLSHandler_CleanupCAFiles(t *testing.T) {
+	root := t.TempDir()
+	handler, db := newMTLSHandlerIn(t, root)
+	testutil.MustExec(t, db, `UPDATE mtls_config SET certs_base_path = ? WHERE id = 1`, root)
+	wantStatus(t, call(t, handler.CreateCA, http.MethodPost, "/api/mtls/ca", `{"common_name":"Test CA","validity_days":1}`, nil), http.StatusCreated)
+	// A ca folder that is a file cannot be read, so the delete leaves the
+	// folder listed for a cleanup.
+	caDir := filepath.Join(root, "ca")
+	if err := os.RemoveAll(caDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(caDir, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got := wantStatus(t, call(t, handler.DeleteCA, http.MethodDelete, "/api/mtls/ca", "", nil), http.StatusOK)
+	if warning, _ := got["warning"].(string); !strings.Contains(warning, "Remove leftover files") {
+		t.Errorf("warning = %q, want it to point to the cleanup", warning)
+	}
+	got = wantStatus(t, call(t, handler.CleanupCAFiles, http.MethodPost, "/api/mtls/ca/cleanup", "", nil), http.StatusOK)
+	if folders, _ := got["folders_left"].([]interface{}); len(folders) != 1 || folders[0] != root {
+		t.Errorf("folders_left = %v, want [%s]", got["folders_left"], root)
+	}
+	if err := os.Remove(caDir); err != nil {
+		t.Fatal(err)
+	}
+	got = wantStatus(t, call(t, handler.CleanupCAFiles, http.MethodPost, "/api/mtls/ca/cleanup", "", nil), http.StatusOK)
+	if _, ok := got["warning"]; ok {
+		t.Errorf("cleanup answer = %v, want no warning", got)
+	}
+	config, err := handler.CertGenerator.GetConfig()
+	if err != nil || len(config.CAFilesLeft) != 0 {
+		t.Errorf("folders left after the cleanup = %v, %v", config, err)
+	}
+
+	testutil.MustExec(t, db, `ALTER TABLE mtls_config RENAME COLUMN ca_files_left TO gone`)
+	wantStatus(t, call(t, handler.CleanupCAFiles, http.MethodPost, "/api/mtls/ca/cleanup", "", nil), http.StatusInternalServerError)
+}
+
+func TestCleanupBookkeepingWarningDoesNotImplyFilesRemain(t *testing.T) {
+	root := t.TempDir()
+	handler, db := newMTLSHandlerIn(t, root)
+	testutil.MustExec(t, db, `CREATE TRIGGER refuse_cleanup BEFORE UPDATE OF ca_files_left ON mtls_config BEGIN SELECT RAISE(FAIL, 'refused'); END`)
+	got := wantStatus(t, call(t, handler.CleanupCAFiles, http.MethodPost, "/api/mtls/ca/cleanup", "", nil), http.StatusOK)
+	warning, _ := got["warning"].(string)
+	if !strings.Contains(warning, "Retry Remove leftover files") || strings.Contains(warning, "was deleted") || strings.Contains(warning, "from the ca folder") {
+		t.Errorf("warning = %q, want only a retry to reconcile the record", warning)
+	}
+	if _, exists := got["folders_left"]; exists {
+		t.Errorf("cleanup answer = %v, want no folders requiring cleanup", got)
+	}
 }
 
 func TestMTLSHandler_CheckPlugin(t *testing.T) {

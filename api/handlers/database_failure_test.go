@@ -81,7 +81,7 @@ func TestHandlersAnswerADatabaseFailure(t *testing.T) {
 		{"delete ca", mtls.DeleteCA, http.MethodDelete, "", nil, ""},
 		{"list clients", mtls.GetClients, http.MethodGet, "", nil, ""},
 		{"create ca", mtls.CreateCA, http.MethodPost, `{"common_name":"Test CA","validity_days":1}`, nil, ""},
-		{"create client", mtls.CreateClient, http.MethodPost, `{"name":"laptop","p12_password":"secret","validity_days":1}`, nil, ""},
+		{"create client", mtls.CreateClient, http.MethodPost, `{"name":"laptop","p12_password":"secret-passphrase","validity_days":1}`, nil, ""},
 		{"update certificates path", mtls.UpdateCertsBasePath, http.MethodPut, `{"certs_base_path":"/etc/traefik/certs/next"}`, nil, ""},
 		{"update mtls middleware", mtls.UpdateMiddlewareConfig, http.MethodPut, `{"rules":"*.example.com"}`, nil, ""},
 
