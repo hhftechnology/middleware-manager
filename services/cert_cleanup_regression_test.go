@@ -13,7 +13,7 @@ import (
 func TestMovingToAliasKeepsOriginalFolderInCleanup(t *testing.T) {
 	cg, _, base := newCA(t, "")
 	alias := filepath.Join(filepath.Dir(base), "alias")
-	if err := os.Symlink(base, alias); err != nil {
+	if err := os.Symlink(filepath.Base(base), alias); err != nil {
 		t.Skipf("symlink unavailable: %v", err)
 	}
 	lists := caFiles(t, base)
