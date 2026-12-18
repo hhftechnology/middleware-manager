@@ -17,7 +17,7 @@ import (
 )
 
 // runningRoutersJSON is what the fake Traefik API reports: a Docker router
-// with every kind of reference and two fields this service has no model for,
+// with every kind of reference and two settings this service has no model for,
 // its HTTP to HTTPS redirect on the same host, a copy this service served
 // earlier, and an internal router.
 const runningRoutersJSON = `[
@@ -34,7 +34,7 @@ const runningRoutersJSON = `[
 
 // wantCopyJSON is this service's copy of whoami@docker with the crowdsec
 // middleware assigned: the original's own middleware kept and qualified, its
-// service and TLS options qualified, its unmodelled fields kept, its running
+// service and TLS options qualified, its other settings kept, its running
 // state dropped, and a priority one above the original's rule length (23).
 const wantCopyJSON = `{
  "entryPoints":["websecure"],"middlewares":["mw-crowdsec","authelia@docker"],
@@ -624,5 +624,75 @@ func TestStandaloneTLSOption(t *testing.T) {
 				t.Errorf("the copy has no mTLS middleware: %s", middlewares)
 			}
 		})
+	}
+}
+
+// TestStandaloneRouterKeepsOnlyRouterConfiguration covers a router as Traefik's
+// API reports it. The API adds what it knows about the running router to the
+// router's own configuration: its name and provider, its status, the entry
+// points it uses and its errors, its priority again as a string (priorityStr,
+// from v3.7), and in v3.8 Kubernetes metadata. Traefik's HTTP provider reads
+// none of these: it refuses the whole payload over the first one it does not
+// know ("field not found, node: priorityStr"), so no copy, and none of this
+// service's middlewares, would load. The copy keeps every setting the router
+// is configured with and nothing else.
+func TestStandaloneRouterKeepsOnlyRouterConfiguration(t *testing.T) {
+	const reported = `{
+	 "name":"app@docker","provider":"docker","status":"enabled","using":["websecure"],
+	 "error":["a warning"],"priorityStr":"40","metadata":{"kubernetes":{}},
+	 "entryPoints":["websecure","websecure-v6"],"middlewares":["first","second@file","third"],
+	 "service":"app","rule":"Host(` + "`app.example.com`" + `)","ruleSyntax":"v3","priority":40,
+	 "parentRefs":["parent@docker"],
+	 "tls":{"options":"modern","certResolver":"le","domains":[{"main":"example.com","sans":["*.example.com"]}]},
+	 "observability":{"accessLogs":true,"metrics":false,"tracing":true,"traceVerbosity":"minimal"},
+	 "respondingTimeouts":{"readTimeout":"5s","writeTimeout":"10s"}
+	}`
+	const want = `{
+	 "entryPoints":["websecure","websecure-v6"],"middlewares":["first@docker","second@file","third@docker"],
+	 "service":"app@docker","rule":"Host(` + "`app.example.com`" + `)","ruleSyntax":"v3","priority":41,
+	 "parentRefs":["parent@docker"],
+	 "tls":{"options":"modern@docker","certResolver":"le","domains":[{"main":"example.com","sans":["*.example.com"]}]},
+	 "observability":{"accessLogs":true,"metrics":false,"tracing":true,"traceVerbosity":"minimal"},
+	 "respondingTimeouts":{"readTimeout":"5s","writeTimeout":"10s"}
+	}`
+
+	var running, wantRouter map[string]interface{}
+	if err := json.Unmarshal([]byte(reported), &running); err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal([]byte(want), &wantRouter); err != nil {
+		t.Fatal(err)
+	}
+	got, err := standaloneRouter(running, 0)
+	if err != nil {
+		t.Fatalf("standaloneRouter() = %v", err)
+	}
+	if gotRouter := routerJSON(t, got); !reflect.DeepEqual(gotRouter, wantRouter) {
+		gotJSON, _ := json.MarshalIndent(gotRouter, "", " ")
+		t.Errorf("copy =\n%s\nwant\n%s", gotJSON, want)
+	}
+	// The copy is built from a copy: the router Traefik reported is unchanged.
+	if running["priorityStr"] != "40" || running["service"] != "app" {
+		t.Errorf("the running router was changed: %v", running)
+	}
+}
+
+// TestStandaloneRouterOnTraefiksDefaultTLSOptions covers a router with TLS and
+// no options of its own. Traefik's API reports its options as "default", and
+// Traefik keeps its default options under that name for every provider: named
+// "default@docker", the copy would refer to options that do not exist, and
+// Traefik would not build it ("unknown TLS options: default@docker").
+func TestStandaloneRouterOnTraefiksDefaultTLSOptions(t *testing.T) {
+	running := map[string]interface{}{
+		"name": "app@file", "provider": "file", "rule": "Host(`app.example.com`)",
+		"service": "app", "tls": map[string]interface{}{"options": "default"},
+	}
+	got, err := standaloneRouter(running, 0)
+	if err != nil {
+		t.Fatalf("standaloneRouter() = %v", err)
+	}
+	tlsConfig, _ := routerJSON(t, got)["tls"].(map[string]interface{})
+	if tlsConfig["options"] != "default" {
+		t.Errorf("tls = %v, want the options left as Traefik's default", tlsConfig)
 	}
 }

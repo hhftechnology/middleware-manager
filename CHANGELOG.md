@@ -30,6 +30,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Client certificates record their serial number; those issued before this release get it from their stored certificate when the database is upgraded, and ones already revoked are added to the revocation list then.
 - Deleting a client certificate that has not expired revokes it first.
 
+### Fixed
+
+- Standalone Traefik copies load on Traefik 3.7 and later. The copy of a running router carried `priorityStr`, which Traefik's API reports beside the router's settings from v3.7, and Traefik refused the whole configuration from Middleware Manager over it ("field not found, node: priorityStr"), so no copy was loaded and a resource's middlewares, ForwardAuth such as Anubis among them, were not applied in front of its traffic. A copy now carries only the router settings Traefik's HTTP provider reads (`entryPoints`, `middlewares`, `service`, `rule`, `parentRefs`, `ruleSyntax`, `priority`, `tls` with `options`, `certResolver` and `domains`, `observability` and `respondingTimeouts`), so nothing else the API reports, such as Traefik 3.8's `metadata`, can stop it from loading. A router on Traefik's default TLS options keeps them as `default`: the copy named them `default@<provider>`, which Traefik cannot find, so it would not build the copy of an HTTPS router either. A test now runs the copy through the real Traefik binary and requires Traefik to report it enabled.
+
 ### Security
 
 - A client certificate's private key is no longer stored outside its password-protected `.p12` bundle, and revoking a certificate erases that bundle. Keys stored before this release are cleared at start.
