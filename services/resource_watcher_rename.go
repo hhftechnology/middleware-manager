@@ -55,6 +55,15 @@ func (rw *ResourceWatcher) indexFetch(resources []models.Resource) (fetchIndex, 
 	return index, nil
 }
 
+// storedSecurityPolicy is true when rebinding the row could transfer protections
+// to another route. This host-only compatibility path cannot prove that.
+const storedSecurityPolicy = `
+	COALESCE(r.mtls_enabled, 0) != 0 OR
+	COALESCE(r.tls_hardening_enabled, 0) != 0 OR
+	COALESCE(r.secure_headers_enabled, 0) != 0 OR
+	EXISTS (SELECT 1 FROM resource_middlewares m WHERE m.resource_id = r.id) OR
+	EXISTS (SELECT 1 FROM resource_external_middlewares m WHERE m.resource_id = r.id)`
+
 // renamedResource returns the resource a router on this host was renamed
 // from, or "" when the fetch does not say so unambiguously.
 //
@@ -67,17 +76,14 @@ func (rw *ResourceWatcher) indexFetch(resources []models.Resource) (fetchIndex, 
 // resource became which new router, new resources are made and the old ones
 // are marked disabled, so no override lands on the wrong router.
 func (rw *ResourceWatcher) renamedResource(host string, index fetchIndex) (string, error) {
-	if index.newOnHost[host] != 1 {
-		if index.newOnHost[host] > 1 {
-			slog.Info("several new routers on one host; not treating any as a rename", "host", host, "new_routers", index.newOnHost[host])
-		}
+	if index.newOnHost[host] == 0 {
 		return "", nil
 	}
 
 	rows, err := rw.db.Query(`
-        SELECT id, COALESCE(pangolin_router_id, '') FROM resources
-        WHERE host = ? AND status = 'active'
-        ORDER BY id`, host)
+        SELECT r.id, COALESCE(r.pangolin_router_id, ''), (`+storedSecurityPolicy+`)
+        FROM resources r WHERE r.host = ? AND r.status = 'active'
+        ORDER BY r.id`, host)
 	if err != nil {
 		return "", fmt.Errorf("failed to query resources for host %s: %w", host, err)
 	}
@@ -86,10 +92,14 @@ func (rw *ResourceWatcher) renamedResource(host string, index fetchIndex) (strin
 	var stale []string
 	for rows.Next() {
 		var internalID, routerID string
-		if err := rows.Scan(&internalID, &routerID); err != nil {
+		var hasPolicy bool
+		if err := rows.Scan(&internalID, &routerID, &hasPolicy); err != nil {
 			return "", fmt.Errorf("failed to scan resource for host %s: %w", host, err)
 		}
 		if !index.present[routerID] {
+			if hasPolicy {
+				return "", fmt.Errorf("cannot rebind resource %s: the host does not prove the identity of its protected route", internalID)
+			}
 			stale = append(stale, internalID)
 		}
 	}
@@ -97,6 +107,10 @@ func (rw *ResourceWatcher) renamedResource(host string, index fetchIndex) (strin
 		return "", fmt.Errorf("failed to read resources for host %s: %w", host, err)
 	}
 
+	if index.newOnHost[host] != 1 {
+		slog.Info("several new routers on one host; not treating any as a rename", "host", host, "new_routers", index.newOnHost[host])
+		return "", nil
+	}
 	if len(stale) != 1 {
 		if len(stale) > 1 {
 			slog.Info("several resources on one host lost their router; not guessing which was renamed", "host", host, "resources", len(stale))

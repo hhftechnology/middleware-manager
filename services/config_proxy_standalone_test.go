@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/hhftechnology/middleware-manager/models"
 )
@@ -331,7 +332,8 @@ func TestStandaloneWhenTheTraefikAPIFails(t *testing.T) {
 	}
 
 	f.traefikFails.Store(true)
-	f.cp.InvalidateCache()
+	// Expiry alone is not a policy change.
+	f.cp.cacheExpiry = time.Now().Add(-time.Second)
 	stale, err := f.cp.GetMergedConfig(context.Background())
 	if err != nil {
 		t.Fatalf("GetMergedConfig() with the Traefik API failing after a good poll = %v, want the last good config", err)
@@ -341,6 +343,11 @@ func TestStandaloneWhenTheTraefikAPIFails(t *testing.T) {
 	}
 	if _, ok := stale.HTTP.Routers["whoami-auth"]; !ok {
 		t.Error("the last good configuration lost the copy")
+	}
+
+	f.cp.InvalidateCache()
+	if config, err := f.cp.GetMergedConfig(context.Background()); err == nil || config != nil {
+		t.Fatalf("poll after a policy invalidation = %v, %v; want an error, not the superseded configuration", config, err)
 	}
 }
 
@@ -370,8 +377,8 @@ func TestStandaloneSwitchesBackToPangolin(t *testing.T) {
 	if names := routerNames(config); !reflect.DeepEqual(names, []string{"1-router"}) {
 		t.Errorf("routers after switching back = %v, want only Pangolin's", names)
 	}
-	if mws := middlewareKeys(config); !reflect.DeepEqual(mws, []string{"mw-crowdsec"}) {
-		t.Errorf("middlewares after switching back = %v, want only the assigned one", mws)
+	if mws := middlewareKeys(config); len(mws) != 0 {
+		t.Errorf("middlewares after switching back = %v, want no standalone policy on Pangolin", mws)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 
@@ -31,6 +32,21 @@ func (cp *ConfigProxy) mergeMiddlewareManagerConfig(config *ProxiedTraefikConfig
 	resources, err := cp.fetchResourceData()
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to fetch resources: %w", err)
+	}
+
+	// A source switch does not transfer assignments across providers.
+	otherSource := models.PangolinAPI
+	if owned == nil {
+		otherSource = models.TraefikAPI
+	}
+	resources = slices.DeleteFunc(resources, func(resource *resourceData) bool {
+		return resource.SourceType == string(otherSource)
+	})
+
+	if owned == nil {
+		if err := cp.validateProtectedRouterBindings(config.HTTP.Routers, resources); err != nil {
+			return nil, nil, err
+		}
 	}
 
 	// Load global security config

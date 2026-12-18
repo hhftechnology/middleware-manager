@@ -536,7 +536,7 @@ func TestGetMergedConfigIsByteIdentical(t *testing.T) {
 
 	if _, err := db.Exec(
 		`INSERT INTO resources (id, pangolin_router_id, host, service_id, org_id, site_id, status, entrypoints, router_priority, router_priority_manual)
-		 VALUES ('res-1', '', 'app.example.com', 'svc', 'org', 'site', 'active', 'websecure', 150, 1)`,
+		 VALUES ('res-1', 'app-secure', 'app.example.com', 'svc', 'org', 'site', 'active', 'websecure', 150, 1)`,
 	); err != nil {
 		t.Fatalf("insert resource: %v", err)
 	}
@@ -587,6 +587,9 @@ func TestGetMergedConfigIsByteIdentical(t *testing.T) {
 			t.Fatalf("call %d: marshal: %v", i, err)
 		}
 		if first == nil {
+			if got := middlewareKeys(config); !slices.Equal(got, []string{"mw-0", "mw-1", "mw-2"}) {
+				t.Fatalf("merged middleware = %v, want all three assigned definitions", got)
+			}
 			first = encoded
 			continue
 		}
@@ -1504,13 +1507,18 @@ func TestGetMergedConfigServesTheLastConfigWhenPangolinFails(t *testing.T) {
 		t.Fatalf("first GetMergedConfig() error = %v", err)
 	}
 	down.Store(true)
-	cp.InvalidateCache()
+	// Time-based expiry is not a policy invalidation.
+	cp.cacheExpiry = time.Now().Add(-time.Second)
 	second, err := cp.GetMergedConfig(context.Background())
 	if err != nil {
 		t.Fatalf("GetMergedConfig() with Pangolin down error = %v", err)
 	}
 	if second != first {
 		t.Error("the configuration served with Pangolin down is not the last one built")
+	}
+	cp.InvalidateCache()
+	if config, err := cp.GetMergedConfig(context.Background()); err == nil || config != nil {
+		t.Fatalf("poll after a policy invalidation = %v, %v; want an error rather than the superseded policy", config, err)
 	}
 
 	fresh := NewConfigProxy(newTestDB(t), nil, server.URL)
@@ -1640,12 +1648,8 @@ func TestMapToOrderedTLSKeepsEveryDomainShape(t *testing.T) {
 	}
 }
 
-// TestABuildOvertakenByAChangeIsNotCached covers a build still running when
-// a change invalidates the cache: its result answers its own caller but is
-// not cached, so the next request builds again from the changed state. It
-// also covers two builds at once: the one that started later is cached, and
-// the earlier one, finishing last, does not replace it.
-func TestABuildOvertakenByAChangeIsNotCached(t *testing.T) {
+// TestASupersededBuildIsNotServed checks both invalidation and overlapping polls.
+func TestASupersededBuildIsNotServed(t *testing.T) {
 	db := newTestDB(t)
 	cm := newTestConfigManager(t)
 
@@ -1667,16 +1671,19 @@ func TestABuildOvertakenByAChangeIsNotCached(t *testing.T) {
 	cp.cacheDuration = time.Hour
 
 	// A change lands while the first build is running.
-	done := make(chan *ProxiedTraefikConfig)
+	done := make(chan error, 1)
 	go func() {
-		config, _ := cp.GetMergedConfig(context.Background())
-		done <- config
+		config, err := cp.GetMergedConfig(context.Background())
+		if config != nil {
+			err = fmt.Errorf("the first caller got superseded config: %v", config.HTTP.Routers)
+		}
+		done <- err
 	}()
 	<-entered
 	cp.InvalidateCache()
 	close(release[1])
-	if config := <-done; config == nil || config.HTTP.Routers["r1"] == nil {
-		t.Fatalf("the first caller got %v, want its own build", config)
+	if err := <-done; err == nil || !strings.Contains(err.Error(), "configuration changed during the build") {
+		t.Fatalf("the first caller got %v, want an invalidated build error", err)
 	}
 
 	// Two builds overlap; the later one finishes first.
@@ -1701,7 +1708,9 @@ func TestABuildOvertakenByAChangeIsNotCached(t *testing.T) {
 	}
 	<-entered
 	close(release[2])
-	<-first
+	if config := <-first; config == nil || config.HTTP.Routers["r3"] == nil {
+		t.Fatalf("the slower caller got %v, want the current result", config)
+	}
 
 	cached, err := cp.GetMergedConfig(context.Background())
 	if err != nil {

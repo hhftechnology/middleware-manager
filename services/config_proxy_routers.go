@@ -1,6 +1,7 @@
 package services
 
 import (
+	"fmt"
 	"log/slog"
 	"regexp"
 	"sort"
@@ -65,6 +66,38 @@ func (cp *ConfigProxy) findRouterByPangolinID(routers map[string]interface{}, pa
 	}
 
 	return "", nil
+}
+
+// validateProtectedRouterBindings refuses a new snapshot if attaching
+// security policy would depend on a hostname guess or redirect. A route that
+// vanished along with its hostname has nothing left to protect in this snapshot.
+func (cp *ConfigProxy) validateProtectedRouterBindings(routers map[string]interface{}, resources []*resourceData) error {
+	activeHosts := make(map[string]struct{})
+	for _, entry := range routers {
+		if router, ok := entry.(map[string]interface{}); ok {
+			if rule, ok := router["rule"].(string); ok {
+				activeHosts[extractHostFromRule(rule)] = struct{}{}
+			}
+		}
+	}
+	for _, resource := range resources {
+		if !resource.MTLSEnabled && !resource.TLSHardeningEnabled && !resource.SecureHeadersEnabled &&
+			len(resource.Middlewares) == 0 && len(resource.ExternalMiddlewares) == 0 {
+			continue
+		}
+		key, router := cp.findRouterByPangolinID(routers, resource.PangolinRouterID)
+		if key != "" && !strings.HasSuffix(key, "-redirect") {
+			rule, _ := router["rule"].(string)
+			if resource.Host != "" && extractHostFromRule(rule) == resource.Host {
+				continue
+			}
+			return fmt.Errorf("router %q no longer matches the stored host for protected resource %q", key, resource.ID)
+		}
+		if _, present := activeHosts[resource.Host]; present {
+			return fmt.Errorf("no verified router for protected resource %q; review its assignment", resource.ID)
+		}
+	}
+	return nil
 }
 
 // findMatchingRouter finds the router a host belongs to, for a resource whose

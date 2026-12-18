@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hhftechnology/middleware-manager/internal/testutil/faultdb"
 	"github.com/hhftechnology/middleware-manager/models"
 )
 
@@ -682,10 +683,8 @@ func TestResourceWatcherUpdatesALegacyRow(t *testing.T) {
 	}
 }
 
-// TestResourceWatcherCheckKeepsWhatItStillReads checks one pass over a mixed
-// list: a resource still read stays active, one no longer read is disabled,
-// one without a host or service is skipped, and one that cannot be stored
-// leaves the rest of the pass to run.
+// TestResourceWatcherCheckKeepsWhatItStillReads checks that a partial pass
+// does not retire active rows until a complete pass can prove absence.
 func TestResourceWatcherCheckKeepsWhatItStillReads(t *testing.T) {
 	db := newTestDB(t)
 	if _, err := db.Exec(`INSERT INTO resources (id, pangolin_router_id, host, service_id, org_id, site_id, status) VALUES
@@ -699,8 +698,8 @@ func TestResourceWatcherCheckKeepsWhatItStillReads(t *testing.T) {
 		{ID: "no-host", ServiceID: "svc"},
 		{ID: "new", Host: "new.example.com", ServiceID: "svc"},
 	}}
-	if err := rw.checkResources(); err != nil {
-		t.Fatalf("checkResources() error = %v", err)
+	if err := rw.checkResources(); err == nil || !strings.Contains(err.Error(), "active resources retained") {
+		t.Fatalf("checkResources() error = %v, want incomplete reconciliation", err)
 	}
 	got := map[string]string{}
 	rows, err := db.Query(`SELECT id, status FROM resources`)
@@ -718,8 +717,35 @@ func TestResourceWatcherCheckKeepsWhatItStillReads(t *testing.T) {
 	if err := rows.Err(); err != nil {
 		t.Fatalf("reading: %v", err)
 	}
-	want := map[string]string{"int-kept": "active", "int-gone": "disabled"}
-	if len(got) != len(want) || got["int-kept"] != "active" || got["int-gone"] != "disabled" {
+	want := map[string]string{"int-kept": "active", "int-gone": "active"}
+	if len(got) != len(want) || got["int-kept"] != "active" || got["int-gone"] != "active" {
 		t.Errorf("resources = %v, want %v", got, want)
+	}
+}
+
+// A failure to read the exact owner must not fall through to a host match
+// or create a new record that is mistaken for an unprotected resource.
+func TestResourceWatcherExactOwnerReadFailureRetainsActiveResource(t *testing.T) {
+	db := newTestDB(t)
+	if _, err := db.Exec(`INSERT INTO resources
+		(id, pangolin_router_id, host, service_id, org_id, site_id, status)
+		VALUES ('protected', 'known', 'app.example.test', 'svc', 'org', 'site', 'active')`); err != nil {
+		t.Fatal(err)
+	}
+	faulty, faults := faultdb.Wrap(t, db)
+	faults.NullRow("SELECT id, status FROM resources", 0)
+	rw := &ResourceWatcher{db: faulty, fetcher: fixedResources{
+		{ID: "known", Host: "app.example.test", ServiceID: "svc"},
+	}}
+	if err := rw.checkResources(); err == nil || !strings.Contains(err.Error(), "failed to look up exact router identity") {
+		t.Fatalf("checkResources() error = %v, want exact identity lookup failure", err)
+	}
+	var status string
+	if err := db.QueryRow("SELECT status FROM resources WHERE id = 'protected'").Scan(&status); err != nil || status != "active" {
+		t.Fatalf("protected resource status = %q, %v, want active", status, err)
+	}
+	var count int
+	if err := db.QueryRow("SELECT COUNT(*) FROM resources").Scan(&count); err != nil || count != 1 {
+		t.Fatalf("resource count = %d, %v, want only the original", count, err)
 	}
 }

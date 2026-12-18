@@ -40,6 +40,12 @@ func TestMergeAnswersEachStoredFault(t *testing.T) {
 		{name: "mTLS settings unreadable while a resource uses mTLS",
 			sql:     []string{`UPDATE resources SET mtls_enabled = 1 WHERE id = 'res-1'`, `ALTER TABLE mtls_config RENAME TO unreadable`},
 			wantErr: "failed to load global mTLS config"},
+		{name: "one resource policy row unreadable", fault: func(f *faultdb.Faults) {
+			f.NullRow("FROM resources r", 0)
+		}, wantErr: "failed to scan resource policy"},
+		{name: "a protected router cannot fall back to a surviving same-host route",
+			sql:     []string{`UPDATE resources SET pangolin_router_id = 'retired-router' WHERE id = 'res-1'`},
+			wantErr: "no verified router for protected resource"},
 		{name: "middlewares unreadable", fault: func(f *faultdb.Faults) { f.BreakRows("SELECT id, name, type, config FROM middlewares", 0) },
 			wantErr: "failed to apply middlewares"},
 		{name: "services list stops partway", fault: func(f *faultdb.Faults) { f.BreakRows("SELECT id, name, type, config FROM services", 1) },

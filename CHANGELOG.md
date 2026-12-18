@@ -175,6 +175,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A failed resource-policy read no longer publishes a configuration with missing middleware or per-resource mutual TLS settings. A poll superseded by a configuration change no longer returns the old build to Traefik.
+- Protected Pangolin routers no longer fall back to hostname-only matches, and incomplete resource refreshes retain existing assignments. The HTTP provider is checked with a real Traefik binary and isolated ForwardAuth fixtures.
+- Browser tests create an isolated certificate directory instead of clearing a shared or pre-existing path.
+
 - An upgrade interrupted inside a database step no longer leaves it half done. Each step adds its columns and fills them in one transaction and checks every column on its own, so a step whose backfill did not finish is run again whole on the next start. Before, the column was there and the backfill was skipped for good.
 - A change made while the configuration was being built is no longer overwritten by that build. The build could publish the configuration from before the change and keep it for the cache's lifetime, and two builds could publish out of order.
 - Moving the certificates folder moves the certificate authority with it. The folder changed while Traefik kept the old file's path; the CA is now written under the new folder first and both paths are saved together, or nothing changes.

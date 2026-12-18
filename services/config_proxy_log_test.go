@@ -7,6 +7,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // linesWith returns the logged lines that contain any of the fragments, so a
@@ -67,7 +68,7 @@ func TestConfigProxyLogsAFailedBuildOnce(t *testing.T) {
 	for i, step := range steps {
 		buf.Reset()
 		down.Store(step.down)
-		cp.InvalidateCache()
+		cp.cacheExpiry = time.Now().Add(-time.Second)
 		_, err := cp.GetMergedConfig(context.Background())
 		if (err != nil) != step.wantErr {
 			t.Fatalf("step %d: err = %v, want error %v", i, err, step.wantErr)
