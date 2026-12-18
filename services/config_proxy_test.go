@@ -536,7 +536,7 @@ func TestGetMergedConfigIsByteIdentical(t *testing.T) {
 
 	if _, err := db.Exec(
 		`INSERT INTO resources (id, pangolin_router_id, host, service_id, org_id, site_id, status, entrypoints, router_priority, router_priority_manual)
-		 VALUES ('res-1', '', 'app.example.com', 'svc', 'org', 'site', 'active', 'websecure', 150, 1)`,
+		 VALUES ('res-1', 'app-secure', 'app.example.com', 'svc', 'org', 'site', 'active', 'websecure', 150, 1)`,
 	); err != nil {
 		t.Fatalf("insert resource: %v", err)
 	}
@@ -587,6 +587,9 @@ func TestGetMergedConfigIsByteIdentical(t *testing.T) {
 			t.Fatalf("call %d: marshal: %v", i, err)
 		}
 		if first == nil {
+			if got := middlewareKeys(config); !slices.Equal(got, []string{"mw-0", "mw-1", "mw-2"}) {
+				t.Fatalf("merged middleware = %v, want all three assigned definitions", got)
+			}
 			first = encoded
 			continue
 		}
@@ -1504,13 +1507,18 @@ func TestGetMergedConfigServesTheLastConfigWhenPangolinFails(t *testing.T) {
 		t.Fatalf("first GetMergedConfig() error = %v", err)
 	}
 	down.Store(true)
-	cp.InvalidateCache()
+	// Time-based expiry is not a policy invalidation.
+	cp.cacheExpiry = time.Now().Add(-time.Second)
 	second, err := cp.GetMergedConfig(context.Background())
 	if err != nil {
 		t.Fatalf("GetMergedConfig() with Pangolin down error = %v", err)
 	}
 	if second != first {
 		t.Error("the configuration served with Pangolin down is not the last one built")
+	}
+	cp.InvalidateCache()
+	if config, err := cp.GetMergedConfig(context.Background()); err == nil || config != nil {
+		t.Fatalf("poll after a policy invalidation = %v, %v; want an error rather than the superseded policy", config, err)
 	}
 
 	fresh := NewConfigProxy(newTestDB(t), nil, server.URL)
