@@ -95,3 +95,18 @@ func TestFetchPluginIcon(t *testing.T) {
 		}
 	}
 }
+
+func TestFetchPluginIconReportsATransportFailure(t *testing.T) {
+	server := httptest.NewTLSServer(http.NotFoundHandler())
+	url := server.URL + "/icon.png"
+	client := server.Client()
+	server.Close()
+	if _, _, err := fetchPluginIcon(context.Background(), client, url); err == nil {
+		t.Error("a closed server's icon was accepted")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := fetchPluginIcon(ctx, client, url); err == nil {
+		t.Error("a cancelled fetch was accepted")
+	}
+}

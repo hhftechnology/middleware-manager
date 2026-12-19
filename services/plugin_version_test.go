@@ -20,6 +20,11 @@ func TestCompareVersions(t *testing.T) {
 		{"v2.0.0-alpha", "v2.0.0-beta", -1},
 		{"v2.0.0-1", "v2.0.0-alpha", -1},
 		{"v2.0.0-beta", "v2.0.0-beta.1", -1},
+		{"v2.0.0-beta.1", "v2.0.0-beta", 1},
+		{"v2.0.0-rc.10", "v2.0.0-rc.9", 1},
+		{"v2.0.0-alpha", "v2.0.0-1", 1},
+		{"v2.0.0-rc.1", "v2.0.0-rc.1", 0},
+		{"v2.0.0-b", "v2.0.0-a", 1},
 		{"v1.0.0+build.5", "v1.0.0", 0},
 		// Unreadable versions never claim an update either way.
 		{"", "v1.0.0", 0},
