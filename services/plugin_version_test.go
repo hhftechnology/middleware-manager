@@ -33,6 +33,16 @@ func TestCompareVersions(t *testing.T) {
 		{"v1.0.0-", "v1.0.0", 0},
 		{"v1.2.3.4", "v1.2.3", 0},
 		{"v-1.0.0", "v1.0.0", 0},
+		// A malformed suffix is no version, so no update either way.
+		{"v1.2.2", "v1.2.3+", 0},
+		{"v1.2.2", "v1.2.3-rc..1", 0},
+		{"v1.2.2", "v1.2.3-rc_1", 0},
+		{"v1.2.2", "v1.2.3+build..1", 0},
+		{"v1.2.2", "v1.2.3+build.1", -1},
+		// Numeric identifiers of any length compare as numbers.
+		{"v2.0.0-9223372036854775808", "v2.0.0-10000000000000000000", -1},
+		{"v2.0.0-10000000000000000000", "v2.0.0-9223372036854775808", 1},
+		{"v2.0.0-007", "v2.0.0-7", 0},
 	}
 	for _, tt := range tests {
 		if got := CompareVersions(tt.a, tt.b); got != tt.want {

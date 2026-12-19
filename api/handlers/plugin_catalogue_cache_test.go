@@ -3,7 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
-	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"sync/atomic"
@@ -46,7 +46,7 @@ func fakeIcons(t *testing.T, icons map[string]string) *atomic.Int32 {
 		calls.Add(1)
 		data, ok := icons[url]
 		if !ok {
-			return nil, "", errors.New("no such icon")
+			return nil, "", fmt.Errorf("%w: no such icon", services.ErrIconMissing)
 		}
 		return []byte(data), services.IconType([]byte(data)), nil
 	}

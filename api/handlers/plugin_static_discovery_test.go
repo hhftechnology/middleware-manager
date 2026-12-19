@@ -89,8 +89,10 @@ func TestTheStaticConfigurationIsFoundUnderAnotherUsualName(t *testing.T) {
 				got["path"] != filepath.Join(dir, "traefik.yml") {
 				t.Errorf("configpath = %v, want %s discovered in place of traefik.yml", got, name)
 			}
-			if h.CurrentStaticConfigPath() != filepath.Join(dir, name) {
-				t.Errorf("CurrentStaticConfigPath = %q, want the discovered file", h.CurrentStaticConfigPath())
+			// The revocation check keeps to the configured path: a file found
+			// beside it does not vouch for the build Traefik loads.
+			if h.CurrentStaticConfigPath() != filepath.Join(dir, "traefik.yml") {
+				t.Errorf("CurrentStaticConfigPath = %q, want the configured file", h.CurrentStaticConfigPath())
 			}
 		})
 	}

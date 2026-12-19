@@ -15,6 +15,15 @@ import (
 type InstallPluginBody struct {
 	ModuleName string `json:"moduleName" binding:"required"`
 	Version    string `json:"version,omitempty"`
+	// PluginKey, sent with an update, names the entry in the static
+	// configuration to change. The entry must exist and load ModuleName, so
+	// an update never adds a plugin or changes another entry of the same
+	// module.
+	PluginKey string `json:"pluginKey,omitempty"`
+	// FromVersion, sent with an update, is the version the entry had when
+	// the update was offered. The update is refused when the entry has
+	// changed since, so an older offer cannot undo a newer change.
+	FromVersion string `json:"fromVersion,omitempty"`
 }
 
 // InstallPlugin adds a plugin to the Traefik static configuration
@@ -68,12 +77,22 @@ func (h *PluginHandler) InstallPlugin(w http.ResponseWriter, r *http.Request) {
 
 	// A module that is already configured is updated where it stands, so
 	// its key, which middlewares name, and its other settings are kept.
-	pluginKey, configured := configuredPluginKey(pluginsConfig, body.ModuleName)
-	if key, ok := mtlsAliasToReplace(pluginsConfig, body.ModuleName); ok {
-		pluginKey, configured = key, true
-	}
-	if !configured {
-		pluginKey = getPluginKey(body.ModuleName)
+	var pluginKey string
+	var configured bool
+	if body.PluginKey != "" {
+		if msg, ok := checkUpdateTarget(pluginsConfig, body); !ok {
+			ResponseWithError(w, r, http.StatusConflict, msg)
+			return
+		}
+		pluginKey, configured = body.PluginKey, true
+	} else {
+		pluginKey, configured = configuredPluginKey(pluginsConfig, body.ModuleName)
+		if key, ok := mtlsAliasToReplace(pluginsConfig, body.ModuleName); ok {
+			pluginKey, configured = key, true
+		}
+		if !configured {
+			pluginKey = getPluginKey(body.ModuleName)
+		}
 	}
 	if pluginKey == "" {
 		ResponseWithError(w, r, http.StatusBadRequest, "Invalid plugin module name, could not derive a configuration key.")
@@ -102,9 +121,7 @@ func (h *PluginHandler) InstallPlugin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Invalidate plugin cache
-	if h.pluginFetcher != nil {
-		h.pluginFetcher.InvalidateCache()
-	}
+	h.invalidateFetcher()
 
 	slog.Info("plugin added to the Traefik static configuration; restart Traefik to load it", "module", body.ModuleName, "plugin_key", pluginKey, "file", cleanPath)
 	httpjson.Write(w, http.StatusOK, map[string]interface{}{
@@ -116,6 +133,25 @@ func (h *PluginHandler) InstallPlugin(w http.ResponseWriter, r *http.Request) {
 }
 
 // RemovePluginBody defines the expected request body for removing a plugin
+// checkUpdateTarget checks an update against the entry it was offered for:
+// the entry is there, loads the module, and still has the version the update
+// was offered from. It answers why not when it does not.
+func checkUpdateTarget(plugins map[string]interface{}, body InstallPluginBody) (string, bool) {
+	entry, ok := plugins[body.PluginKey].(map[string]interface{})
+	if !ok {
+		return fmt.Sprintf("The plugin '%s' is no longer in Traefik's static configuration, so it was not updated.", body.PluginKey), false
+	}
+	named, _ := entry["moduleName"].(string)
+	if !strings.EqualFold(moduleOf(strings.TrimSpace(named)), moduleOf(body.ModuleName)) {
+		return fmt.Sprintf("The plugin '%s' no longer loads %s, so it was not updated.", body.PluginKey, body.ModuleName), false
+	}
+	current, _ := entry["version"].(string)
+	if body.FromVersion != "" && current != body.FromVersion {
+		return fmt.Sprintf("The plugin '%s' changed to %s since the update was offered, so it was not updated. Check the updates again.", body.PluginKey, current), false
+	}
+	return "", true
+}
+
 type RemovePluginBody struct {
 	ModuleName string `json:"moduleName" binding:"required"`
 }
@@ -192,9 +228,7 @@ func (h *PluginHandler) RemovePlugin(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Invalidate plugin cache
-	if h.pluginFetcher != nil {
-		h.pluginFetcher.InvalidateCache()
-	}
+	h.invalidateFetcher()
 
 	slog.Info("plugin removed from the Traefik static configuration; restart Traefik to unload it", "module", body.ModuleName, "plugin_key", pluginKey, "file", cleanPath)
 	httpjson.Write(w, http.StatusOK, map[string]interface{}{

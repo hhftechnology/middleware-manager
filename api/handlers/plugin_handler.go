@@ -29,7 +29,11 @@ type PluginHandler struct {
 	// staticMu guards TraefikStaticConfigPath and is held across each read,
 	// edit and write of the file it names, so two changes made at once cannot
 	// both start from the same file and lose one of them.
-	staticMu      sync.Mutex
+	staticMu sync.Mutex
+
+	// fetcherMu guards pluginFetcher, which the first requests build lazily
+	// and may build at the same time.
+	fetcherMu     sync.Mutex
 	pluginFetcher *services.PluginFetcher
 
 	// reads keeps a source that stays unreadable from writing the same
@@ -66,6 +70,7 @@ func (h *PluginHandler) SetCatalogueURL(url string) {
 	defer h.catalogueCache.mu.Unlock()
 	h.catalogueURL = url
 	h.catalogueCache.plugins = nil
+	h.catalogueCache.retryAt, h.catalogueCache.lastErr = time.Time{}, nil
 }
 
 // NewPluginHandler creates a new plugin handler
@@ -102,8 +107,25 @@ func (h *PluginHandler) RefreshPluginFetcher() error {
 
 	// Either source can report plugins: Traefik from its API, Pangolin from
 	// the configuration it serves.
-	h.pluginFetcher = services.NewPluginFetcher(dsConfig)
+	fetcher := services.NewPluginFetcher(dsConfig)
+	h.fetcherMu.Lock()
+	h.pluginFetcher = fetcher
+	h.fetcherMu.Unlock()
 	return nil
+}
+
+// currentFetcher is the plugin fetcher in use, or nil when there is none.
+func (h *PluginHandler) currentFetcher() *services.PluginFetcher {
+	h.fetcherMu.Lock()
+	defer h.fetcherMu.Unlock()
+	return h.pluginFetcher
+}
+
+// invalidateFetcher drops the fetcher's cached plugins after a change.
+func (h *PluginHandler) invalidateFetcher() {
+	if fetcher := h.currentFetcher(); fetcher != nil {
+		fetcher.InvalidateCache()
+	}
 }
 
 // GetPlugins fetches plugins from Traefik API
@@ -114,14 +136,14 @@ func (h *PluginHandler) GetPlugins(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
 
-	httpjson.Write(w, http.StatusOK, h.knownPlugins(ctx))
+	httpjson.Write(w, http.StatusOK, h.knownPlugins(ctx).plugins)
 }
 
 // ensureFetcher builds the plugin fetcher for the active data source if there
 // is none yet. Without one, the plugins come from the Traefik static
 // configuration alone.
 func (h *PluginHandler) ensureFetcher(ctx context.Context) {
-	if h.pluginFetcher != nil {
+	if h.currentFetcher() != nil {
 		return
 	}
 	if err := h.RefreshPluginFetcher(); err != nil {
@@ -131,37 +153,53 @@ func (h *PluginHandler) ensureFetcher(ctx context.Context) {
 	h.reads.Succeeded("fetcher")
 }
 
+// pluginInventory is what knownPlugins found, and whether it could read the
+// static configuration, without which the list may leave plugins out.
+type pluginInventory struct {
+	plugins []models.PluginResponse
+	// staticRead is whether the static configuration was found and read. A
+	// list made without it can miss every plugin added there by hand.
+	staticRead bool
+}
+
 // knownPlugins is every plugin the active source reports, marked with what
 // the Traefik static configuration installs. A source that cannot report
 // plugins, as a Pangolin source never can, leaves the static configuration as
 // the only answer.
-func (h *PluginHandler) knownPlugins(ctx context.Context) []models.PluginResponse {
+func (h *PluginHandler) knownPlugins(ctx context.Context) pluginInventory {
+	fetcher := h.currentFetcher()
 	var plugins []models.PluginResponse
-	if h.pluginFetcher != nil {
-		var err error
-		plugins, err = h.pluginFetcher.FetchPlugins(ctx)
+	if fetcher != nil {
+		fetched, err := fetcher.FetchPlugins(ctx)
 		if err != nil {
 			slog.Log(ctx, h.reads.Failed("source", err), "the plugins could not be read from the active data source, so only the Traefik static configuration is used; check that the data source is reachable", "error", err)
 			plugins = h.getPluginsFromLocalConfig()
 		} else {
 			h.reads.Succeeded("source")
+			// The fetcher hands every caller the same cached slice; the
+			// merges below change its entries, so each request gets its own.
+			plugins = slices.Clone(fetched)
 		}
 	} else {
 		plugins = h.getPluginsFromLocalConfig()
 	}
 
-	if state := h.currentStaticState(); state.Status == staticMissing {
-		slog.Log(ctx, h.reads.Failed("static-file", state.Err), "the Traefik static configuration is neither at the configured path nor under a usual name beside it, so plugins added to it by hand cannot be listed; mount the file Traefik reads and point TRAEFIK_STATIC_CONFIG_PATH at it", "file", state.Configured)
+	staticState := h.currentStaticState()
+	if staticState.Status == staticMissing {
+		slog.Log(ctx, h.reads.Failed("static-file", staticState.Err), "the Traefik static configuration is neither at the configured path nor under a usual name beside it, so plugins added to it by hand cannot be listed; mount the file Traefik reads and point TRAEFIK_STATIC_CONFIG_PATH at it", "file", staticState.Configured)
 	} else {
 		h.reads.Succeeded("static-file")
 	}
+	staticFile := staticState.Status == staticFound || staticState.Status == staticDiscovered
 
+	inventory := pluginInventory{}
 	localPlugins, err := h.getLocalInstalledPlugins()
 	if err != nil {
 		slog.Log(ctx, h.reads.Failed("static", err), "the Traefik static configuration could not be read, so installed plugins are not marked; check the static configuration path in the plugins screen", "error", err)
 	} else {
 		h.reads.Succeeded("static")
-		plugins = h.mergeWithLocalConfig(plugins, localPlugins)
+		plugins = h.mergeWithLocalConfig(plugins, localPlugins, fetcher)
+		inventory.staticRead = staticFile
 	}
 
 	state, err := h.readPluginState()
@@ -172,9 +210,13 @@ func (h *PluginHandler) knownPlugins(ctx context.Context) []models.PluginRespons
 		slog.Log(ctx, h.reads.Failed("storage", err), "Traefik's plugins storage could not be read, so plugins it set up are only listed from the static configuration; check TRAEFIK_PLUGINS_STORAGE_PATH and that the folder is readable", "error", err)
 	default:
 		h.reads.Succeeded("storage")
-		plugins = mergePluginState(plugins, state)
+		// With the static configuration read, it is the list: Traefik keeps
+		// its state file after the last plugin is removed, so a plugin only
+		// the state names may be one Traefik no longer loads.
+		plugins = mergePluginState(plugins, state, !inventory.staticRead)
 	}
-	return plugins
+	inventory.plugins = plugins
+	return inventory
 }
 
 // getPluginsFromLocalConfig reads plugins from local Traefik static config
@@ -213,12 +255,14 @@ func (h *PluginHandler) getPluginsFromLocalConfig() []models.PluginResponse {
 	return plugins
 }
 
-// mergeWithLocalConfig merges API plugins with local config info
-func (h *PluginHandler) mergeWithLocalConfig(apiPlugins []models.PluginResponse, localPlugins map[string]map[string]interface{}) []models.PluginResponse {
-	// Create a map for quick lookup by name
-	apiPluginMap := make(map[string]*models.PluginResponse)
+// mergeWithLocalConfig merges API plugins with local config info. Entries
+// are changed through their index: appending a plugin only the static
+// configuration names can move the slice, and a pointer taken before that
+// would write to the old array.
+func (h *PluginHandler) mergeWithLocalConfig(apiPlugins []models.PluginResponse, localPlugins map[string]map[string]interface{}, fetcher *services.PluginFetcher) []models.PluginResponse {
+	byName := make(map[string]int, len(apiPlugins))
 	for i := range apiPlugins {
-		apiPluginMap[apiPlugins[i].Name] = &apiPlugins[i]
+		byName[apiPlugins[i].Name] = i
 	}
 
 	// Also track which plugins are confirmed enabled (from API with status=enabled)
@@ -229,12 +273,12 @@ func (h *PluginHandler) mergeWithLocalConfig(apiPlugins []models.PluginResponse,
 		}
 	}
 
-	reportsLoaded := h.pluginFetcher == nil || h.pluginFetcher.ReportsLoaded()
+	reportsLoaded := fetcher == nil || fetcher.ReportsLoaded()
 
-	// Update API plugins with local config info
 	for _, key := range slices.Sorted(maps.Keys(localPlugins)) {
 		localConfig := localPlugins[key]
-		if plugin, exists := apiPluginMap[key]; exists {
+		if i, exists := byName[key]; exists {
+			plugin := apiPlugins[i]
 			plugin.IsInstalled = true
 			plugin.Local = isLocalPlugin(localConfig)
 			// A middleware names its plugin by key only; the module and
@@ -251,42 +295,36 @@ func (h *PluginHandler) mergeWithLocalConfig(apiPlugins []models.PluginResponse,
 			if !reportsLoaded {
 				plugin.Status = "configured"
 			}
-		} else {
-			// Plugin exists in local config but not directly in API
-			// Check if it might be enabled under a different detection method
-			// If plugin is in enabledPlugins map, it's actually running
-			newPlugin := models.PluginResponse{
-				Name:        key,
-				Type:        "middleware",
-				IsInstalled: true,
-				Local:       isLocalPlugin(localConfig),
-			}
-
-			// Check if this plugin is actually enabled (might be detected via middleware usage)
-			switch {
-			case !reportsLoaded:
-				// The source cannot say whether Traefik loaded it.
-				newPlugin.Status = "configured"
-			case enabledPlugins[key]:
-				newPlugin.Status = "enabled"
-			default:
-				// Plugin is configured but not detected as loaded - needs restart
-				newPlugin.Status = "not_loaded"
-			}
-
-			if moduleName, ok := localConfig["moduleName"].(string); ok {
-				newPlugin.ModuleName = moduleName
-			} else {
-				newPlugin.ModuleName = key
-			}
-
-			if version, ok := localConfig["version"].(string); ok {
-				newPlugin.Version = version
-				newPlugin.InstalledVersion = version
-			}
-
-			apiPlugins = append(apiPlugins, newPlugin)
+			apiPlugins[i] = plugin
+			continue
 		}
+
+		newPlugin := models.PluginResponse{
+			Name:        key,
+			Type:        "middleware",
+			IsInstalled: true,
+			Local:       isLocalPlugin(localConfig),
+		}
+		switch {
+		case !reportsLoaded:
+			// The source cannot say whether Traefik loaded it.
+			newPlugin.Status = "configured"
+		case enabledPlugins[key]:
+			newPlugin.Status = "enabled"
+		default:
+			// Configured but not detected as loaded: it needs a restart.
+			newPlugin.Status = "not_loaded"
+		}
+		if moduleName, ok := localConfig["moduleName"].(string); ok {
+			newPlugin.ModuleName = moduleName
+		} else {
+			newPlugin.ModuleName = key
+		}
+		if version, ok := localConfig["version"].(string); ok {
+			newPlugin.Version = version
+			newPlugin.InstalledVersion = version
+		}
+		apiPlugins = append(apiPlugins, newPlugin)
 	}
 
 	return apiPlugins
@@ -381,7 +419,7 @@ func (h *PluginHandler) GetPluginUsage(w http.ResponseWriter, r *http.Request) {
 
 	h.ensureFetcher(r.Context())
 
-	for _, plugin := range h.knownPlugins(ctx) {
+	for _, plugin := range h.knownPlugins(ctx).plugins {
 		if plugin.Name == pluginName {
 			httpjson.Write(w, http.StatusOK, map[string]interface{}{
 				"name":       plugin.Name,
@@ -398,10 +436,10 @@ func (h *PluginHandler) GetPluginUsage(w http.ResponseWriter, r *http.Request) {
 
 // GetPluginCatalogue fetches the full plugin catalogue from plugins.traefik.io
 func (h *PluginHandler) GetPluginCatalogue(w http.ResponseWriter, r *http.Request) {
-	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+	ctx, cancel := context.WithTimeout(r.Context(), 12*time.Second)
 	defer cancel()
 
-	plugins, err := h.catalogue(ctx)
+	plugins, _, err := h.catalogue(ctx)
 	if err != nil {
 		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "The plugin catalogue could not be fetched.", fmt.Errorf("fetching plugin catalogue: %w", err))
 		return

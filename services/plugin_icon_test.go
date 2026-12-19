@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -32,24 +33,31 @@ func TestIconType(t *testing.T) {
 		data string
 		want string
 	}{
-		"png":                {png, "image/png"},
-		"jpeg":               {"\xff\xd8\xff\xe0\x00\x10JFIF", "image/jpeg"},
-		"gif":                {"GIF89a\x01\x00", "image/gif"},
-		"svg":                {`<svg xmlns="http://www.w3.org/2000/svg"><circle r="1"/></svg>`, "image/svg+xml"},
-		"svg with prolog":    {"<?xml version=\"1.0\"?>\n<!-- logo -->\n<!DOCTYPE svg>\n<svg></svg>", "image/svg+xml"},
-		"svg with a script":  {`<svg><script>alert(1)</script></svg>`, "image/svg+xml"},
-		"html":               {"<!doctype html><html><body>hi</body></html>", ""},
-		"html wrapping svg":  {"<html><svg></svg></html>", ""},
-		"text before svg":    {"hello <svg></svg>", ""},
-		"script then svg":    {"<script>x</script><svg></svg>", ""},
-		"json":               {`{"a":1}`, ""},
-		"empty":              {"", ""},
-		"unclosed comment":   {"<!-- <svg></svg>", ""},
-		"unclosed prolog":    {"<?xml <svg></svg>", ""},
-		"plain text":         {"just some words", ""},
-		"pdf":                {"%PDF-1.4", ""},
-		"unclosed doctype":   {"<!doctype svg", ""},
-		"svg uppercase root": {"<SVG></SVG>", "image/svg+xml"},
+		"png":                             {png, "image/png"},
+		"jpeg":                            {"\xff\xd8\xff\xe0\x00\x10JFIF", "image/jpeg"},
+		"gif":                             {"GIF89a\x01\x00", "image/gif"},
+		"svg":                             {`<svg xmlns="http://www.w3.org/2000/svg"><circle r="1"/></svg>`, "image/svg+xml"},
+		"svg with prolog":                 {"<?xml version=\"1.0\"?>\n<!-- logo -->\n<!DOCTYPE svg>\n<svg></svg>", "image/svg+xml"},
+		"svg with a script":               {`<svg><script>alert(1)</script></svg>`, "image/svg+xml"},
+		"html":                            {"<!doctype html><html><body>hi</body></html>", ""},
+		"html wrapping svg":               {"<html><svg></svg></html>", ""},
+		"text before svg":                 {"hello <svg></svg>", ""},
+		"script then svg":                 {"<script>x</script><svg></svg>", ""},
+		"json":                            {`{"a":1}`, ""},
+		"empty":                           {"", ""},
+		"unclosed comment":                {"<!-- <svg></svg>", ""},
+		"unclosed prolog":                 {"<?xml <svg></svg>", ""},
+		"plain text":                      {"just some words", ""},
+		"pdf":                             {"%PDF-1.4", ""},
+		"unclosed doctype":                {"<!doctype svg", ""},
+		"svg uppercase root":              {"<SVG></SVG>", "image/svg+xml"},
+		"svg named in a comment":          {"<!-- <svg> --><svg></svg>", "image/svg+xml"},
+		"comment names svg, root is html": {"<!-- <svg> --><html></html>", ""},
+		"root only starts with svg":       {"<svgfoo></svgfoo>", ""},
+		"self-closing svg":                {"<svg/>", "image/svg+xml"},
+		"processing instruction":          {"<?xml-stylesheet href=\"a\"?><svg></svg>", "image/svg+xml"},
+		"byte order mark":                 {"\ufeff<svg></svg>", "image/svg+xml"},
+		"bare svg tag":                    {"<svg", ""},
 	}
 	for name, tt := range tests {
 		if got := IconType([]byte(tt.data)); got != tt.want {
@@ -101,12 +109,74 @@ func TestFetchPluginIconReportsATransportFailure(t *testing.T) {
 	url := server.URL + "/icon.png"
 	client := server.Client()
 	server.Close()
-	if _, _, err := fetchPluginIcon(context.Background(), client, url); err == nil {
-		t.Error("a closed server's icon was accepted")
+	_, _, err := fetchPluginIcon(context.Background(), client, url)
+	if err == nil || errors.Is(err, ErrIconMissing) {
+		t.Errorf("a closed server = %v, want a failure that may pass", err)
+	}
+}
+
+func TestFetchPluginIconStopsWhenCancelled(t *testing.T) {
+	png := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(png)
+	}))
+	defer server.Close()
+	if _, _, err := fetchPluginIcon(context.Background(), server.Client(), server.URL+"/icon.png"); err != nil {
+		t.Fatalf("a working icon failed: %v", err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, _, err := fetchPluginIcon(ctx, client, url); err == nil {
-		t.Error("a cancelled fetch was accepted")
+	if _, _, err := fetchPluginIcon(ctx, server.Client(), server.URL+"/icon.png"); !errors.Is(err, context.Canceled) {
+		t.Errorf("a cancelled fetch = %v, want context.Canceled", err)
+	}
+}
+
+func TestFetchPluginIconSaysWhenThereIsNoIcon(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/gone.png":
+			w.WriteHeader(http.StatusGone)
+		case "/busy.png":
+			w.WriteHeader(http.StatusServiceUnavailable)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	for path, missing := range map[string]bool{"/missing.png": true, "/gone.png": true, "/busy.png": false} {
+		_, _, err := fetchPluginIcon(context.Background(), server.Client(), server.URL+path)
+		if err == nil || errors.Is(err, ErrIconMissing) != missing {
+			t.Errorf("%s = %v, want missing %v", path, err, missing)
+		}
+	}
+}
+
+func TestIconRedirectsStayOnHTTPS(t *testing.T) {
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("the icon fetch followed a redirect to plain http")
+	}))
+	defer plain.Close()
+	png := []byte("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+	var secure *httptest.Server
+	secure = httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/to-plain.png":
+			http.Redirect(w, r, plain.URL+"/icon.png", http.StatusFound)
+		case "/to-secure.png":
+			http.Redirect(w, r, secure.URL+"/icon.png", http.StatusFound)
+		default:
+			_, _ = w.Write(png)
+		}
+	}))
+	defer secure.Close()
+	client := iconClient(secure.Client())
+	if _, _, err := fetchPluginIcon(context.Background(), client, secure.URL+"/to-plain.png"); err == nil {
+		t.Error("an icon redirected to plain http was fetched")
+	}
+	if _, _, err := fetchPluginIcon(context.Background(), client, secure.URL+"/to-secure.png"); err != nil {
+		t.Errorf("an icon redirected over https failed: %v", err)
+	}
+	if iconClient(GetHTTPClient()).CheckRedirect == nil {
+		t.Error("the shared icon client has no redirect check")
 	}
 }
