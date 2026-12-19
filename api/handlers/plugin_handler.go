@@ -39,6 +39,9 @@ type PluginHandler struct {
 	// catalogueURL is where GetPluginCatalogue reads the public catalogue.
 	catalogueURL string
 
+	// catalogueCache keeps the catalogue and its icons between requests.
+	catalogueCache catalogueCache
+
 	// pluginsStorage is Traefik's plugins-storage folder, when it is mounted
 	// here, read for the plugins Traefik set up at its last start.
 	pluginsStorage string
@@ -59,7 +62,10 @@ type PluginHandler struct {
 // SetCatalogueURL points GetPluginCatalogue at url instead of the public
 // Traefik catalogue, for a mirror or an installation without internet access.
 func (h *PluginHandler) SetCatalogueURL(url string) {
+	h.catalogueCache.mu.Lock()
+	defer h.catalogueCache.mu.Unlock()
 	h.catalogueURL = url
+	h.catalogueCache.plugins = nil
 }
 
 // NewPluginHandler creates a new plugin handler
@@ -395,7 +401,7 @@ func (h *PluginHandler) GetPluginCatalogue(w http.ResponseWriter, r *http.Reques
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
 
-	plugins, err := services.FetchPluginCatalogue(ctx, h.catalogueURL)
+	plugins, err := h.catalogue(ctx)
 	if err != nil {
 		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "The plugin catalogue could not be fetched.", fmt.Errorf("fetching plugin catalogue: %w", err))
 		return
@@ -423,6 +429,9 @@ func (h *PluginHandler) GetPluginCatalogue(w http.ResponseWriter, r *http.Reques
 			"snippet":       plugin.Snippet,
 			"isInstalled":   false,
 		}
+		// The page loads icons from this origin only; this says whether
+		// there is one worth asking for.
+		_, entry["hasIcon"] = services.PluginIconURL(plugin.IconURL)
 
 		if configuredAs(installedPlugins, plugin.Import) {
 			entry["isInstalled"] = true

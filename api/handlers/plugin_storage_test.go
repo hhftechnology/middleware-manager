@@ -78,9 +78,11 @@ func TestMergePluginStateKeepsALiveStatus(t *testing.T) {
 // list to the other sources.
 func TestPluginStateProblemsLeaveTheListAlone(t *testing.T) {
 	for name, storage := range map[string]func(t *testing.T) string{
-		"no state yet":  func(t *testing.T) string { return t.TempDir() },
-		"not JSON":      func(t *testing.T) string { return writePluginState(t, "{not json") },
-		"too large":     func(t *testing.T) string { return writePluginState(t, `{"a":"`+strings.Repeat("x", maxPluginStateSize)+`"}`) },
+		"no state yet": func(t *testing.T) string { return t.TempDir() },
+		"not JSON":     func(t *testing.T) string { return writePluginState(t, "{not json") },
+		"too large": func(t *testing.T) string {
+			return writePluginState(t, `{"a":"`+strings.Repeat("x", maxPluginStateSize)+`"}`)
+		},
 		"no such place": func(t *testing.T) string { return filepath.Join(t.TempDir(), "gone") },
 	} {
 		t.Run(name, func(t *testing.T) {

@@ -57,6 +57,8 @@ var wantRoutes = []route{
 	{"GET", "/api/plugins"},
 	{"GET", "/api/plugins/{name}/usage"},
 	{"GET", "/api/plugins/catalogue"},
+	{"GET", "/api/plugins/catalogue/{id}/icon"},
+	{"GET", "/api/plugins/updates"},
 	{"GET", "/api/plugins/configpath"},
 	{"GET", "/api/resources"},
 	{"GET", "/api/resources/{id}"},
