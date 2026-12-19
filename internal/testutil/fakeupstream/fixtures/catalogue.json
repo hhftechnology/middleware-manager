@@ -33,5 +33,17 @@
     "summary": "Reads configuration from a file.",
     "latestVersion": "v0.1.0",
     "stars": 3
+  },
+  {
+    "id": "plugin-badger",
+    "name": "badger",
+    "displayName": "Pangolin (Badger)",
+    "author": "fosrl",
+    "type": "middleware",
+    "import": "github.com/fosrl/badger",
+    "summary": "Middleware auth bouncer for Pangolin.",
+    "latestVersion": "v1.9.0",
+    "versions": ["v1.9.0", "v1.8.0"],
+    "stars": 30
   }
 ]

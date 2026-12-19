@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	apierrors "github.com/hhftechnology/middleware-manager/api/errors"
 	"github.com/hhftechnology/middleware-manager/internal/httpjson"
 	"github.com/hhftechnology/middleware-manager/services"
 )
@@ -92,7 +93,7 @@ func (h *PluginHandler) GetPluginIcon(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	plugins, err := h.catalogue(ctx)
 	if err != nil {
-		ResponseWithErrorFor(w, r, http.StatusNotFound, "The plugin icon is not available.", fmt.Errorf("reading the catalogue for an icon: %w", err))
+		apierrors.RespondLogged(w, r, apierrors.CodeNotFound, "The plugin icon is not available.", fmt.Errorf("reading the catalogue for an icon: %w", err))
 		return
 	}
 	iconURL := ""
@@ -117,7 +118,10 @@ func (h *PluginHandler) GetPluginIcon(w http.ResponseWriter, r *http.Request) {
 
 func writeIcon(w http.ResponseWriter, r *http.Request, icon cachedIcon) {
 	if len(icon.data) == 0 {
-		ResponseWithError(w, r, http.StatusNotFound, "The plugin has no icon that can be shown.")
+		// An expected answer, once per card on every visit, so it is not
+		// written to the log as a failure; the fetch was logged where it
+		// failed.
+		apierrors.RespondLogged(w, r, apierrors.CodeNotFound, "The plugin has no icon that can be shown.", nil)
 		return
 	}
 	h := w.Header()
