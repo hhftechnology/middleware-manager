@@ -213,8 +213,9 @@ func TestTheFetchersSharedListIsNotChanged(t *testing.T) {
 // returns even when appending a plugin moves the list.
 func TestMergeWritesThroughAGrowingList(t *testing.T) {
 	h, _ := staticHandler(t, "traefik.yml", nil)
-	api := make([]models.PluginResponse, 1, 1)
-	api[0] = models.PluginResponse{Name: "zeta", Status: "enabled"}
+	// A slice with no spare room, so the first append moves it.
+	api := []models.PluginResponse{{Name: "zeta", Status: "enabled"}}
+	api = api[:1:1]
 	local := map[string]map[string]interface{}{
 		"alpha": {"moduleName": "github.com/a/alpha", "version": "v1.0.0"},
 		"zeta":  {"moduleName": "github.com/a/zeta", "version": "v2.0.0"},

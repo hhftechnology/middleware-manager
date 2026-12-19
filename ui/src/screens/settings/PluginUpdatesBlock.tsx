@@ -14,10 +14,14 @@ import { PluginLogo } from '../plugins/PluginLogo'
 import { useChange } from '../shared/useChange'
 
 function UpdateRow({ update }: { update: PluginUpdate }) {
-  const apply = useChange(() => pluginsApi.install(update.moduleName, update.latestVersion), {
-    invalidate: [keys.plugins.all],
-    success: (_args, result) => result.message,
-  })
+  const apply = useChange(
+    () =>
+      pluginsApi.update(update.moduleName, update.latestVersion, update.pluginKey ?? update.name, update.installedVersion),
+    {
+      invalidate: [keys.plugins.all],
+      success: (_args, result) => result.message,
+    },
+  )
   return (
     <li aria-label={update.name} className="flex flex-col gap-2">
       <ChangeError error={apply.error} />
@@ -79,20 +83,44 @@ export function PluginUpdatesBlock() {
                 </div>
               )
             }
+            const caveats = (
+              <>
+                {data.complete === false ? (
+                  <Text size="sm" color="subtle">
+                    Traefik's static configuration could not be read, so plugins added to it may be missing from this
+                    check.
+                  </Text>
+                ) : null}
+                {data.stale ? (
+                  <Text size="sm" color="subtle">
+                    The catalogue could not be fetched again, so this check used the last copy fetched.
+                  </Text>
+                ) : null}
+              </>
+            )
             if (data.updates.length === 0) {
-              return <Text color="subtle">Every installed plugin is on the latest version in the catalogue.</Text>
+              return (
+                <div className="flex flex-col gap-2">
+                  <Text color="subtle">
+                    The catalogue has no newer version of the plugins in Traefik's static configuration. Local plugins are
+                    not checked.
+                  </Text>
+                  {caveats}
+                </div>
+              )
             }
             return (
               <div className="flex flex-col gap-4">
                 <ul aria-label="Plugin updates" className="flex flex-col gap-4">
                   {data.updates.map((update) => (
-                    <UpdateRow key={update.moduleName} update={update} />
+                    <UpdateRow key={update.pluginKey ?? update.moduleName} update={update} />
                   ))}
                 </ul>
                 <Text size="sm" color="subtle">
                   An update changes the version in Traefik's static configuration. Traefik fetches it on its next
                   restart.
                 </Text>
+                {caveats}
               </div>
             )
           }}

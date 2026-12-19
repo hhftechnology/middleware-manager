@@ -83,12 +83,21 @@ func validIdentifiers(s string) bool {
 			return false
 		}
 		for _, r := range id {
-			if !(r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r == '-') {
+			if !identifierRune(r) {
 				return false
 			}
 		}
 	}
 	return true
+}
+
+// identifierRune reports whether r may appear in a version identifier.
+func identifierRune(r rune) bool {
+	switch {
+	case r >= '0' && r <= '9', r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r == '-':
+		return true
+	}
+	return false
 }
 
 // isNumeric reports whether an identifier is all digits.
