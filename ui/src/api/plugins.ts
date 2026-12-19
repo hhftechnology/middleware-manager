@@ -35,11 +35,48 @@ export const cataloguePluginSchema = z.object({
   replacedByVersion: z.string().nullish(),
   /** Set on HHF Technology's mtlswhitelist, the build mutual TLS supports. */
   recommended: z.boolean().nullish(),
+  /** Whether the server can serve this plugin's logo from pluginIconPath. */
+  hasIcon: z.boolean().nullish(),
 })
 export type CataloguePlugin = z.infer<typeof cataloguePluginSchema>
 
 const changeSchema = z.object({ message: z.string(), moduleName: z.string() })
-const pathSchema = z.object({ path: z.string() })
+
+/**
+ * Where the static configuration is read from. `path` is the one set in
+ * Settings; `effectivePath` the file in use, another usual name in the same
+ * folder when the set one is not there. `status` says whether it was found.
+ */
+export const staticConfigSchema = z.object({
+  path: z.string(),
+  effectivePath: z.string().optional(),
+  status: z.enum(['found', 'discovered', 'missing', 'unreadable', 'unset']).optional(),
+})
+export type StaticConfig = z.infer<typeof staticConfigSchema>
+
+export const pluginUpdateSchema = z.object({
+  name: z.string(),
+  moduleName: z.string(),
+  displayName: z.string(),
+  catalogueId: z.string(),
+  /** Whether the server can serve this plugin's logo. */
+  hasIcon: z.boolean().optional(),
+  installedVersion: z.string(),
+  latestVersion: z.string(),
+})
+export type PluginUpdate = z.infer<typeof pluginUpdateSchema>
+
+/** `checked` is false when the catalogue could not be read to compare against. */
+export const pluginUpdatesSchema = z.object({
+  checked: z.boolean(),
+  updates: z.array(pluginUpdateSchema).nullable().transform((updates) => updates ?? []),
+})
+export type PluginUpdates = z.infer<typeof pluginUpdatesSchema>
+
+/** Where the server serves a catalogue plugin's logo, from this origin. */
+export function pluginIconPath(catalogueId: string): string {
+  return `/api/plugins/catalogue/${encodeURIComponent(catalogueId)}/icon`
+}
 
 export const pluginsApi = {
   list: () => request('GET', '/api/plugins', z.array(pluginSchema).nullable()).then((r) => r ?? []),
@@ -48,6 +85,7 @@ export const pluginsApi = {
   install: (moduleName: string, version: string) =>
     request('POST', '/api/plugins/install', changeSchema, { body: { moduleName, version } }),
   remove: (moduleName: string) => request('DELETE', '/api/plugins/remove', changeSchema, { body: { moduleName } }),
-  configPath: () => request('GET', '/api/plugins/configpath', pathSchema).then((r) => r.path),
+  updates: () => request('GET', '/api/plugins/updates', pluginUpdatesSchema),
+  configPath: () => request('GET', '/api/plugins/configpath', staticConfigSchema),
   setConfigPath: (path: string) => request('PUT', '/api/plugins/configpath', z.unknown(), { body: { path } }),
 }

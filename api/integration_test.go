@@ -275,11 +275,14 @@ func walk() []call {
 		{route: "DELETE /api/mtls/ca", path: "/api/mtls/ca", want: ok},
 		{route: "POST /api/mtls/ca/cleanup", path: "/api/mtls/ca/cleanup", want: ok},
 
-		{route: "GET /api/plugins/catalogue", path: "/api/plugins/catalogue", want: ok, keep: catalogueHas("rewritebody", "geoblock")},
+		{route: "GET /api/plugins/catalogue", path: "/api/plugins/catalogue", want: ok, keep: catalogueHas("rewritebody", "geoblock", "badger")},
 		{route: "GET /api/plugins/configpath", path: "/api/plugins/configpath", want: ok},
 		{route: "PUT /api/plugins/configpath", path: "/api/plugins/configpath", body: `{"path":"{static}"}`, want: ok},
 		{route: "POST /api/plugins/install", path: "/api/plugins/install", body: `{"moduleName":"github.com/example/rewritebody","version":"v1.2.0"}`, want: ok},
 		{route: "GET /api/plugins", path: "/api/plugins", want: ok},
+		{route: "GET /api/plugins/updates", path: "/api/plugins/updates", want: ok},
+		// The fixture's catalogue lists no icons, so the page draws initials.
+		{route: "GET /api/plugins/catalogue/{id}/icon", path: "/api/plugins/catalogue/plugin-rewritebody/icon", want: http.StatusNotFound},
 		{route: "GET /api/plugins/{name}/usage", path: "/api/plugins/rewritebody/usage", want: ok},
 		{route: "DELETE /api/plugins/remove", path: "/api/plugins/remove", body: `{"moduleName":"github.com/example/rewritebody"}`, want: ok},
 

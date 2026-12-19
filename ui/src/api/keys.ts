@@ -20,6 +20,7 @@ export const keys = {
     installed: ['plugins', 'installed'] as const,
     catalogue: ['plugins', 'catalogue'] as const,
     configPath: ['plugins', 'config-path'] as const,
+    updates: ['plugins', 'updates'] as const,
   },
   security: { config: ['security'] as const },
   mtls: {

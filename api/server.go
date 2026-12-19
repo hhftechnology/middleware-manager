@@ -80,6 +80,9 @@ type ServerConfig struct {
 	// PluginCatalogueURL is where the plugin catalogue is read. Empty means
 	// the public Traefik catalogue.
 	PluginCatalogueURL string
+	// PluginsStoragePath is Traefik's plugins-storage folder mounted into this
+	// container, read for the plugins Traefik set up. Empty means not read.
+	PluginsStoragePath string
 	// FileConfigEnabled is true when the file writer also declares this
 	// service's middlewares on Traefik's file provider.
 	FileConfigEnabled bool
@@ -141,6 +144,7 @@ func NewServer(dbWrapper *database.DB, config ServerConfig, configManager *servi
 	if config.PluginCatalogueURL != "" {
 		pluginHandler.SetCatalogueURL(config.PluginCatalogueURL)
 	}
+	pluginHandler.SetPluginsStoragePath(config.PluginsStoragePath)
 	// Initialize TraefikHandler for direct Traefik API access
 	traefikHandler := handlers.NewTraefikHandler(db, configManager)
 	// Initialize MTLSHandler for mTLS certificate management
@@ -283,6 +287,8 @@ func (s *Server) setupRoutes(uiPath, providerToken string) {
 	// Plugin Hub Routes - fetches plugins from Traefik API
 	s.handle(http.MethodGet, "/api/plugins", s.pluginHandler.GetPlugins)
 	s.handle(http.MethodGet, "/api/plugins/catalogue", s.pluginHandler.GetPluginCatalogue) // Fetch from plugins.traefik.io
+	s.handle(http.MethodGet, "/api/plugins/catalogue/{id}/icon", s.pluginHandler.GetPluginIcon)
+	s.handle(http.MethodGet, "/api/plugins/updates", s.pluginHandler.GetPluginUpdates)
 	s.handle(http.MethodGet, "/api/plugins/{name}/usage", s.pluginHandler.GetPluginUsage)
 	s.handle(http.MethodPost, "/api/plugins/install", s.pluginHandler.InstallPlugin)
 	s.handle(http.MethodDelete, "/api/plugins/remove", s.pluginHandler.RemovePlugin)

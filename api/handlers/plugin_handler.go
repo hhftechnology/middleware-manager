@@ -9,7 +9,6 @@ import (
 	"maps"
 	"net/http"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -40,6 +39,13 @@ type PluginHandler struct {
 	// catalogueURL is where GetPluginCatalogue reads the public catalogue.
 	catalogueURL string
 
+	// catalogueCache keeps the catalogue and its icons between requests.
+	catalogueCache catalogueCache
+
+	// pluginsStorage is Traefik's plugins-storage folder, when it is mounted
+	// here, read for the plugins Traefik set up at its last start.
+	pluginsStorage string
+
 	// staticConfigRoot is the directory the operator configured, and the only
 	// directory this handler will read or write a static configuration in.
 	//
@@ -56,7 +62,10 @@ type PluginHandler struct {
 // SetCatalogueURL points GetPluginCatalogue at url instead of the public
 // Traefik catalogue, for a mirror or an installation without internet access.
 func (h *PluginHandler) SetCatalogueURL(url string) {
+	h.catalogueCache.mu.Lock()
+	defer h.catalogueCache.mu.Unlock()
 	h.catalogueURL = url
+	h.catalogueCache.plugins = nil
 }
 
 // NewPluginHandler creates a new plugin handler
@@ -141,13 +150,31 @@ func (h *PluginHandler) knownPlugins(ctx context.Context) []models.PluginRespons
 		plugins = h.getPluginsFromLocalConfig()
 	}
 
+	if state := h.currentStaticState(); state.Status == staticMissing {
+		slog.Log(ctx, h.reads.Failed("static-file", state.Err), "the Traefik static configuration is neither at the configured path nor under a usual name beside it, so plugins added to it by hand cannot be listed; mount the file Traefik reads and point TRAEFIK_STATIC_CONFIG_PATH at it", "file", state.Configured)
+	} else {
+		h.reads.Succeeded("static-file")
+	}
+
 	localPlugins, err := h.getLocalInstalledPlugins()
 	if err != nil {
 		slog.Log(ctx, h.reads.Failed("static", err), "the Traefik static configuration could not be read, so installed plugins are not marked; check the static configuration path in the plugins screen", "error", err)
-		return plugins
+	} else {
+		h.reads.Succeeded("static")
+		plugins = h.mergeWithLocalConfig(plugins, localPlugins)
 	}
-	h.reads.Succeeded("static")
-	return h.mergeWithLocalConfig(plugins, localPlugins)
+
+	state, err := h.readPluginState()
+	switch {
+	case err != nil && pluginStateMissing(err):
+		slog.DebugContext(ctx, "Traefik has recorded no plugins in its plugins storage yet", "folder", h.pluginsStorage)
+	case err != nil:
+		slog.Log(ctx, h.reads.Failed("storage", err), "Traefik's plugins storage could not be read, so plugins it set up are only listed from the static configuration; check TRAEFIK_PLUGINS_STORAGE_PATH and that the folder is readable", "error", err)
+	default:
+		h.reads.Succeeded("storage")
+		plugins = mergePluginState(plugins, state)
+	}
+	return plugins
 }
 
 // getPluginsFromLocalConfig reads plugins from local Traefik static config
@@ -202,14 +229,27 @@ func (h *PluginHandler) mergeWithLocalConfig(apiPlugins []models.PluginResponse,
 		}
 	}
 
+	reportsLoaded := h.pluginFetcher == nil || h.pluginFetcher.ReportsLoaded()
+
 	// Update API plugins with local config info
 	for _, key := range slices.Sorted(maps.Keys(localPlugins)) {
 		localConfig := localPlugins[key]
 		if plugin, exists := apiPluginMap[key]; exists {
 			plugin.IsInstalled = true
 			plugin.Local = isLocalPlugin(localConfig)
+			// A middleware names its plugin by key only; the module and
+			// version are the static configuration's.
+			if moduleName, ok := localConfig["moduleName"].(string); ok && moduleName != "" {
+				plugin.ModuleName = moduleName
+			}
 			if version, ok := localConfig["version"].(string); ok {
 				plugin.InstalledVersion = version
+				if plugin.Version == "" {
+					plugin.Version = version
+				}
+			}
+			if !reportsLoaded {
+				plugin.Status = "configured"
 			}
 		} else {
 			// Plugin exists in local config but not directly in API
@@ -223,9 +263,13 @@ func (h *PluginHandler) mergeWithLocalConfig(apiPlugins []models.PluginResponse,
 			}
 
 			// Check if this plugin is actually enabled (might be detected via middleware usage)
-			if enabledPlugins[key] {
+			switch {
+			case !reportsLoaded:
+				// The source cannot say whether Traefik loaded it.
+				newPlugin.Status = "configured"
+			case enabledPlugins[key]:
 				newPlugin.Status = "enabled"
-			} else {
+			default:
 				// Plugin is configured but not detected as loaded - needs restart
 				newPlugin.Status = "not_loaded"
 			}
@@ -256,7 +300,7 @@ func (h *PluginHandler) getLocalInstalledPlugins() (map[string]map[string]interf
 		return nil, errors.New("static configuration path for Traefik is not set")
 	}
 
-	cleanPath := filepath.Clean(h.TraefikStaticConfigPath)
+	cleanPath := h.staticPath()
 
 	config, err := h.readTraefikStaticConfig(cleanPath)
 	if err != nil {
@@ -357,7 +401,7 @@ func (h *PluginHandler) GetPluginCatalogue(w http.ResponseWriter, r *http.Reques
 	ctx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
 	defer cancel()
 
-	plugins, err := services.FetchPluginCatalogue(ctx, h.catalogueURL)
+	plugins, err := h.catalogue(ctx)
 	if err != nil {
 		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "The plugin catalogue could not be fetched.", fmt.Errorf("fetching plugin catalogue: %w", err))
 		return
@@ -385,6 +429,9 @@ func (h *PluginHandler) GetPluginCatalogue(w http.ResponseWriter, r *http.Reques
 			"snippet":       plugin.Snippet,
 			"isInstalled":   false,
 		}
+		// The page loads icons from this origin only; this says whether
+		// there is one worth asking for.
+		_, entry["hasIcon"] = services.PluginIconURL(plugin.IconURL)
 
 		if configuredAs(installedPlugins, plugin.Import) {
 			entry["isInstalled"] = true

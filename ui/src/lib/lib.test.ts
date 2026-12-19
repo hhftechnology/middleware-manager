@@ -10,11 +10,15 @@ import { splitList } from './lists'
 import { middlewareTypeLabel } from './middlewareTypes'
 import {
   CATALOGUE_PAGE,
+  catalogueEntryFor,
   installedPlugins,
   matchesCatalogue,
+  pageOf,
+  pluginInitials,
   pluginState,
   restartNotice,
   searchCatalogue,
+  staticConfigNotice,
 } from './plugins'
 import {
   matchesQuery,
@@ -174,6 +178,8 @@ describe('plugins', () => {
     { status: 'error', want: { label: 'Traefik reports an error', tone: 'red' } },
     { status: 'disabled', want: { label: 'Turned off in Traefik', tone: 'neutral' } },
     { status: 'configured', want: { label: 'In the static configuration', tone: 'neutral' } },
+    { status: 'installed', want: { label: 'Set up by Traefik at its last start', tone: 'green' } },
+    { status: 'referenced', want: { label: "Used in Pangolin's configuration", tone: 'neutral' } },
     { status: 'other', want: { label: 'Not reported by Traefik', tone: 'neutral' } },
   ])('describes $status', ({ status, want }) => {
     expect(pluginState(makePlugin({ status }))).toEqual(want)
@@ -209,14 +215,73 @@ describe('plugins', () => {
     expect(matchesCatalogue(makeCataloguePlugin(), query)).toBe(want)
   })
 
-  it('shows the most starred first and counts every match', () => {
+  it('lists every match, most starred first and by name on a tie', () => {
     const plugins = Array.from({ length: CATALOGUE_PAGE + 5 }, (_, index) =>
-      makeCataloguePlugin({ id: String(index), name: `plugin-${index}`, stars: index }),
+      makeCataloguePlugin({ id: String(index), name: `plugin-${index}`, displayName: `Plugin ${index}`, stars: index % 3 }),
     )
     const result = searchCatalogue(plugins, 'plugin')
-    expect(result.total).toBe(CATALOGUE_PAGE + 5)
-    expect(result.shown).toHaveLength(CATALOGUE_PAGE)
-    expect(result.shown[0]?.stars).toBe(CATALOGUE_PAGE + 4)
+    expect(result).toHaveLength(CATALOGUE_PAGE + 5)
+    expect(result.map((p) => p.stars)).toEqual(result.map((p) => p.stars).toSorted((a, b) => b - a))
+    const top = result.filter((p) => p.stars === 2).map((p) => p.displayName)
+    expect(top).toEqual(top.toSorted((a, b) => a.localeCompare(b)))
+    expect(searchCatalogue(plugins, 'nothing like it')).toEqual([])
+  })
+
+  it.each([
+    { page: 1, size: 3, want: [1, 2, 3] },
+    { page: 2, size: 3, want: [4, 5, 6] },
+    { page: 4, size: 3, want: [10] },
+    { page: 9, size: 3, want: [10] },
+    { page: 0, size: 3, want: [1, 2, 3] },
+    { page: 1, size: 20, want: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] },
+  ])('takes page $page of size $size', ({ page, size, want }) => {
+    const items = Array.from({ length: 10 }, (_, index) => index + 1)
+    expect(pageOf(items, page, size)).toEqual(want)
+    expect(pageOf([], page, size)).toEqual([])
+  })
+
+  it.each([
+    ['Header transformation', 'HT'],
+    ['geoblock', 'G'],
+    ['Coraza WAF', 'CW'],
+    ['Real IP from Cloudflare Proxy/Tunnel', 'RI'],
+    ['crowdsec-bouncer-traefik-plugin', 'CB'],
+    ['rewriteBody', 'RB'],
+    ['CrowdSec Bouncer', 'CB'],
+    ['Pangolin (Badger)', 'PB'],
+    ['', '?'],
+    ['---', '?'],
+  ])('takes the initials of %s', (name, want) => {
+    expect(pluginInitials(name)).toBe(want)
+  })
+
+  it('finds the catalogue entry for an installed plugin by its module', () => {
+    const catalogue = [
+      makeCataloguePlugin({ id: 'a', import: 'github.com/fosrl/badger' }),
+      makeCataloguePlugin({ id: 'b', import: 'github.com/PascalMinder/geoblock' }),
+    ]
+    expect(catalogueEntryFor(makePlugin({ moduleName: 'github.com/pascalminder/geoblock@v0.3.3' }), catalogue)?.id).toBe('b')
+    expect(catalogueEntryFor(makePlugin({ moduleName: 'github.com/acme/other' }), catalogue)).toBeUndefined()
+  })
+
+  it.each([
+    { status: undefined, want: null },
+    { status: 'found' as const, want: null },
+    { status: 'discovered' as const, want: 'Reading /etc/traefik/traefik_config.yml' },
+    { status: 'missing' as const, want: "Traefik's static configuration is not in reach" },
+    { status: 'unreadable' as const, want: "Traefik's static configuration cannot be read" },
+    { status: 'unset' as const, want: 'No static configuration path is set' },
+  ])('says where plugins are read from when the file is $status', ({ status, want }) => {
+    const notice = staticConfigNotice({ path: '/etc/traefik/traefik.yml', effectivePath: '/etc/traefik/traefik_config.yml', status })
+    expect(notice?.title ?? null).toBe(want)
+  })
+
+  it('names the paths in the missing and discovered notices', () => {
+    expect(staticConfigNotice({ path: '/etc/traefik/traefik.yml', status: 'missing' })?.body).toContain('/etc/traefik/traefik.yml')
+    const discovered = staticConfigNotice({ path: '/a/traefik.yml', effectivePath: '/a/traefik_config.yml', status: 'discovered' })
+    expect(discovered?.type).toBe('info')
+    expect(discovered?.body).toContain('/a/traefik_config.yml')
+    expect(staticConfigNotice(undefined)).toBeNull()
   })
 })
 

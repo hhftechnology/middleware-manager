@@ -741,7 +741,8 @@ Keeping certificates safe:
 | `ACTIVE_DATA_SOURCE` | the one chosen in Settings | `pangolin` or `traefik`. Unset keeps the choice made in the interface. |
 | `PANGOLIN_API_URL` | `http://pangolin:3001/api/v1` | Pangolin's API, used on a fresh install. Once `config.json` exists, the address in Settings stands. |
 | `TRAEFIK_API_URL` | found at start, else `http://traefik:8080` | Traefik's API, for the live view, plugin status and standalone mode. |
-| `TRAEFIK_STATIC_CONFIG_PATH` | `/etc/traefik/traefik.yml` | Traefik's static configuration inside this container. Plugins are written here. |
+| `TRAEFIK_STATIC_CONFIG_PATH` | `/etc/traefik/traefik.yml` | Traefik's static configuration inside this container. Plugins are read from and written here. When the file is not there, `traefik.yml`, `traefik.yaml`, `traefik_config.yml` or `traefik_config.yaml` in the same folder is used instead, and the Plugins page says which. |
+| `TRAEFIK_PLUGINS_STORAGE_PATH` | unset | Traefik's `plugins-storage` folder, mounted read-only into this container. Plugins Traefik set up at its last start are then listed even when the static configuration is not mounted. |
 | `TRAEFIK_CONF_DIR` | `/conf` | Where `resource-overrides.yml` is written when file output is on. |
 | `ENABLE_FILE_CONFIG` | `false` | Also write this service's middlewares to a file for Traefik's file provider. |
 | `MTLS_CERTS_ROOT` | `/etc/traefik` | The only folder certificate files may be written under. |
@@ -778,6 +779,7 @@ Keeping certificates safe:
   - `name_in_use`: Pangolin already declares an object with that name.
   - `file_provider_reference`: a chain names a member with `@file` while file output is off.
 - **Traefik logs a provider error.** Check that Traefik can reach the endpoint in its HTTP provider, and that `/ready` on Middleware Manager answers 200.
+- **A plugin you added by hand is not listed.** The Plugins page says when it cannot find Traefik's static configuration. Mount the file Traefik reads into this container and point `TRAEFIK_STATIC_CONFIG_PATH` at it, or mount Traefik's `plugins-storage` folder and set `TRAEFIK_PLUGINS_STORAGE_PATH`.
 - **A plugin does not load.** Check that `TRAEFIK_STATIC_CONFIG_PATH` is the file Traefik reads, mounted into both containers, then restart Traefik. The plugin's name under `experimental.plugins` must match the first key in the middleware's configuration.
 - **Pangolin answers 401.** Pangolin's `traefik.config_token` is set; enter it as the Pangolin data source's bearer token in **Settings**.
 - **More detail.** Set `LOG_LEVEL=debug`. Each line carries named fields, and a failed request's line carries the request id the error body shows.

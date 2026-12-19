@@ -726,3 +726,110 @@ func TestPluginFetcherStatusFromOverview(t *testing.T) {
 		}
 	}
 }
+
+// traefikPluginMiddlewares is /api/http/middlewares as Traefik 3 answers it
+// for a plugin middleware: the settings sit under "plugin", beside the other
+// fields, and the type is the plugin's own name, not "plugin".
+const traefikPluginMiddlewares = `[
+  {"plugin":{"badger":{"apiBaseUrl":"http://pangolin:3001/api/v1"}},"status":"enabled","usedBy":["1-app-router@http"],"name":"badger@http","provider":"http","type":"badger"},
+  {"plugin":{"geoblock":{"allowLocalRequests":true}},"status":"enabled","name":"geo@file","provider":"file","type":"geoblock"},
+  {"headers":{"customRequestHeaders":{"X-A":"b"}},"status":"enabled","name":"hdr@file","provider":"file","type":"headers"}
+]`
+
+// TestPluginFetcherReadsTraefiksPluginMiddlewares pins the shape Traefik's API
+// really uses for plugin middlewares, which the fetcher used not to recognise:
+// every plugin a middleware uses is listed as loaded, and plain middlewares are
+// not taken for plugins.
+func TestPluginFetcherReadsTraefiksPluginMiddlewares(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/http/middlewares":
+			_, _ = w.Write([]byte(traefikPluginMiddlewares))
+		case "/api/overview":
+			// Traefik's overview has no plugin section.
+			_, _ = w.Write([]byte(`{"http":{},"features":{},"providers":["file","http"]}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	plugins, err := NewPluginFetcher(models.DataSourceConfig{Type: models.TraefikAPI, URL: server.URL}).FetchPlugins(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]models.PluginResponse{}
+	for _, p := range plugins {
+		got[p.Name] = p
+	}
+	if len(got) != 2 {
+		t.Fatalf("plugins = %+v, want badger and geoblock only", plugins)
+	}
+	for name, usedBy := range map[string]string{"badger": "badger@http", "geoblock": "geo@file"} {
+		p := got[name]
+		if p.Status != "enabled" || !p.IsInstalled || !slices.Equal(p.UsedBy, []string{usedBy}) {
+			t.Errorf("%s = %+v, want enabled, used by %s", name, p, usedBy)
+		}
+	}
+}
+
+// TestTraefikAPIMiddlewareKeepsAConfigItAlreadyHas checks folding the plugin
+// settings in never overwrites a config the answer carried itself.
+func TestTraefikAPIMiddlewareKeepsAConfigItAlreadyHas(t *testing.T) {
+	own := map[string]interface{}{"badger": map[string]interface{}{}}
+	mw := traefikAPIMiddleware{
+		TraefikMiddleware: models.TraefikMiddleware{Name: "a", Config: map[string]interface{}{"plugin": own}},
+		Plugin:            map[string]interface{}{"other": map[string]interface{}{}},
+	}.middleware()
+	if _, ok := mw.Config["plugin"].(map[string]interface{})["badger"]; !ok {
+		t.Errorf("config = %v, want the middleware's own plugin kept", mw.Config)
+	}
+	plain := traefikAPIMiddleware{TraefikMiddleware: models.TraefikMiddleware{Name: "b"}}.middleware()
+	if plain.Config != nil {
+		t.Errorf("a middleware without a plugin gained a config: %v", plain.Config)
+	}
+}
+
+// TestPluginFetcherReadsPangolinsConfiguration covers a Pangolin source: the
+// plugins come from the middlewares in the configuration Pangolin serves, as
+// Pangolin has no Traefik API to ask. Pangolin cannot say whether Traefik
+// loaded a plugin, so it is reported as referenced, not enabled.
+func TestPluginFetcherReadsPangolinsConfiguration(t *testing.T) {
+	var asked []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.URL.Path)
+		if r.URL.Path != "/api/v1/traefik-config" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write([]byte(`{"http":{"routers":{},"services":{},"middlewares":{
+			"badger":{"plugin":{"badger":{"apiBaseUrl":"http://pangolin:3001/api/v1"}}},
+			"redirect-to-https":{"redirectScheme":{"scheme":"https"}}}}}`))
+	}))
+	defer server.Close()
+
+	fetcher := NewPluginFetcher(models.DataSourceConfig{Type: models.PangolinAPI, URL: server.URL + "/api/v1"})
+	if fetcher.ReportsLoaded() {
+		t.Error("a Pangolin source claims to report which plugins Traefik loaded")
+	}
+	plugins, err := fetcher.FetchPlugins(context.Background())
+	if err != nil {
+		t.Fatalf("FetchPlugins() error = %v (asked %v)", err, asked)
+	}
+	if len(plugins) != 1 || plugins[0].Name != "badger" || plugins[0].Status != "referenced" ||
+		!slices.Equal(plugins[0].UsedBy, []string{"badger"}) {
+		t.Errorf("plugins = %+v, want badger referenced by the badger middleware", plugins)
+	}
+	for _, path := range asked {
+		if strings.Contains(path, "/api/http/") {
+			t.Errorf("a Traefik API path was asked of Pangolin: %s", path)
+		}
+	}
+}
+
+// TestATraefikSourceReportsLoaded pins the other half of ReportsLoaded.
+func TestATraefikSourceReportsLoaded(t *testing.T) {
+	if !NewPluginFetcher(models.DataSourceConfig{Type: models.TraefikAPI}).ReportsLoaded() {
+		t.Error("a Traefik source does not report which plugins are loaded")
+	}
+}

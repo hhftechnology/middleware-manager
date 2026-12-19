@@ -58,6 +58,9 @@ type Config struct {
 	// PluginCatalogueURL is where the plugin catalogue is read: the public
 	// Traefik catalogue unless the operator names a mirror.
 	PluginCatalogueURL string
+	// PluginsStoragePath is Traefik's plugins-storage folder, mounted into
+	// this container read-only, or empty.
+	PluginsStoragePath string
 	// ProviderToken, when set, is the bearer token Traefik must send to read
 	// the configuration this service serves.
 	ProviderToken string
@@ -241,6 +244,7 @@ func Run(ctx context.Context, cfg Config, listener net.Listener) error {
 		MTLSKeyPassphraseUnreadable: cfg.MTLSKeyPassphraseUnreadable,
 		MTLSKeyPassphrasePrevious:   cfg.MTLSKeyPassphrasePrevious,
 		PluginCatalogueURL:          cfg.PluginCatalogueURL,
+		PluginsStoragePath:          cfg.PluginsStoragePath,
 		FileConfigEnabled:           cfg.EnableFileConfig,
 		ProviderToken:               cfg.ProviderToken,
 		AdminToken:                  cfg.AdminToken,
@@ -392,6 +396,7 @@ func LoadConfig(lookup func(string) (string, bool), debug bool) Config {
 		MTLSKeyPassphraseUnreadable: passphraseUnreadable,
 		MTLSKeyPassphrasePrevious:   previousMTLSKeyPassphrase(getEnv),
 		PluginCatalogueURL:          getEnv("PLUGIN_CATALOGUE_URL", services.PluginCatalogueURL),
+		PluginsStoragePath:          getEnv("TRAEFIK_PLUGINS_STORAGE_PATH", ""),
 		ProviderToken:               strings.TrimSpace(getEnv("PROVIDER_TOKEN", "")),
 		AdminToken:                  adminToken,
 		AdminTokenUnreadable:        adminTokenUnreadable,
