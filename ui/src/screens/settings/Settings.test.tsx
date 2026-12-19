@@ -235,6 +235,7 @@ describe('Settings', () => {
       moduleName: 'github.com/fosrl/badger',
       displayName: 'Pangolin (Badger)',
       catalogueId: 'p-badger',
+      hasIcon: true,
       installedVersion: 'v1.8.0',
       latestVersion: 'v1.9.0',
     }
@@ -287,7 +288,10 @@ describe('Settings', () => {
       },
       'POST /api/plugins/install': { status: 500, body: { message: 'The static configuration is read only' } },
     })
-    await user.click(await screen.findByRole('button', { name: 'Update badger to v2' }))
+    const button = await screen.findByRole('button', { name: 'Update badger to v2' })
+    // No icon to serve, so no logo is asked for.
+    expect(within(screen.getByRole('listitem', { name: 'badger' })).getByTestId('plugin-logo').querySelector('img')).toBeNull()
+    await user.click(button)
     expect(await screen.findByText('The static configuration is read only')).toBeInTheDocument()
   })
 

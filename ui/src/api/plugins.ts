@@ -59,6 +59,8 @@ export const pluginUpdateSchema = z.object({
   moduleName: z.string(),
   displayName: z.string(),
   catalogueId: z.string(),
+  /** Whether the server can serve this plugin's logo. */
+  hasIcon: z.boolean().optional(),
   installedVersion: z.string(),
   latestVersion: z.string(),
 })

@@ -168,10 +168,13 @@ func (h *PluginHandler) storeIcon(id string, icon cachedIcon) {
 
 // PluginUpdate is an installed plugin the catalogue has a newer version of.
 type PluginUpdate struct {
-	Name             string `json:"name"`
-	ModuleName       string `json:"moduleName"`
-	DisplayName      string `json:"displayName"`
-	CatalogueID      string `json:"catalogueId"`
+	Name        string `json:"name"`
+	ModuleName  string `json:"moduleName"`
+	DisplayName string `json:"displayName"`
+	CatalogueID string `json:"catalogueId"`
+	// HasIcon says whether GetPluginIcon has a logo to serve for it, so the
+	// page asks for one only when there is one.
+	HasIcon          bool   `json:"hasIcon"`
 	InstalledVersion string `json:"installedVersion"`
 	LatestVersion    string `json:"latestVersion"`
 }
@@ -218,11 +221,13 @@ func (h *PluginHandler) GetPluginUpdates(w http.ResponseWriter, r *http.Request)
 		if !found || services.CompareVersions(plugin.InstalledVersion, entry.LatestVersion) >= 0 {
 			continue
 		}
+		_, hasIcon := services.PluginIconURL(entry.IconURL)
 		response.Updates = append(response.Updates, PluginUpdate{
 			Name:             plugin.Name,
 			ModuleName:       plugin.ModuleName,
 			DisplayName:      entry.DisplayName,
 			CatalogueID:      entry.ID,
+			HasIcon:          hasIcon,
 			InstalledVersion: plugin.InstalledVersion,
 			LatestVersion:    entry.LatestVersion,
 		})

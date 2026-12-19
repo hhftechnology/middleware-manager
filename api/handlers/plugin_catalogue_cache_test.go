@@ -219,7 +219,7 @@ func TestPluginUpdatesListsNewerCatalogueVersions(t *testing.T) {
 	}
 	u := got.Updates[0]
 	if u.Name != "badger" || u.ModuleName != "github.com/fosrl/badger" || u.InstalledVersion != "v1.8.0" ||
-		u.LatestVersion != "v1.9.0" || u.CatalogueID != "p-badger" || u.DisplayName != "Pangolin (Badger)" {
+		u.LatestVersion != "v1.9.0" || u.CatalogueID != "p-badger" || u.DisplayName != "Pangolin (Badger)" || !u.HasIcon {
 		t.Errorf("update = %+v", u)
 	}
 }
@@ -251,5 +251,21 @@ func TestAnUpdateIsInstalledInPlace(t *testing.T) {
 	}
 	if plugins := listPlugins(t, h); len(plugins) != 1 {
 		t.Errorf("plugins after the update = %v, want badger alone", plugins)
+	}
+}
+
+// TestPluginUpdatesSayWhenThereIsNoIcon checks an update whose catalogue entry
+// has no icon the server can serve says so, so the page draws initials
+// instead of asking for a logo that answers 404.
+func TestPluginUpdatesSayWhenThereIsNoIcon(t *testing.T) {
+	var body atomic.Value
+	body.Store(iconCatalogue)
+	var fetches atomic.Int32
+	static := "experimental:\n  plugins:\n    geoblock:\n      moduleName: github.com/PascalMinder/geoblock\n      version: v0.3.1\n"
+	h, _ := staticHandler(t, "traefik.yml", map[string]string{"traefik.yml": static})
+	h.SetCatalogueURL(catalogueServer(t, &body, &fetches).URL)
+	got := updates(t, h)
+	if len(got.Updates) != 1 || got.Updates[0].HasIcon {
+		t.Errorf("updates = %+v, want geoblock without an icon", got)
 	}
 }
