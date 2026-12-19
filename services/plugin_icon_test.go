@@ -11,14 +11,14 @@ import (
 func TestPluginIconURL(t *testing.T) {
 	for raw, want := range map[string]bool{
 		"https://raw.githubusercontent.com/a/b/main/.assets/icon.png": true,
-		" https://example.com/icon.svg ":                               true,
-		"http://example.com/icon.png":                                  false,
-		".assets/icon.png":                                             false,
-		"":                                                             false,
-		"https://":                                                     false,
-		"https://user:pass@example.com/icon.png":                       false,
-		"javascript:alert(1)":                                          false,
-		"file:///etc/passwd":                                           false,
+		" https://example.com/icon.svg ":                              true,
+		"http://example.com/icon.png":                                 false,
+		".assets/icon.png":                                            false,
+		"":                                                            false,
+		"https://":                                                    false,
+		"https://user:pass@example.com/icon.png":                      false,
+		"javascript:alert(1)":                                         false,
+		"file:///etc/passwd":                                          false,
 	} {
 		if _, got := PluginIconURL(raw); got != want {
 			t.Errorf("PluginIconURL(%q) = %v, want %v", raw, got, want)
