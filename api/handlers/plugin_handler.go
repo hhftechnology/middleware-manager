@@ -9,7 +9,6 @@ import (
 	"maps"
 	"net/http"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -141,6 +140,12 @@ func (h *PluginHandler) knownPlugins(ctx context.Context) []models.PluginRespons
 		plugins = h.getPluginsFromLocalConfig()
 	}
 
+	if state := h.currentStaticState(); state.Status == staticMissing {
+		slog.Log(ctx, h.reads.Failed("static-file", state.Err), "the Traefik static configuration is neither at the configured path nor under a usual name beside it, so plugins added to it by hand cannot be listed; mount the file Traefik reads and point TRAEFIK_STATIC_CONFIG_PATH at it", "file", state.Configured)
+	} else {
+		h.reads.Succeeded("static-file")
+	}
+
 	localPlugins, err := h.getLocalInstalledPlugins()
 	if err != nil {
 		slog.Log(ctx, h.reads.Failed("static", err), "the Traefik static configuration could not be read, so installed plugins are not marked; check the static configuration path in the plugins screen", "error", err)
@@ -256,7 +261,7 @@ func (h *PluginHandler) getLocalInstalledPlugins() (map[string]map[string]interf
 		return nil, errors.New("static configuration path for Traefik is not set")
 	}
 
-	cleanPath := filepath.Clean(h.TraefikStaticConfigPath)
+	cleanPath := h.staticPath()
 
 	config, err := h.readTraefikStaticConfig(cleanPath)
 	if err != nil {

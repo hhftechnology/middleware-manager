@@ -5,7 +5,6 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/hhftechnology/middleware-manager/internal/httpjson"
@@ -34,7 +33,7 @@ func (h *PluginHandler) InstallPlugin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cleanPath := filepath.Clean(h.TraefikStaticConfigPath)
+	cleanPath := h.staticPath()
 
 	traefikStaticConfig, err := h.readTraefikStaticConfig(cleanPath)
 	if err != nil {
@@ -137,7 +136,7 @@ func (h *PluginHandler) RemovePlugin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cleanPath := filepath.Clean(h.TraefikStaticConfigPath)
+	cleanPath := h.staticPath()
 
 	traefikStaticConfig, err := h.readTraefikStaticConfig(cleanPath)
 	if err != nil {
