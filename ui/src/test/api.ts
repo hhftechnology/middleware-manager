@@ -38,7 +38,8 @@ export function baseRoutes(): Record<string, Route> {
     'GET /api/services/svc-1': { body: makeService() },
     'GET /api/plugins': { body: [makePlugin({ usageCount: 1, usedBy: ['m1'] })] },
     'GET /api/plugins/catalogue': { body: [] },
-    'GET /api/plugins/configpath': { body: { path: '/etc/traefik/traefik.yml' } },
+    'GET /api/plugins/configpath': { body: { path: '/etc/traefik/traefik.yml', status: 'found' } },
+    'GET /api/plugins/updates': { body: { checked: true, updates: [] } },
     'GET /api/traefik/overview': { body: { http: section, tcp: section, udp: section, providers: ['file', 'http'] } },
     'GET /api/traefik/version': { body: { version: '3.8.2', codename: 'x' } },
     'GET /api/traefik/routers': {

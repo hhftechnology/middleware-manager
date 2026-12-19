@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { Star } from 'lucide-react'
 
 import { keys } from '@/api/keys'
 import { pluginsApi, type CataloguePlugin } from '@/api/plugins'
@@ -8,16 +9,17 @@ import { LoadingRows } from '@/components/QueryState'
 import { Badge } from '@/design-system/components/Badge'
 import { Banner } from '@/design-system/components/Banner'
 import { Button } from '@/design-system/components/Button'
+import { Card } from '@/design-system/components/Card'
+import { Icon } from '@/design-system/components/Icon'
 import { Input } from '@/design-system/components/Input'
 import { Link } from '@/design-system/components/Link'
-import { Table, type TableColumn } from '@/design-system/components/Table'
-import { Text } from '@/design-system/components/Text'
-import { searchCatalogue } from '@/lib/plugins'
+import { Pagination } from '@/design-system/components/Pagination'
+import { Heading, Text } from '@/design-system/components/Text'
+import { CATALOGUE_PAGE, CATALOGUE_PAGE_SIZES, pageOf, searchCatalogue } from '@/lib/plugins'
 
 import { useChange } from '../shared/useChange'
-
-/** An hour: the catalogue changes rarely, and fetching it is slow. */
-const CATALOGUE_FRESH_MS = 60 * 60 * 1000
+import { CATALOGUE_FRESH_MS } from './catalogueQuery'
+import { PluginLogo } from './PluginLogo'
 
 interface InstallButtonProps {
   plugin: CataloguePlugin
@@ -61,14 +63,65 @@ function installTarget(plugin: CataloguePlugin): [string, string] {
   return [plugin.import, plugin.latestVersion]
 }
 
+interface CatalogueCardProps {
+  plugin: CataloguePlugin
+  onInstall: () => void
+  pending: boolean
+}
+
+function CatalogueCard({ plugin, onInstall, pending }: CatalogueCardProps) {
+  return (
+    <li aria-label={plugin.displayName} className="flex">
+      <Card floating className="justify-between gap-3">
+        <div className="flex min-w-0 items-start gap-3">
+          <PluginLogo name={plugin.displayName} catalogueId={plugin.id} hasIcon={plugin.hasIcon} />
+          <div className="flex min-w-0 flex-1 flex-col">
+            <Heading level={3} size="base">
+              <Link href={`https://plugins.traefik.io/plugins/${plugin.id}/${plugin.name}`} external>
+                {plugin.displayName}
+              </Link>
+            </Heading>
+            <Text size="sm" color="subtle">
+              <span className="font-mono">{plugin.latestVersion}</span> by {plugin.author}
+            </Text>
+          </div>
+          <Text size="sm" color="subtle" className="flex shrink-0 items-center gap-1" aria-label={`${plugin.stars} stars`}>
+            <Icon icon={Star} size="small" />
+            {plugin.stars}
+          </Text>
+        </div>
+        <Text size="sm" color="subtle" className="line-clamp-3">
+          {plugin.summary}
+        </Text>
+        {plugin.replacedBy ? (
+          <Text size="sm">
+            Not supported for mutual TLS. Install {plugin.replacedBy} instead: it refuses revoked certificates, checks
+            each certificate against the chain Traefik verified, and trusts X-Forwarded-For only from proxies you list.
+          </Text>
+        ) : null}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge color="blue">{plugin.type}</Badge>
+            {plugin.recommended ? <Badge color="green">Recommended for mutual TLS</Badge> : null}
+          </div>
+          <InstallButton plugin={plugin} pending={pending} onInstall={onInstall} />
+        </div>
+      </Card>
+    </li>
+  )
+}
+
 /**
- * The public Traefik plugin catalogue. Installing adds a plugin to Traefik's
- * static configuration; Traefik loads it on its next restart. The catalogue
- * is fetched from the internet, so an installation without access says so
- * calmly: plugins already installed keep working.
+ * The public Traefik plugin catalogue, as cards a page at a time, most starred
+ * first. Installing adds a plugin to Traefik's static configuration; Traefik
+ * loads it on its next restart. The catalogue is fetched from the internet, so
+ * an installation without access says so calmly: plugins already installed
+ * keep working.
  */
 export function PluginCatalogue() {
   const [query, setQuery] = useState('')
+  const [page, setPage] = useState(1)
+  const [pageSize, setPageSize] = useState<number>(CATALOGUE_PAGE)
   const catalogue = useQuery({
     queryKey: keys.plugins.catalogue,
     queryFn: pluginsApi.catalogue,
@@ -79,46 +132,6 @@ export function PluginCatalogue() {
     invalidate: [keys.plugins.all],
     success: (_plugin, result) => result.message,
   })
-
-  const columns: TableColumn<CataloguePlugin>[] = [
-    {
-      key: 'displayName',
-      header: 'Plugin',
-      renderCell: (plugin) => (
-        <div className="flex min-w-0 flex-col gap-1">
-          <Link href={`https://plugins.traefik.io/plugins/${plugin.id}/${plugin.name}`} external>
-            {plugin.displayName}
-          </Link>
-          <Text size="sm" color="subtle">
-            {plugin.summary}
-          </Text>
-          {plugin.replacedBy ? (
-            <Text size="sm">
-              Not supported for mutual TLS. Install {plugin.replacedBy} instead: it refuses revoked certificates, checks
-              each certificate against the chain Traefik verified, and trusts X-Forwarded-For only from proxies you
-              list.
-            </Text>
-          ) : null}
-          {plugin.recommended ? (
-            <span>
-              <Badge color="green">Recommended for mutual TLS</Badge>
-            </span>
-          ) : null}
-        </div>
-      ),
-    },
-    { key: 'author', header: 'Author' },
-    { key: 'latestVersion', header: 'Version' },
-    { key: 'stars', header: 'Stars', numeric: true },
-    {
-      key: 'actions',
-      header: <span className="sr-only">Actions</span>,
-      align: 'right',
-      renderCell: (plugin) => (
-        <InstallButton plugin={plugin} pending={install.isPending} onInstall={() => install.mutate(plugin)} />
-      ),
-    },
-  ]
 
   if (catalogue.isPending) {
     return (
@@ -146,7 +159,8 @@ export function PluginCatalogue() {
     )
   }
 
-  const { shown, total } = searchCatalogue(catalogue.data, query)
+  const matches = searchCatalogue(catalogue.data, query)
+  const shown = pageOf(matches, page, pageSize)
   return (
     <div className="flex flex-col gap-4 pt-4">
       <ChangeError error={install.error} />
@@ -154,19 +168,40 @@ export function PluginCatalogue() {
         aria-label="Search the catalogue"
         placeholder="Search by name, author or purpose"
         value={query}
-        onValueChange={(next) => setQuery(next)}
+        onValueChange={(next) => {
+          setQuery(next)
+          setPage(1)
+        }}
       />
-      <Table<CataloguePlugin>
-        label="Plugin catalogue"
-        idKey="id"
-        columns={columns}
-        data={shown}
-        emptyState="No plugin matches that search."
-      />
-      {total > shown.length ? (
-        <Text size="sm" color="subtle">
-          Showing the {shown.length} most starred of {total}. Search to narrow it down.
-        </Text>
+      {shown.length === 0 ? (
+        <Card className="items-center py-8 text-center">
+          <Text color="subtle">No plugin matches that search.</Text>
+        </Card>
+      ) : (
+        <ul aria-label="Plugin catalogue" className="grid grid-cols-1 gap-3 md:grid-cols-2 xl:grid-cols-3">
+          {shown.map((plugin) => (
+            <CatalogueCard
+              key={plugin.id}
+              plugin={plugin}
+              pending={install.isPending}
+              onInstall={() => install.mutate(plugin)}
+            />
+          ))}
+        </ul>
+      )}
+      {matches.length > 0 ? (
+        <Pagination
+          aria-label="Catalogue pages"
+          totalItems={matches.length}
+          page={page}
+          onPageChange={setPage}
+          pageSize={pageSize}
+          onPageSizeChange={(next) => {
+            setPageSize(next)
+            setPage(1)
+          }}
+          pageSizeOptions={CATALOGUE_PAGE_SIZES}
+        />
       ) : null}
     </div>
   )

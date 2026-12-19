@@ -38,6 +38,7 @@ describe('Settings', () => {
     expect(headings.map((heading) => heading.textContent)).toEqual([
       'Pangolin',
       'Traefik',
+      'Plugin updates',
       'Traefik static configuration',
       'About',
     ])
@@ -218,6 +219,76 @@ describe('Settings', () => {
     expect(server.writes()).toEqual([
       { method: 'PUT', path: '/api/plugins/configpath', body: { path: '/etc/traefik/static.yml' } },
     ])
+  })
+
+  it('says when the static configuration is not at the saved path', async () => {
+    renderApp('/settings', {
+      'GET /api/plugins/configpath': { body: { path: '/etc/traefik/traefik.yml', status: 'missing' } },
+    })
+    expect(await screen.findByText("Traefik's static configuration is not in reach")).toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: 'Static configuration file' })).toHaveValue('/etc/traefik/traefik.yml')
+  })
+
+  it('lists the plugin updates the catalogue has and applies one', async () => {
+    const update = {
+      name: 'badger',
+      moduleName: 'github.com/fosrl/badger',
+      displayName: 'Pangolin (Badger)',
+      catalogueId: 'p-badger',
+      installedVersion: 'v1.8.0',
+      latestVersion: 'v1.9.0',
+    }
+    const { user, server } = renderApp('/settings', {
+      'GET /api/plugins/updates': { body: { checked: true, updates: [update] } },
+      'POST /api/plugins/install': {
+        body: { message: 'Plugin github.com/fosrl/badger configured. A Traefik restart is required to load the plugin.', moduleName: update.moduleName },
+      },
+    })
+    const list = await screen.findByRole('list', { name: 'Plugin updates' })
+    expect(screen.getByRole('heading', { level: 2, name: /Plugin updates/ })).toHaveTextContent('1 available')
+    const row = within(list).getByRole('listitem', { name: 'badger' })
+    expect(within(row).getByText('Pangolin (Badger)')).toBeInTheDocument()
+    expect(within(row).getByText('v1.8.0 to v1.9.0')).toBeInTheDocument()
+    expect(within(row).getByTestId('plugin-logo').querySelector('img')).toHaveAttribute('src', '/api/plugins/catalogue/p-badger/icon')
+
+    server.set('GET /api/plugins/updates', { body: { checked: true, updates: [] } })
+    await user.click(within(row).getByRole('button', { name: 'Update badger to v1.9.0' }))
+    expect(await screen.findByText(/A Traefik restart is required to load the plugin/)).toBeInTheDocument()
+    expect(server.writes()).toEqual([
+      { method: 'POST', path: '/api/plugins/install', body: { moduleName: 'github.com/fosrl/badger', version: 'v1.9.0' } },
+    ])
+    expect(await screen.findByText('Every installed plugin is on the latest version in the catalogue.')).toBeInTheDocument()
+  })
+
+  it('says every plugin is current when there is no update', async () => {
+    renderApp('/settings')
+    expect(await screen.findByText('Every installed plugin is on the latest version in the catalogue.')).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 2, name: /Plugin updates/ })).not.toHaveTextContent('available')
+  })
+
+  it('says updates could not be checked without the catalogue, and checks again', async () => {
+    const { user, server } = renderApp('/settings', {
+      'GET /api/plugins/updates': { body: { checked: false, updates: [] } },
+    })
+    expect(await screen.findByText(/updates could not be checked/)).toBeInTheDocument()
+    expect(screen.queryByText('Every installed plugin is on the latest version in the catalogue.')).not.toBeInTheDocument()
+    server.set('GET /api/plugins/updates', { body: { checked: true, updates: [] } })
+    await user.click(screen.getByRole('button', { name: 'Check again' }))
+    expect(await screen.findByText('Every installed plugin is on the latest version in the catalogue.')).toBeInTheDocument()
+  })
+
+  it('shows why an update failed', async () => {
+    const { user } = renderApp('/settings', {
+      'GET /api/plugins/updates': {
+        body: {
+          checked: true,
+          updates: [{ name: 'badger', moduleName: 'github.com/fosrl/badger', displayName: '', catalogueId: 'p', installedVersion: 'v1', latestVersion: 'v2' }],
+        },
+      },
+      'POST /api/plugins/install': { status: 500, body: { message: 'The static configuration is read only' } },
+    })
+    await user.click(await screen.findByRole('button', { name: 'Update badger to v2' }))
+    expect(await screen.findByText('The static configuration is read only')).toBeInTheDocument()
   })
 
   it('names the running build', async () => {
