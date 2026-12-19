@@ -55,7 +55,7 @@ func (h *PluginHandler) readPluginState() (map[string]string, error) {
 		return nil, fmt.Errorf("reading Traefik's plugin state: %w", err)
 	}
 	if len(data) > maxPluginStateSize {
-		return nil, errors.New("Traefik's plugin state is larger than expected, so it was not read")
+		return nil, errors.New("the plugin state Traefik wrote is larger than expected, so it was not read")
 	}
 	var state map[string]string
 	if err := json.Unmarshal(data, &state); err != nil {
