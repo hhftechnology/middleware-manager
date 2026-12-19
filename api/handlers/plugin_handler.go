@@ -207,14 +207,27 @@ func (h *PluginHandler) mergeWithLocalConfig(apiPlugins []models.PluginResponse,
 		}
 	}
 
+	reportsLoaded := h.pluginFetcher == nil || h.pluginFetcher.ReportsLoaded()
+
 	// Update API plugins with local config info
 	for _, key := range slices.Sorted(maps.Keys(localPlugins)) {
 		localConfig := localPlugins[key]
 		if plugin, exists := apiPluginMap[key]; exists {
 			plugin.IsInstalled = true
 			plugin.Local = isLocalPlugin(localConfig)
+			// A middleware names its plugin by key only; the module and
+			// version are the static configuration's.
+			if moduleName, ok := localConfig["moduleName"].(string); ok && moduleName != "" {
+				plugin.ModuleName = moduleName
+			}
 			if version, ok := localConfig["version"].(string); ok {
 				plugin.InstalledVersion = version
+				if plugin.Version == "" {
+					plugin.Version = version
+				}
+			}
+			if !reportsLoaded {
+				plugin.Status = "configured"
 			}
 		} else {
 			// Plugin exists in local config but not directly in API
@@ -228,9 +241,13 @@ func (h *PluginHandler) mergeWithLocalConfig(apiPlugins []models.PluginResponse,
 			}
 
 			// Check if this plugin is actually enabled (might be detected via middleware usage)
-			if enabledPlugins[key] {
+			switch {
+			case !reportsLoaded:
+				// The source cannot say whether Traefik loaded it.
+				newPlugin.Status = "configured"
+			case enabledPlugins[key]:
 				newPlugin.Status = "enabled"
-			} else {
+			default:
 				// Plugin is configured but not detected as loaded - needs restart
 				newPlugin.Status = "not_loaded"
 			}
