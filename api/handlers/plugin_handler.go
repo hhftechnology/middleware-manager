@@ -39,6 +39,10 @@ type PluginHandler struct {
 	// catalogueURL is where GetPluginCatalogue reads the public catalogue.
 	catalogueURL string
 
+	// pluginsStorage is Traefik's plugins-storage folder, when it is mounted
+	// here, read for the plugins Traefik set up at its last start.
+	pluginsStorage string
+
 	// staticConfigRoot is the directory the operator configured, and the only
 	// directory this handler will read or write a static configuration in.
 	//
@@ -149,10 +153,22 @@ func (h *PluginHandler) knownPlugins(ctx context.Context) []models.PluginRespons
 	localPlugins, err := h.getLocalInstalledPlugins()
 	if err != nil {
 		slog.Log(ctx, h.reads.Failed("static", err), "the Traefik static configuration could not be read, so installed plugins are not marked; check the static configuration path in the plugins screen", "error", err)
-		return plugins
+	} else {
+		h.reads.Succeeded("static")
+		plugins = h.mergeWithLocalConfig(plugins, localPlugins)
 	}
-	h.reads.Succeeded("static")
-	return h.mergeWithLocalConfig(plugins, localPlugins)
+
+	state, err := h.readPluginState()
+	switch {
+	case err != nil && pluginStateMissing(err):
+		slog.DebugContext(ctx, "Traefik has recorded no plugins in its plugins storage yet", "folder", h.pluginsStorage)
+	case err != nil:
+		slog.Log(ctx, h.reads.Failed("storage", err), "Traefik's plugins storage could not be read, so plugins it set up are only listed from the static configuration; check TRAEFIK_PLUGINS_STORAGE_PATH and that the folder is readable", "error", err)
+	default:
+		h.reads.Succeeded("storage")
+		plugins = mergePluginState(plugins, state)
+	}
+	return plugins
 }
 
 // getPluginsFromLocalConfig reads plugins from local Traefik static config

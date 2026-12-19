@@ -80,6 +80,9 @@ type ServerConfig struct {
 	// PluginCatalogueURL is where the plugin catalogue is read. Empty means
 	// the public Traefik catalogue.
 	PluginCatalogueURL string
+	// PluginsStoragePath is Traefik's plugins-storage folder mounted into this
+	// container, read for the plugins Traefik set up. Empty means not read.
+	PluginsStoragePath string
 	// FileConfigEnabled is true when the file writer also declares this
 	// service's middlewares on Traefik's file provider.
 	FileConfigEnabled bool
@@ -141,6 +144,7 @@ func NewServer(dbWrapper *database.DB, config ServerConfig, configManager *servi
 	if config.PluginCatalogueURL != "" {
 		pluginHandler.SetCatalogueURL(config.PluginCatalogueURL)
 	}
+	pluginHandler.SetPluginsStoragePath(config.PluginsStoragePath)
 	// Initialize TraefikHandler for direct Traefik API access
 	traefikHandler := handlers.NewTraefikHandler(db, configManager)
 	// Initialize MTLSHandler for mTLS certificate management
