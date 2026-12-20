@@ -221,6 +221,30 @@ describe('Settings', () => {
     ])
   })
 
+  it('confirms a static configuration found beside the saved path with Use this file', async () => {
+    const found = '/etc/traefik/traefik_config.yml'
+    const { user, server } = renderApp('/settings', {
+      'GET /api/plugins/configpath': { body: { path: '/etc/traefik/traefik.yml', effectivePath: found, status: 'discovered' } },
+      'PUT /api/plugins/configpath': { body: {} },
+    })
+    expect(await screen.findByText(`Reading ${found}`)).toBeInTheDocument()
+    expect(screen.getByText(/only once you confirm it with Use this file/)).toBeInTheDocument()
+    server.set('GET /api/plugins/configpath', { body: { path: found, effectivePath: found, status: 'found' } })
+    await user.click(screen.getByRole('button', { name: 'Use this file' }))
+    expect(await screen.findByText(`Using ${found} as Traefik's static configuration`)).toBeInTheDocument()
+    expect(server.writes()).toEqual([{ method: 'PUT', path: '/api/plugins/configpath', body: { path: found } }])
+    expect(await screen.findByRole('textbox', { name: 'Static configuration file' })).toHaveValue(found)
+    expect(screen.queryByRole('button', { name: 'Use this file' })).not.toBeInTheDocument()
+  })
+
+  it('offers Use this file only for a file found beside the saved path', async () => {
+    renderApp('/settings', {
+      'GET /api/plugins/configpath': { body: { path: '/etc/traefik/traefik.yml', status: 'missing' } },
+    })
+    expect(await screen.findByText("Traefik's static configuration is not in reach")).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Use this file' })).not.toBeInTheDocument()
+  })
+
   it('says when the static configuration is not at the saved path', async () => {
     renderApp('/settings', {
       'GET /api/plugins/configpath': { body: { path: '/etc/traefik/traefik.yml', status: 'missing' } },

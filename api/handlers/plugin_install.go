@@ -42,7 +42,11 @@ func (h *PluginHandler) InstallPlugin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cleanPath := h.staticPath()
+	cleanPath, err := h.writablePath()
+	if err != nil {
+		ResponseWithErrorFor(w, r, http.StatusConflict, unconfirmedStaticMessage, err)
+		return
+	}
 
 	traefikStaticConfig, err := h.readTraefikStaticConfig(cleanPath)
 	if err != nil {
@@ -172,7 +176,11 @@ func (h *PluginHandler) RemovePlugin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	cleanPath := h.staticPath()
+	cleanPath, err := h.writablePath()
+	if err != nil {
+		ResponseWithErrorFor(w, r, http.StatusConflict, unconfirmedStaticMessage, err)
+		return
+	}
 
 	traefikStaticConfig, err := h.readTraefikStaticConfig(cleanPath)
 	if err != nil {

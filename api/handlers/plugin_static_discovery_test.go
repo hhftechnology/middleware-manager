@@ -3,6 +3,7 @@ package handlers
 import (
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -89,11 +90,11 @@ func TestTheStaticConfigurationIsFoundUnderAnotherUsualName(t *testing.T) {
 				got["path"] != filepath.Join(dir, "traefik.yml") {
 				t.Errorf("configpath = %v, want %s discovered in place of traefik.yml", got, name)
 			}
-			// The revocation check reads the file the list reads and the
-			// install writes, so an install it cannot see never leaves
-			// revocation shown as only recorded.
-			if h.CurrentStaticConfigPath() != filepath.Join(dir, name) {
-				t.Errorf("CurrentStaticConfigPath = %q, want the discovered %s", h.CurrentStaticConfigPath(), name)
+			// The revocation check keeps to the configured path: a file only
+			// found beside it does not vouch for the build Traefik loads
+			// until it is confirmed as the path.
+			if h.CurrentStaticConfigPath() != filepath.Join(dir, "traefik.yml") {
+				t.Errorf("CurrentStaticConfigPath = %q, want the configured file", h.CurrentStaticConfigPath())
 			}
 		})
 	}
@@ -185,32 +186,48 @@ func TestDiscoveryIgnoresADirectoryUnderAUsualName(t *testing.T) {
 	}
 }
 
-// TestInstallAndRemoveUseTheDiscoveredFile checks a plugin installed from the
-// catalogue goes into the file Traefik reads, not into a new file at the
-// configured path, and that removing it takes it out of the same file.
-func TestInstallAndRemoveUseTheDiscoveredFile(t *testing.T) {
+// TestAFoundFileIsChangedOnlyOnceConfirmed checks a file only found beside
+// the configured path is listed but not written to: installing or removing
+// waits until it is saved as the path, as Use this file in Settings does, and
+// then goes into that file, not into a new one at the old path.
+func TestAFoundFileIsChangedOnlyOnceConfirmed(t *testing.T) {
 	h, dir := staticHandler(t, "traefik.yml", map[string]string{"traefik_config.yml": badgerStatic})
-	rec := call(t, h.InstallPlugin, http.MethodPost, "/api/plugins/install",
-		`{"moduleName":"github.com/PascalMinder/geoblock","version":"v0.3.3"}`, nil)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("install = %d: %s", rec.Code, rec.Body)
+	found := filepath.Join(dir, "traefik_config.yml")
+	if _, ok := listPlugins(t, h)["badger"]; !ok {
+		t.Fatal("badger is not listed from the found file")
+	}
+	install := `{"moduleName":"github.com/PascalMinder/geoblock","version":"v0.3.3"}`
+	for name, rec := range map[string]*httptest.ResponseRecorder{
+		"install": call(t, h.InstallPlugin, http.MethodPost, "/api/plugins/install", install, nil),
+		"remove":  call(t, h.RemovePlugin, http.MethodDelete, "/api/plugins/remove", `{"moduleName":"github.com/fosrl/badger"}`, nil),
+	} {
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "Use this file") {
+			t.Errorf("%s before confirming = %d: %s, want 409 asking to confirm the file", name, rec.Code, rec.Body)
+		}
+	}
+	if written, _ := os.ReadFile(found); string(written) != badgerStatic {
+		t.Errorf("the found file changed before it was confirmed:\n%s", written)
 	}
 	if _, err := os.Stat(filepath.Join(dir, "traefik.yml")); !os.IsNotExist(err) {
-		t.Errorf("a new traefik.yml was created beside the file Traefik reads (stat: %v)", err)
+		t.Errorf("a new traefik.yml was created beside the found file (stat: %v)", err)
 	}
-	written, err := os.ReadFile(filepath.Join(dir, "traefik_config.yml"))
-	if err != nil {
-		t.Fatal(err)
+
+	// Use this file saves the found file as the path.
+	wantStatus(t, call(t, h.UpdateTraefikStaticConfigPath, http.MethodPut, "/api/plugins/configpath", `{"path":"`+found+`"}`, nil), http.StatusOK)
+	if got := staticStatus(t, h); got["status"] != staticFound {
+		t.Fatalf("status after confirming = %v, want found", got)
 	}
+	if rec := call(t, h.InstallPlugin, http.MethodPost, "/api/plugins/install", install, nil); rec.Code != http.StatusOK {
+		t.Fatalf("install after confirming = %d: %s", rec.Code, rec.Body)
+	}
+	written, _ := os.ReadFile(found)
 	if !strings.Contains(string(written), "github.com/PascalMinder/geoblock") || !strings.Contains(string(written), "github.com/fosrl/badger") {
 		t.Fatalf("traefik_config.yml after install:\n%s", written)
 	}
-
-	rec = call(t, h.RemovePlugin, http.MethodDelete, "/api/plugins/remove", `{"moduleName":"github.com/PascalMinder/geoblock"}`, nil)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("remove = %d: %s", rec.Code, rec.Body)
+	if rec := call(t, h.RemovePlugin, http.MethodDelete, "/api/plugins/remove", `{"moduleName":"github.com/PascalMinder/geoblock"}`, nil); rec.Code != http.StatusOK {
+		t.Fatalf("remove after confirming = %d: %s", rec.Code, rec.Body)
 	}
-	written, _ = os.ReadFile(filepath.Join(dir, "traefik_config.yml"))
+	written, _ = os.ReadFile(found)
 	if strings.Contains(string(written), "geoblock") || !strings.Contains(string(written), "badger") {
 		t.Errorf("traefik_config.yml after removal:\n%s", written)
 	}

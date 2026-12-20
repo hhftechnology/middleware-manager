@@ -54,6 +54,21 @@ test('a static configuration at another usual name is found and named', async ({
   await checkScreen(page)
 })
 
+test('a static configuration found beside the path is changed only once confirmed with Use this file', async ({ page }) => {
+  await send(page, 'PUT', '/api/plugins/configpath', { path: savedPath.replace(/[^/]+$/, 'traefik-gone.yml') })
+  const refused = await page.request.post('/api/plugins/install', { data: { moduleName: REWRITE_BODY, version: 'v1.0.0' } })
+  expect(refused.status()).toBe(409)
+
+  await open(page, '/settings', 'Settings')
+  await expect(page.getByText(`Reading ${savedPath}`)).toBeVisible()
+  await page.getByRole('button', { name: 'Use this file' }).click()
+  await confirmed(page, `Using ${savedPath} as Traefik's static configuration`)
+  await expect(page.getByRole('button', { name: 'Use this file' })).toHaveCount(0)
+  await expect(page.getByRole('textbox', { name: 'Static configuration file' })).toHaveValue(savedPath)
+  expect(await staticConfigPath(page)).toBe(savedPath)
+  await checkScreen(page)
+})
+
 test('a plugin is found in the catalogue, installed and removed, with the restart reminder', async ({ page }) => {
   await open(page, '/plugins/catalogue', 'Plugins')
   const catalogue = page.getByRole('list', { name: 'Plugin catalogue' })
