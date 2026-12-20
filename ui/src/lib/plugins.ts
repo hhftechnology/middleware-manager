@@ -111,7 +111,7 @@ export function staticConfigNotice(config: StaticConfig | undefined): StaticNoti
       return {
         type: 'info',
         title: `Reading ${config.effectivePath ?? 'another file'}`,
-        body: `${config.path} is not there, so plugins are read from and added to ${config.effectivePath ?? 'the file beside it'}. Set that path in Settings to make it the one used.`,
+        body: `${config.path} is not there, so plugins are listed from ${config.effectivePath ?? 'the file beside it'}. It may be another Traefik's file or an old copy, so plugins are installed and removed there, and the mTLS revocation check reads it, only once you confirm it with Use this file in Settings. That lasts until restart; to keep it, set TRAEFIK_STATIC_CONFIG_PATH to it.`,
       }
     case 'missing':
       return {

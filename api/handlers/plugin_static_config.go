@@ -56,20 +56,17 @@ func (h *PluginHandler) GetTraefikStaticConfigPath(w http.ResponseWriter, r *htt
 	httpjson.Write(w, http.StatusOK, response)
 }
 
-// CurrentStaticConfigPath is the static configuration file in use now: the
-// path saved in Settings, or set at start, or, when no file is there, the
-// file of a usual name beside it that discovery found. The revocation check
-// reads it, so it reads the same file the plugin list reads and the
-// one-click install writes: when they read different files, an install the
-// check cannot see leaves revocation shown as recorded, not enforced, until
-// the path is named by hand.
+// CurrentStaticConfigPath is the static configuration path as it stands now,
+// including a change saved in Settings since start. It is the configured
+// path, never a file only found beside it: the revocation check reads it to
+// confirm which mtlswhitelist build Traefik loads, and a file that may be
+// another Traefik's or an old copy must not vouch for that. A found file
+// counts once it is saved as the path with Use this file in Settings, which
+// is also when installs start writing to it.
 func (h *PluginHandler) CurrentStaticConfigPath() string {
 	h.staticMu.Lock()
 	defer h.staticMu.Unlock()
-	if h.TraefikStaticConfigPath == "" {
-		return ""
-	}
-	return h.staticPath()
+	return h.TraefikStaticConfigPath
 }
 
 // UpdatePathBody defines the request body for updating config path

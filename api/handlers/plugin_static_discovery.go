@@ -117,6 +117,29 @@ func (h *PluginHandler) staticPath() string {
 	return h.resolveStaticConfig().Path
 }
 
+// errStaticUnconfirmed refuses a change to a static configuration that was
+// only found beside the configured path. It may be another Traefik's file or
+// an old copy, so it is changed only once the operator has saved it as the
+// path, with Use this file in Settings.
+var errStaticUnconfirmed = errors.New("the static configuration was found under another name beside the configured path and has not been confirmed")
+
+// writablePath is the static configuration a plugin change is written to:
+// the configured path, created by an install when no file is there. A file
+// only discovery found is refused until it is saved as the path. The caller
+// holds staticMu.
+func (h *PluginHandler) writablePath() (string, error) {
+	state := h.resolveStaticConfig()
+	if state.Status == staticDiscovered {
+		return "", errStaticUnconfirmed
+	}
+	return state.Configured, nil
+}
+
+// unconfirmedStaticMessage tells the caller why a plugin change was refused
+// and what to do; it names no path, as the API may be reachable without a
+// token.
+const unconfirmedStaticMessage = "Traefik's static configuration was found under another name beside the configured path. Confirm it with Use this file in Settings before plugins are installed or removed."
+
 // currentStaticState is resolveStaticConfig for a caller that does not hold
 // staticMu.
 func (h *PluginHandler) currentStaticState() staticConfigState {
