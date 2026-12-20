@@ -291,6 +291,15 @@ const cases: Case[] = [
     want: change,
   },
   {
+    name: 'update',
+    call: () => pluginsApi.update('github.com/x/y', 'v2', 'y', 'v1'),
+    method: 'POST',
+    path: '/api/plugins/install',
+    sent: { moduleName: 'github.com/x/y', version: 'v2', pluginKey: 'y', fromVersion: 'v1' },
+    answer: { body: change },
+    want: change,
+  },
+  {
     name: 'uninstall',
     call: () => pluginsApi.remove('github.com/x/y'),
     method: 'DELETE',
@@ -303,8 +312,58 @@ const cases: Case[] = [
     call: () => pluginsApi.configPath(),
     method: 'GET',
     path: '/api/plugins/configpath',
+    answer: { body: { path: '/etc/traefik/traefik.yml', effectivePath: '/etc/traefik/traefik_config.yml', status: 'discovered' } },
+    want: { path: '/etc/traefik/traefik.yml', effectivePath: '/etc/traefik/traefik_config.yml', status: 'discovered' },
+  },
+  {
+    name: 'config path from an older server',
+    call: () => pluginsApi.configPath(),
+    method: 'GET',
+    path: '/api/plugins/configpath',
     answer: { body: { path: '/etc/traefik/traefik.yml' } },
-    want: '/etc/traefik/traefik.yml',
+    want: { path: '/etc/traefik/traefik.yml' },
+  },
+  {
+    name: 'plugin updates',
+    call: () => pluginsApi.updates(),
+    method: 'GET',
+    path: '/api/plugins/updates',
+    answer: {
+      body: {
+        checked: true,
+        updates: [
+          {
+            name: 'badger',
+            moduleName: 'github.com/fosrl/badger',
+            displayName: 'Badger',
+            catalogueId: 'p-badger',
+            installedVersion: 'v1.8.0',
+            latestVersion: 'v1.9.0',
+          },
+        ],
+      },
+    },
+    want: {
+      checked: true,
+      updates: [
+        {
+          name: 'badger',
+          moduleName: 'github.com/fosrl/badger',
+          displayName: 'Badger',
+          catalogueId: 'p-badger',
+          installedVersion: 'v1.8.0',
+          latestVersion: 'v1.9.0',
+        },
+      ],
+    },
+  },
+  {
+    name: 'plugin updates unchecked',
+    call: () => pluginsApi.updates(),
+    method: 'GET',
+    path: '/api/plugins/updates',
+    answer: { body: { checked: false, updates: null } },
+    want: { checked: false, updates: [] },
   },
   {
     name: 'config path save',

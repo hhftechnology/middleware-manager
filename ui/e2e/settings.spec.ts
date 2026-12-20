@@ -140,3 +140,25 @@ test('the static configuration path is changed, and one outside its folder is re
   await confirmed(page, 'Traefik static configuration path saved')
   expect(await staticConfigPath(page)).toBe(sibling)
 })
+
+test('a plugin update from the catalogue is listed and applied', async ({ page }) => {
+  try {
+    await open(page, '/settings', 'Settings')
+    const updates = page.getByRole('list', { name: 'Plugin updates' })
+    const badger = updates.getByRole('listitem', { name: 'badger' })
+    await expect(badger).toContainText('Pangolin (Badger)')
+    await expect(badger).toContainText('v1.8.0 to v1.9.0')
+    await expect(page.getByRole('heading', { level: 2, name: /Plugin updates/ })).toContainText('1 available')
+    await checkScreen(page)
+
+    await badger.getByRole('button', { name: 'Update badger to v1.9.0' }).click()
+    await confirmed(page, 'Plugin github.com/fosrl/badger configured. A Traefik restart is required to load the plugin.')
+    await expect(page.getByText(/The catalogue has no newer version of the plugins/)).toBeVisible()
+
+    const plugins = (await (await page.request.get('/api/plugins')).json()) as { name: string; installedVersion?: string }[]
+    expect(plugins.find((plugin) => plugin.name === 'badger')?.installedVersion).toBe('v1.9.0')
+  } finally {
+    // Back to the version the static configuration started with.
+    await send(page, 'POST', '/api/plugins/install', { moduleName: 'github.com/fosrl/badger', version: 'v1.8.0' })
+  }
+})

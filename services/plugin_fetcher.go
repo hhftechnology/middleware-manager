@@ -78,10 +78,13 @@ func (f *PluginFetcher) fetchPluginsInternal(ctx context.Context) ([]models.Plug
 		return nil, fmt.Errorf("failed to fetch middlewares for plugin detection: %w", err)
 	}
 
-	// Get overview for plugin status
-	overview, err := f.fetchOverview(ctx)
-	if err != nil {
-		slog.Debug("traefik overview not read; plugin load status is left unknown", slog.String("error", err.Error()))
+	// Get overview for plugin status. Only Traefik has one to ask.
+	var overview *models.TraefikPluginOverview
+	if f.ReportsLoaded() {
+		overview, err = f.fetchOverview(ctx)
+		if err != nil {
+			slog.Debug("traefik overview not read; plugin load status is left unknown", slog.String("error", err.Error()))
+		}
 	}
 
 	// Build plugin responses from middleware data
@@ -100,8 +103,22 @@ func (f *PluginFetcher) fetchPluginsInternal(ctx context.Context) ([]models.Plug
 	return plugins, nil
 }
 
-// fetchMiddlewares fetches all middlewares from Traefik API
+// ReportsLoaded is whether the source says which plugins Traefik loaded.
+// Traefik's API does; Pangolin only serves the configuration Traefik reads,
+// so a plugin it names is known to be referenced, not to be loaded.
+func (f *PluginFetcher) ReportsLoaded() bool {
+	return f.config.Type != models.PangolinAPI
+}
+
+// fetchMiddlewares reads the middlewares plugins are found in: Traefik's
+// runtime middlewares from its API, or the middlewares in the configuration
+// Pangolin serves. Pangolin has no /api/http/middlewares, so asking it for
+// one only ever failed and left the plugins to the static configuration.
 func (f *PluginFetcher) fetchMiddlewares(ctx context.Context) ([]models.TraefikMiddleware, error) {
+	if f.config.Type == models.PangolinAPI {
+		return NewPangolinFetcher(f.config).GetTraefikMiddlewares(ctx)
+	}
+
 	url := f.config.URL + "/api/http/middlewares"
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -127,9 +144,44 @@ func (f *PluginFetcher) fetchMiddlewares(ctx context.Context) ([]models.TraefikM
 	}
 
 	// Try to decode as array or map
-	return DecodeArrayOrMap[models.TraefikMiddleware](body, func(m *models.TraefikMiddleware, name string) {
+	decoded, err := DecodeArrayOrMap[traefikAPIMiddleware](body, func(m *traefikAPIMiddleware, name string) {
 		m.Name = name
 	})
+	if err != nil {
+		return nil, err
+	}
+	middlewares := make([]models.TraefikMiddleware, 0, len(decoded))
+	for _, mw := range decoded {
+		middlewares = append(middlewares, mw.middleware())
+	}
+	return middlewares, nil
+}
+
+// traefikAPIMiddleware is a middleware as Traefik's API reports it. Traefik
+// puts a plugin middleware's settings under "plugin", beside the other
+// fields, and reports the plugin's own name as its type, so a plugin
+// middleware has no "config" and no type of "plugin" at all.
+type traefikAPIMiddleware struct {
+	models.TraefikMiddleware
+	Plugin map[string]interface{} `json:"plugin,omitempty"`
+}
+
+// middleware is m with a plugin's settings where the plugin detection reads
+// them, under Config["plugin"].
+func (m traefikAPIMiddleware) middleware() models.TraefikMiddleware {
+	mw := m.TraefikMiddleware
+	if len(m.Plugin) == 0 {
+		return mw
+	}
+	config := make(map[string]interface{}, len(mw.Config)+1)
+	for key, value := range mw.Config {
+		config[key] = value
+	}
+	if _, set := config["plugin"]; !set {
+		config["plugin"] = m.Plugin
+	}
+	mw.Config = config
+	return mw
 }
 
 // fetchOverview fetches Traefik overview for plugin status
@@ -192,7 +244,7 @@ func (f *PluginFetcher) buildPluginResponses(middlewares []models.TraefikMiddlew
 				Version:     extractVersion(mw),
 				Type:        "middleware",
 				Provider:    mw.Provider,
-				Status:      "enabled", // If middleware uses plugin, plugin IS enabled
+				Status:      f.inUseStatus(),
 				IsInstalled: true,
 				UsageCount:  0,
 				UsedBy:      []string{},
@@ -219,7 +271,7 @@ func (f *PluginFetcher) buildPluginResponses(middlewares []models.TraefikMiddlew
 					ModuleName:  pluginName,
 					Type:        "middleware",
 					Provider:    mw.Provider,
-					Status:      "enabled",
+					Status:      f.inUseStatus(),
 					IsInstalled: true,
 					UsageCount:  1,
 					UsedBy:      []string{mw.Name},
@@ -287,6 +339,16 @@ func (f *PluginFetcher) buildPluginResponses(middlewares []models.TraefikMiddlew
 	}
 
 	return plugins
+}
+
+// inUseStatus is the status of a plugin a middleware uses. Traefik only
+// reports a middleware whose plugin it loaded, so there it is enabled.
+// Pangolin only names the plugin in the configuration it serves.
+func (f *PluginFetcher) inUseStatus() string {
+	if f.ReportsLoaded() {
+		return "enabled"
+	}
+	return "referenced"
 }
 
 // extractPluginNameFromMiddlewareName extracts plugin name from middleware naming patterns

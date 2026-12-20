@@ -38,7 +38,13 @@ build(join(bin, 'fakeupstream'), './internal/testutil/fakeupstream/cmd/fakeupstr
 
 const staticConfig = join(work, 'traefik', 'traefik.yml')
 mkdirSync(dirname(staticConfig), { recursive: true })
-writeFileSync(staticConfig, 'entryPoints:\n  web:\n    address: ":80"\n')
+// Badger is declared by hand, the way Pangolin's installer and an operator's
+// own traefik.yml add it, so the Plugins page shows a plugin it never installed.
+writeFileSync(
+  staticConfig,
+  'entryPoints:\n  web:\n    address: ":80"\n\n' +
+    'experimental:\n  plugins:\n    badger:\n      moduleName: "github.com/fosrl/badger"\n      version: "v1.8.0"\n',
+)
 
 const children = []
 

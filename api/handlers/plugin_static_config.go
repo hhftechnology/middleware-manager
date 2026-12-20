@@ -25,23 +25,44 @@ import (
 // as YAML, which would turn a TOML file into one Traefik cannot read.
 var staticConfigExtensions = []string{".yml", ".yaml"}
 
-// GetTraefikStaticConfigPath returns the current Traefik static config path
+// GetTraefikStaticConfigPath returns the configured Traefik static
+// configuration path, the file actually used, and whether it could be read.
+// The status lets the plugins screen say why no plugin added by hand shows,
+// instead of reporting an empty list as if Traefik had none.
 func (h *PluginHandler) GetTraefikStaticConfigPath(w http.ResponseWriter, r *http.Request) {
 	h.staticMu.Lock()
-	path := h.TraefikStaticConfigPath
-	h.staticMu.Unlock()
-	if path == "" {
-		httpjson.Write(w, http.StatusOK, map[string]interface{}{
-			"path":    "",
-			"message": "Traefik static config path is not currently set.",
-		})
-		return
+	state := h.resolveStaticConfig()
+	if state.Status == staticFound || state.Status == staticDiscovered {
+		if _, err := h.readTraefikStaticConfig(state.Path); err != nil {
+			state.Status, state.Err = staticUnreadable, err
+		}
 	}
-	httpjson.Write(w, http.StatusOK, map[string]interface{}{"path": path})
+	h.staticMu.Unlock()
+
+	response := map[string]interface{}{
+		"path":          state.Configured,
+		"effectivePath": state.Path,
+		"status":        state.Status,
+	}
+	switch state.Status {
+	case staticUnset:
+		response["message"] = "Traefik static config path is not currently set."
+	case staticUnreadable:
+		// Logged in full; the answer says only that the file could not be
+		// read, as the API is reachable without authentication when no admin
+		// token is set.
+		slog.Warn("the Traefik static configuration could not be read; plugins added to it by hand cannot be listed", "file", state.Path, "error", state.Err)
+	}
+	httpjson.Write(w, http.StatusOK, response)
 }
 
 // CurrentStaticConfigPath is the static configuration path as it stands now,
-// including a change saved in Settings since start.
+// including a change saved in Settings since start. It is the configured
+// path, never a file only found beside it: the revocation check reads it to
+// confirm which mtlswhitelist build Traefik loads, and a file that may be
+// another Traefik's or an old copy must not vouch for that. A found file
+// counts once it is saved as the path with Use this file in Settings, which
+// is also when installs start writing to it.
 func (h *PluginHandler) CurrentStaticConfigPath() string {
 	h.staticMu.Lock()
 	defer h.staticMu.Unlock()

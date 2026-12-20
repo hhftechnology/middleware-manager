@@ -12,6 +12,7 @@ import { formatDate } from '@/lib/dates'
 
 import { DataSourceBlock } from './DataSourceBlock'
 import { PluginPathBlock } from './PluginPathBlock'
+import { PluginUpdatesBlock } from './PluginUpdatesBlock'
 
 function About() {
   const version = useQuery({ queryKey: keys.system.version, queryFn: systemApi.version })
@@ -36,7 +37,7 @@ function About() {
   )
 }
 
-/** Where Middleware Manager reads routers from, where it writes plugins, and which build is running. */
+/** Where Middleware Manager reads routers from, plugin updates, where it writes plugins, and which build is running. */
 export function SettingsScreen() {
   const sources = useQuery({ queryKey: keys.datasource.all, queryFn: datasourceApi.list })
   return (
@@ -56,6 +57,7 @@ export function SettingsScreen() {
             ))
         }
       </QueryState>
+      <PluginUpdatesBlock />
       <PluginPathBlock />
       <About />
     </Screen>

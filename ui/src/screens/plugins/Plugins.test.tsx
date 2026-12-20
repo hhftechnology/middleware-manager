@@ -6,25 +6,78 @@ import { findTitle, renderApp } from '@/test/render'
 
 const MODULE = 'github.com/example/geoblock'
 const geoblock = makePlugin({ name: 'geoblock', moduleName: MODULE, status: 'not_loaded', usageCount: 0 })
+const badger = makePlugin({
+  name: 'badger',
+  moduleName: 'github.com/fosrl/badger',
+  version: 'v1.8.0',
+  installedVersion: 'v1.8.0',
+  status: 'configured',
+  usageCount: 0,
+})
+
+/** The card of one plugin in a list of cards. */
+function card(list: HTMLElement, name: string | RegExp): HTMLElement {
+  return within(list).getByRole('listitem', { name })
+}
 
 describe('Installed plugins', () => {
-  it('shows each plugin with whether Traefik loaded it', async () => {
-    renderApp('/plugins/installed', { 'GET /api/plugins': { body: [makePlugin({ usageCount: 1 }), geoblock] } })
+  it('shows each plugin as a card with whether Traefik loaded it', async () => {
+    renderApp('/plugins/installed', {
+      'GET /api/plugins': { body: [makePlugin({ usageCount: 1 }), geoblock] },
+    })
     await findTitle('Plugins')
-    const table = await screen.findByRole('table', { name: 'Installed plugins' })
-    const crowdsec = within(table).getByRole('row', { name: /crowdsec/ })
+    const list = await screen.findByRole('list', { name: 'Installed plugins' })
+    expect(within(list).getAllByRole('listitem')).toHaveLength(2)
+    const crowdsec = card(list, 'crowdsec')
+    expect(within(crowdsec).getByRole('heading', { name: 'crowdsec', level: 3 })).toBeInTheDocument()
     expect(within(crowdsec).getByText('Loaded')).toBeInTheDocument()
     expect(within(crowdsec).getByText('In use')).toBeInTheDocument()
+    expect(within(crowdsec).getByText('Used by 1 middleware')).toBeInTheDocument()
+    expect(within(crowdsec).getByText('v1.4.4')).toBeInTheDocument()
     expect(screen.getByText('Restart Traefik to load new plugins')).toBeInTheDocument()
-    expect(within(table).getByText('Waiting for a Traefik restart')).toBeInTheDocument()
+    expect(within(card(list, 'geoblock')).getByText('Waiting for a Traefik restart')).toBeInTheDocument()
+    expect(within(card(list, 'geoblock')).getByText('No middleware uses it')).toBeInTheDocument()
+  })
+
+  it('lists a plugin added to the static configuration by hand', async () => {
+    renderApp('/plugins/installed', { 'GET /api/plugins': { body: [badger] } })
+    const list = await screen.findByRole('list', { name: 'Installed plugins' })
+    const item = card(list, 'badger')
+    expect(within(item).getByText('github.com/fosrl/badger')).toBeInTheDocument()
+    expect(within(item).getByText('v1.8.0')).toBeInTheDocument()
+    expect(within(item).getByText('In the static configuration')).toBeInTheDocument()
+    expect(screen.queryByText('No plugins installed. Add one from the catalogue.')).not.toBeInTheDocument()
+  })
+
+  it('shows the plugin icon on every installed card, and the catalogue summary', async () => {
+    renderApp('/plugins/installed', {
+      'GET /api/plugins': { body: [badger, geoblock] },
+      'GET /api/plugins/catalogue': {
+        body: [
+          makeCataloguePlugin({
+            id: 'p-badger',
+            displayName: 'Pangolin (Badger)',
+            import: 'github.com/fosrl/badger',
+            summary: 'Middleware auth bouncer for Pangolin',
+          }),
+        ],
+      },
+    })
+    const list = await screen.findByRole('list', { name: 'Installed plugins' })
+    expect(await within(card(list, 'badger')).findByText('Middleware auth bouncer for Pangolin')).toBeInTheDocument()
+    for (const name of ['badger', 'geoblock']) {
+      const logo = within(card(list, name)).getByTestId('plugin-logo')
+      expect(logo.querySelector('svg')).not.toBeNull()
+      expect(logo.querySelector('img')).toBeNull()
+    }
   })
 
   it('says a restart is needed when the data source cannot report what Traefik loaded', async () => {
     renderApp('/plugins/installed', {
       'GET /api/plugins': { body: [makePlugin({ name: 'geoblock', moduleName: MODULE, status: 'configured' })] },
     })
-    const table = await screen.findByRole('table', { name: 'Installed plugins' })
-    expect(within(table).getByText('In the static configuration')).toBeInTheDocument()
+    const list = await screen.findByRole('list', { name: 'Installed plugins' })
+    expect(within(list).getByText('In the static configuration')).toBeInTheDocument()
     expect(screen.getByText('Restart Traefik after a plugin change')).toBeInTheDocument()
     expect(screen.queryByText('Restart Traefik to load new plugins')).not.toBeInTheDocument()
   })
@@ -35,11 +88,38 @@ describe('Installed plugins', () => {
         body: [makePlugin({ name: 'mtlswhitelist', moduleName: 'github.com/example/mtlswhitelist', version: '', installedVersion: undefined, local: true, usageCount: 0 })],
       },
     })
-    const table = await screen.findByRole('table', { name: 'Installed plugins' })
-    const row = within(table).getByRole('row', { name: /mtlswhitelist/ })
-    expect(within(row).getByText('Local plugin')).toBeInTheDocument()
-    expect(within(row).getByText('Local')).toBeInTheDocument()
-    expect(within(row).queryByRole('button', { name: /^Remove / })).not.toBeInTheDocument()
+    const list = await screen.findByRole('list', { name: 'Installed plugins' })
+    const item = card(list, 'mtlswhitelist')
+    expect(within(item).getByText('Local plugin')).toBeInTheDocument()
+    expect(within(item).getByText('Local')).toBeInTheDocument()
+    expect(within(item).queryByRole('button', { name: /^Remove / })).not.toBeInTheDocument()
+  })
+
+  it('says when the static configuration is missing, so an empty list is not read as no plugins', async () => {
+    renderApp('/plugins/installed', {
+      'GET /api/plugins': { body: [] },
+      'GET /api/plugins/configpath': { body: { path: '/etc/traefik/traefik.yml', effectivePath: '/etc/traefik/traefik.yml', status: 'missing' } },
+    })
+    expect(await screen.findByText("Traefik's static configuration is not in reach")).toBeInTheDocument()
+    expect(screen.getByText(/There is no file at \/etc\/traefik\/traefik.yml/)).toBeInTheDocument()
+    expect(screen.getByText('No plugins installed. Add one from the catalogue.')).toBeInTheDocument()
+  })
+
+  it('names the file read in place of a missing one', async () => {
+    renderApp('/plugins/installed', {
+      'GET /api/plugins': { body: [badger] },
+      'GET /api/plugins/configpath': {
+        body: { path: '/etc/traefik/traefik.yml', effectivePath: '/etc/traefik/traefik_config.yml', status: 'discovered' },
+      },
+    })
+    expect(await screen.findByText('Reading /etc/traefik/traefik_config.yml')).toBeInTheDocument()
+  })
+
+  it('says nothing about the file when the configured one is in use', async () => {
+    renderApp('/plugins/installed', { 'GET /api/plugins': { body: [badger] } })
+    await screen.findByRole('list', { name: 'Installed plugins' })
+    expect(screen.queryByText(/static configuration is not in reach/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/^Reading /)).not.toBeInTheDocument()
   })
 
   it('removes a plugin nothing uses', async () => {
@@ -62,22 +142,27 @@ describe('Installed plugins', () => {
 describe('Plugin catalogue', () => {
   const CATALOGUE = '/plugins/catalogue'
 
-  it('installs a plugin from the catalogue', async () => {
+  it('shows plugins as cards and installs one', async () => {
     const { user, server } = renderApp(CATALOGUE, {
       'GET /api/plugins/catalogue': {
-        body: [makeCataloguePlugin(), makeCataloguePlugin({ id: 'p2', displayName: 'Geoblock', isInstalled: true })],
+        body: [makeCataloguePlugin(), makeCataloguePlugin({ id: 'p2', displayName: 'Geoblock', isInstalled: true, stars: 12 })],
       },
       'POST /api/plugins/install': {
         body: { message: 'CrowdSec Bouncer added. Restart Traefik to load it.', moduleName: 'x' },
       },
     })
-    const table = await screen.findByRole('table', { name: 'Plugin catalogue' })
-    expect(within(table).getByRole('link', { name: /CrowdSec Bouncer/ })).toHaveAttribute(
+    const list = await screen.findByRole('list', { name: 'Plugin catalogue' })
+    const crowdsec = card(list, 'CrowdSec Bouncer')
+    expect(within(crowdsec).getByRole('link', { name: /CrowdSec Bouncer/ })).toHaveAttribute(
       'href',
       'https://plugins.traefik.io/plugins/p1/crowdsec-bouncer-traefik-plugin',
     )
-    expect(within(within(table).getByRole('row', { name: /Geoblock/ })).getByText('Installed')).toBeInTheDocument()
-    await user.click(within(table).getByRole('button', { name: 'Install CrowdSec Bouncer' }))
+    expect(within(crowdsec).getByText('Blocks bad IPs with CrowdSec')).toBeInTheDocument()
+    expect(within(crowdsec).getByLabelText('300 stars')).toBeInTheDocument()
+    expect(within(crowdsec).getByText(/by maxlerebourg/)).toBeInTheDocument()
+    expect(within(crowdsec).getByTestId('plugin-logo').querySelector('svg')).not.toBeNull()
+    expect(within(card(list, 'Geoblock')).getByText('Installed')).toBeInTheDocument()
+    await user.click(within(crowdsec).getByRole('button', { name: 'Install CrowdSec Bouncer' }))
     expect(await screen.findByText('CrowdSec Bouncer added. Restart Traefik to load it.')).toBeInTheDocument()
     expect(server.writes()).toEqual([
       {
@@ -86,6 +171,20 @@ describe('Plugin catalogue', () => {
         body: { moduleName: 'github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin', version: 'v1.4.4' },
       },
     ])
+  })
+
+  it('draws the plugin icon in the page, fetching no logo', async () => {
+    renderApp(CATALOGUE, {
+      'GET /api/plugins/catalogue': {
+        body: [makeCataloguePlugin({ id: 'one', displayName: 'One' }), makeCataloguePlugin({ id: 'two', displayName: 'Two' })],
+      },
+    })
+    const list = await screen.findByRole('list', { name: 'Plugin catalogue' })
+    for (const name of ['One', 'Two']) {
+      const logo = within(card(list, name)).getByTestId('plugin-logo')
+      expect(logo.querySelector('svg')).not.toBeNull()
+      expect(logo.querySelector('img')).toBeNull()
+    }
   })
 
   it("offers HHF Technology's mtlswhitelist in place of the original", async () => {
@@ -104,12 +203,10 @@ describe('Plugin catalogue', () => {
       },
       'POST /api/plugins/install': { body: { message: 'added', moduleName: 'github.com/hhftechnology/mtlswhitelist' } },
     })
-    const table = await screen.findByRole('table', { name: 'Plugin catalogue' })
-    expect(within(table).getByText(/Not supported for mutual TLS/)).toBeInTheDocument()
-    expect(within(table).queryByRole('button', { name: 'Install mTLS Whitelist' })).not.toBeInTheDocument()
-    await user.click(
-      within(table).getByRole('button', { name: "Install HHF Technology's build in place of mTLS Whitelist" }),
-    )
+    const list = await screen.findByRole('list', { name: 'Plugin catalogue' })
+    expect(within(list).getByText(/Not supported for mutual TLS/)).toBeInTheDocument()
+    expect(within(list).queryByRole('button', { name: 'Install mTLS Whitelist' })).not.toBeInTheDocument()
+    await user.click(within(list).getByRole('button', { name: "Install HHF Technology's build in place of mTLS Whitelist" }))
     expect(await screen.findByText('added')).toBeInTheDocument()
     expect(server.writes()).toEqual([
       {
@@ -120,16 +217,42 @@ describe('Plugin catalogue', () => {
     ])
   })
 
-  it('searches the catalogue and shows only the most starred until then', async () => {
+  it('pages through the whole catalogue, most starred first', async () => {
     const many = Array.from({ length: 30 }, (_, index) =>
       makeCataloguePlugin({ id: `p${index}`, displayName: `Plugin ${index}`, summary: 'Does things', stars: index }),
     )
     const { user } = renderApp(CATALOGUE, { 'GET /api/plugins/catalogue': { body: many } })
-    expect(await screen.findByText('Showing the 25 most starred of 30. Search to narrow it down.')).toBeInTheDocument()
+    const list = await screen.findByRole('list', { name: 'Plugin catalogue' })
+    expect(within(list).getAllByRole('listitem')).toHaveLength(24)
+    expect(within(list).getAllByRole('listitem')[0]).toHaveAccessibleName('Plugin 29')
+    const pages = screen.getByRole('navigation', { name: 'Catalogue pages' })
+    expect(within(pages).getByText(/1\s*–\s*24 of 30 items/)).toBeInTheDocument()
+    expect(within(pages).getByRole('button', { name: 'Previous page' })).toBeDisabled()
+
+    await user.click(within(pages).getByRole('button', { name: 'Next page' }))
+    const second = within(screen.getByRole('list', { name: 'Plugin catalogue' })).getAllByRole('listitem')
+    expect(second).toHaveLength(6)
+    expect(second[0]).toHaveAccessibleName('Plugin 5')
+    expect(second.at(-1)).toHaveAccessibleName('Plugin 0')
+    expect(within(pages).getByRole('button', { name: 'Next page' })).toBeDisabled()
+
+    await user.click(within(pages).getByRole('button', { name: 'Previous page' }))
+    expect(within(screen.getByRole('list', { name: 'Plugin catalogue' })).getAllByRole('listitem')[0]).toHaveAccessibleName('Plugin 29')
+  })
+
+  it('starts a search on its first page', async () => {
+    const many = Array.from({ length: 30 }, (_, index) =>
+      makeCataloguePlugin({ id: `p${index}`, displayName: `Plugin ${index}`, summary: 'Does things', stars: index }),
+    )
+    const { user } = renderApp(CATALOGUE, { 'GET /api/plugins/catalogue': { body: many } })
+    await screen.findByRole('list', { name: 'Plugin catalogue' })
+    await user.click(screen.getByRole('button', { name: 'Next page' }))
     await user.type(screen.getByRole('textbox', { name: 'Search the catalogue' }), 'Plugin 3')
-    expect(screen.getByRole('link', { name: /Plugin 3/ })).toBeInTheDocument()
+    const list = screen.getByRole('list', { name: 'Plugin catalogue' })
+    expect(within(list).getAllByRole('listitem').map((item) => item.getAttribute('aria-label'))).toEqual(['Plugin 3'])
     await user.type(screen.getByRole('textbox', { name: 'Search the catalogue' }), 'zzz')
     expect(await screen.findByText('No plugin matches that search.')).toBeInTheDocument()
+    expect(screen.queryByRole('navigation', { name: 'Catalogue pages' })).not.toBeInTheDocument()
   })
 
   it('says calmly when the catalogue is out of reach and tries again', async () => {
@@ -139,7 +262,7 @@ describe('Plugin catalogue', () => {
     expect(await screen.findByText('The plugin catalogue is out of reach')).toBeInTheDocument()
     server.set('GET /api/plugins/catalogue', { body: [makeCataloguePlugin()] })
     await user.click(screen.getByRole('button', { name: 'Try again' }))
-    expect(await screen.findByRole('table', { name: 'Plugin catalogue' })).toBeInTheDocument()
+    expect(await screen.findByRole('list', { name: 'Plugin catalogue' })).toBeInTheDocument()
   })
 
   it('shows why an install failed', async () => {
