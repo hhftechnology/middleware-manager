@@ -319,3 +319,47 @@ func TestTheUpdateCheckUsesTheInventorysStaticConfiguration(t *testing.T) {
 		t.Fatalf("inventory = %+v, want badger's static entry kept", inventory)
 	}
 }
+
+// TestThePluginListSendsNoMiddlewareSettings checks the settings of a
+// middleware that uses a plugin, which can hold a credential such as a
+// bouncer key, are not sent with the plugin list.
+func TestThePluginListSendsNoMiddlewareSettings(t *testing.T) {
+	pangolin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"http":{"middlewares":{"crowdsec":{"plugin":{"crowdsec":{"crowdsecLapiKey":"secret-lapi-key"}}}}}}`))
+	}))
+	defer pangolin.Close()
+	h, _ := staticHandler(t, "traefik.yml", map[string]string{"traefik.yml": "experimental:\n  plugins:\n    crowdsec:\n      moduleName: github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin\n      version: v1.4.4\n"})
+	h.pluginFetcher = services.NewPluginFetcher(models.DataSourceConfig{Type: models.PangolinAPI, URL: pangolin.URL + "/api/v1"})
+	rec := call(t, h.GetPlugins, http.MethodGet, "/api/plugins", "", nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /api/plugins = %d: %s", rec.Code, rec.Body)
+	}
+	if !strings.Contains(rec.Body.String(), `"crowdsec"`) {
+		t.Fatalf("the plugin is not listed: %s", rec.Body)
+	}
+	if strings.Contains(rec.Body.String(), "secret-lapi-key") || strings.Contains(rec.Body.String(), `"config"`) {
+		t.Errorf("the plugin list carries the middleware's settings: %s", rec.Body)
+	}
+}
+
+// TestRemoveLeavesAnotherModuleUnderTheSameKey covers a plugin with no entry
+// of its own, as one known only from Traefik's plugins storage: the entry
+// under the key it would get loads another module, and is left alone.
+func TestRemoveLeavesAnotherModuleUnderTheSameKey(t *testing.T) {
+	static := "experimental:\n  plugins:\n    check:\n      moduleName: github.com/team-b/check\n      version: v1.0.0\n"
+	h, dir := staticHandler(t, "traefik.yml", map[string]string{"traefik.yml": static})
+	rec := call(t, h.RemovePlugin, http.MethodDelete, "/api/plugins/remove", `{"moduleName":"github.com/team-a/check"}`, nil)
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("removing team-a's check = %d: %s, want 404", rec.Code, rec.Body)
+	}
+	if written, _ := os.ReadFile(filepath.Join(dir, "traefik.yml")); string(written) != static {
+		t.Errorf("the file changed:\n%s", written)
+	}
+
+	// An entry that names no module is still removed by its key, as before.
+	h2, dir2 := staticHandler(t, "traefik.yml", map[string]string{"traefik.yml": "experimental:\n  plugins:\n    check:\n      version: v1.0.0\n"})
+	wantStatus(t, call(t, h2.RemovePlugin, http.MethodDelete, "/api/plugins/remove", `{"moduleName":"github.com/team-a/check"}`, nil), http.StatusOK)
+	if written, _ := os.ReadFile(filepath.Join(dir2, "traefik.yml")); strings.Contains(string(written), "check") {
+		t.Errorf("an entry with no module was not removed:\n%s", written)
+	}
+}

@@ -62,8 +62,9 @@ type PluginResponse struct {
 	UsageCount int      `json:"usageCount"` // Number of middlewares using this plugin
 	UsedBy     []string `json:"usedBy,omitempty"`
 
-	// Config
-	Config map[string]interface{} `json:"config,omitempty"`
+	// A plugin carries no settings: those belong to each middleware that
+	// uses it, and can hold credentials such as a bouncer key, which the
+	// plugin list has no reason to send.
 }
 
 // PluginInstallRequest represents a request to install a plugin
