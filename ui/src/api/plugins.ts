@@ -35,8 +35,6 @@ export const cataloguePluginSchema = z.object({
   replacedByVersion: z.string().nullish(),
   /** Set on HHF Technology's mtlswhitelist, the build mutual TLS supports. */
   recommended: z.boolean().nullish(),
-  /** Whether the server can serve this plugin's logo from pluginIconPath. */
-  hasIcon: z.boolean().nullish(),
 })
 export type CataloguePlugin = z.infer<typeof cataloguePluginSchema>
 
@@ -60,7 +58,6 @@ export const pluginUpdateSchema = z.object({
   displayName: z.string(),
   catalogueId: z.string(),
   /** Whether the server can serve this plugin's logo. */
-  hasIcon: z.boolean().optional(),
   /** The entry in the static configuration the update changes. */
   pluginKey: z.string().optional(),
   installedVersion: z.string(),
@@ -81,11 +78,6 @@ export const pluginUpdatesSchema = z.object({
   updates: z.array(pluginUpdateSchema).nullable().transform((updates) => updates ?? []),
 })
 export type PluginUpdates = z.infer<typeof pluginUpdatesSchema>
-
-/** Where the server serves a catalogue plugin's logo, from this origin. */
-export function pluginIconPath(catalogueId: string): string {
-  return `/api/plugins/catalogue/${encodeURIComponent(catalogueId)}/icon`
-}
 
 export const pluginsApi = {
   list: () => request('GET', '/api/plugins', z.array(pluginSchema).nullable()).then((r) => r ?? []),

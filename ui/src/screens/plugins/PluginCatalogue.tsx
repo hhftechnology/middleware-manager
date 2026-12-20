@@ -74,7 +74,7 @@ function CatalogueCard({ plugin, onInstall, pending }: CatalogueCardProps) {
     <li aria-label={plugin.displayName} className="flex">
       <Card floating className="justify-between gap-3">
         <div className="flex min-w-0 items-start gap-3">
-          <PluginLogo name={plugin.displayName} catalogueId={plugin.id} hasIcon={plugin.hasIcon} />
+          <PluginLogo />
           <div className="flex min-w-0 flex-1 flex-col">
             <Heading level={3} size="base">
               <Link href={`https://plugins.traefik.io/plugins/${plugin.id}/${plugin.name}`} external>

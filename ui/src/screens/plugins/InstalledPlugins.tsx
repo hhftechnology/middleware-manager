@@ -65,7 +65,7 @@ function InstalledCard({ plugin, entry }: { plugin: Plugin; entry: CataloguePlug
     <li aria-label={plugin.name} className="flex">
       <Card floating className="justify-between gap-3">
         <div className="flex min-w-0 items-start gap-3">
-          <PluginLogo name={entry?.displayName || plugin.name} catalogueId={entry?.id} hasIcon={entry?.hasIcon} />
+          <PluginLogo />
           <div className="flex min-w-0 flex-1 flex-col">
             <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
               <Heading level={3} size="base" truncate>

@@ -3,7 +3,6 @@ package handlers
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -23,7 +22,7 @@ import (
 // fetch per request until the retry interval passes.
 func TestAFailedCatalogueRefreshIsNotRetriedOnEveryRequest(t *testing.T) {
 	var body atomic.Value
-	body.Store(iconCatalogue)
+	body.Store(testCatalogue)
 	var fetches atomic.Int32
 	h, _ := staticHandler(t, "traefik.yml", map[string]string{"traefik.yml": badgerStatic})
 	h.SetCatalogueURL(catalogueServer(t, &body, &fetches).URL)
@@ -48,7 +47,7 @@ func TestAFailedCatalogueRefreshIsNotRetriedOnEveryRequest(t *testing.T) {
 
 	// Once the retry interval passes, the refresh is tried again.
 	h.catalogueCache.retryAt = time.Now().Add(-time.Second)
-	body.Store(iconCatalogue)
+	body.Store(testCatalogue)
 	if _, stale, err := h.catalogue(context.Background()); err != nil || stale || fetches.Load() != 3 {
 		t.Errorf("after the retry interval: stale %v, %v, %d fetches; want a fresh fetch", stale, err, fetches.Load())
 	}
@@ -80,7 +79,7 @@ func TestACatalogueWaitEndsWithTheRequest(t *testing.T) {
 		if slow.Load() {
 			<-release
 		}
-		_, _ = w.Write([]byte(iconCatalogue))
+		_, _ = w.Write([]byte(testCatalogue))
 	}))
 	defer server.Close()
 	defer close(release)
@@ -97,87 +96,6 @@ func TestACatalogueWaitEndsWithTheRequest(t *testing.T) {
 	plugins, stale, err := h.catalogue(ctx)
 	if err != nil || !stale || len(plugins) == 0 {
 		t.Errorf("catalogue() = %d plugins, stale %v, %v; want the last catalogue", len(plugins), stale, err)
-	}
-}
-
-// TestACancelledIconFetchIsNotRemembered checks an icon fetch cut short by
-// the request is tried again on the next one, and that a failure that may
-// pass is remembered only briefly.
-func TestACancelledIconFetchIsNotRemembered(t *testing.T) {
-	h, _ := iconHandler(t)
-	var calls atomic.Int32
-	var mode atomic.Value
-	mode.Store("cancel")
-	original := fetchIcon
-	fetchIcon = func(ctx context.Context, _ string) ([]byte, string, error) {
-		calls.Add(1)
-		switch mode.Load() {
-		case "cancel":
-			return nil, "", context.Canceled
-		case "transient":
-			return nil, "", errors.New("the icon answered with status 503")
-		}
-		return []byte(pngIcon), "image/png", nil
-	}
-	t.Cleanup(func() { fetchIcon = original })
-
-	ctx, cancel := context.WithCancel(context.Background())
-	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/plugins/catalogue/p-badger/icon", nil)
-	req.SetPathValue("id", "p-badger")
-	// The catalogue is read first, so it is in place before the request ends.
-	if _, _, err := h.catalogue(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	cancel()
-	h.GetPluginIcon(httptest.NewRecorder(), req)
-	if _, cached := h.catalogueCache.icons["p-badger"]; cached {
-		t.Fatal("a cancelled fetch was remembered")
-	}
-
-	mode.Store("transient")
-	call(t, h.GetPluginIcon, http.MethodGet, "/api/plugins/catalogue/p-badger/icon", "", params("id", "p-badger"))
-	if icon := h.catalogueCache.icons["p-badger"]; icon.ttl != iconRetry {
-		t.Errorf("a failure that may pass is kept for %v, want %v", icon.ttl, iconRetry)
-	}
-
-	mode.Store("ok")
-	icon := h.catalogueCache.icons["p-badger"]
-	icon.at = time.Now().Add(-iconRetry - time.Second)
-	h.catalogueCache.icons["p-badger"] = icon
-	rec := call(t, h.GetPluginIcon, http.MethodGet, "/api/plugins/catalogue/p-badger/icon", "", params("id", "p-badger"))
-	if rec.Code != http.StatusOK || h.catalogueCache.icons["p-badger"].ttl != iconFresh {
-		t.Errorf("icon after the retry = %d, want the icon, kept for %v", rec.Code, iconFresh)
-	}
-}
-
-// TestACachedIconFollowsTheCatalogue checks an icon kept for one address is
-// not served once the catalogue names another, and that the browser is sent
-// 304 for an icon it already has.
-func TestACachedIconFollowsTheCatalogue(t *testing.T) {
-	h, _ := iconHandler(t)
-	fakeIcons(t, map[string]string{
-		"https://icons.example/badger.png": pngIcon,
-		"https://icons.example/new.png":    pngIcon + "new",
-	})
-	rec := call(t, h.GetPluginIcon, http.MethodGet, "/x", "", params("id", "p-badger"))
-	etag := rec.Header().Get("ETag")
-	if rec.Code != http.StatusOK || etag == "" || rec.Header().Get("Cache-Control") != "private, no-cache" {
-		t.Fatalf("icon = %d etag %q cache %q", rec.Code, etag, rec.Header().Get("Cache-Control"))
-	}
-
-	again := httptest.NewRequest(http.MethodGet, "/x", nil)
-	again.SetPathValue("id", "p-badger")
-	again.Header.Set("If-None-Match", etag)
-	rec304 := httptest.NewRecorder()
-	h.GetPluginIcon(rec304, again)
-	if rec304.Code != http.StatusNotModified {
-		t.Errorf("icon with its ETag = %d, want 304", rec304.Code)
-	}
-
-	h.catalogueCache.plugins[0].IconURL = "https://icons.example/new.png"
-	rec = call(t, h.GetPluginIcon, http.MethodGet, "/x", "", params("id", "p-badger"))
-	if rec.Body.String() != pngIcon+"new" {
-		t.Errorf("icon after the catalogue changed = %q, want the new icon", rec.Body)
 	}
 }
 
@@ -255,7 +173,7 @@ func TestPluginStateDoesNotBringBackARemovedPlugin(t *testing.T) {
 // entry, and that each offered update names the entry it changes.
 func TestUpdatesOfferOnlyEntriesOfTheStaticConfiguration(t *testing.T) {
 	var body atomic.Value
-	body.Store(iconCatalogue)
+	body.Store(testCatalogue)
 	var fetches atomic.Int32
 	h, _ := staticHandler(t, "traefik.yml", nil)
 	h.SetCatalogueURL(catalogueServer(t, &body, &fetches).URL)
@@ -281,7 +199,7 @@ func TestUpdatesOfferOnlyEntriesOfTheStaticConfiguration(t *testing.T) {
 // changes that key alone.
 func TestUpdatesNameTheOutdatedAlias(t *testing.T) {
 	var body atomic.Value
-	body.Store(iconCatalogue)
+	body.Store(testCatalogue)
 	var fetches atomic.Int32
 	static := "experimental:\n  plugins:\n" +
 		"    a:\n      moduleName: github.com/fosrl/badger\n      version: v1.9.0\n" +
@@ -367,5 +285,37 @@ func TestTheUpdateResponseShape(t *testing.T) {
 		if !strings.Contains(string(data), field) {
 			t.Errorf("%s lacks %s", data, field)
 		}
+	}
+}
+
+// TestTheStaticReadSaysWhetherTheFileWasThere checks the read that lists the
+// static configuration's plugins also tells a missing file from an empty one,
+// so a file gone between the status and the read is not taken as read.
+func TestTheStaticReadSaysWhetherTheFileWasThere(t *testing.T) {
+	h, dir := staticHandler(t, "traefik.yml", map[string]string{"traefik.yml": "entryPoints: {}\n"})
+	plugins, found, err := h.readStaticPlugins()
+	if err != nil || !found || len(plugins) != 0 {
+		t.Errorf("empty file: plugins %v, found %v, err %v; want none, found", plugins, found, err)
+	}
+	if err := os.Remove(filepath.Join(dir, "traefik.yml")); err != nil {
+		t.Fatal(err)
+	}
+	plugins, found, err = h.readStaticPlugins()
+	if err != nil || found || len(plugins) != 0 {
+		t.Errorf("missing file: plugins %v, found %v, err %v; want none, not found", plugins, found, err)
+	}
+	if inventory := h.knownPlugins(context.Background()); inventory.staticRead || inventory.static != nil {
+		t.Errorf("inventory without the file = %+v, want it not read", inventory)
+	}
+}
+
+// TestTheUpdateCheckUsesTheInventorysStaticConfiguration checks the update
+// check judges entries by the static configuration the inventory was read
+// from, not by a second read that could find the file changed or gone.
+func TestTheUpdateCheckUsesTheInventorysStaticConfiguration(t *testing.T) {
+	h, _ := staticHandler(t, "traefik.yml", map[string]string{"traefik.yml": badgerStatic})
+	inventory := h.knownPlugins(context.Background())
+	if !inventory.staticRead || inventory.static["badger"] == nil {
+		t.Fatalf("inventory = %+v, want badger's static entry kept", inventory)
 	}
 }

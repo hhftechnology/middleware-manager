@@ -26,11 +26,12 @@ function UpdateRow({ update }: { update: PluginUpdate }) {
     <li aria-label={update.name} className="flex flex-col gap-2">
       <ChangeError error={apply.error} />
       <div className="flex flex-wrap items-center gap-3">
-        <PluginLogo name={update.displayName || update.name} catalogueId={update.catalogueId} hasIcon={update.hasIcon} />
+        <PluginLogo />
         <div className="flex min-w-0 flex-1 flex-col">
           <Text weight="semibold">{update.displayName || update.name}</Text>
           <Text size="sm" color="subtle" mono className="truncate">
-            {update.moduleName}
+            {/* The key tells apart two entries that load the same module. */}
+            {update.pluginKey ?? update.name} · {update.moduleName}
           </Text>
         </div>
         <Text size="sm" mono>

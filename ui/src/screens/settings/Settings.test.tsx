@@ -235,7 +235,6 @@ describe('Settings', () => {
       moduleName: 'github.com/fosrl/badger',
       displayName: 'Pangolin (Badger)',
       catalogueId: 'p-badger',
-      hasIcon: true,
       pluginKey: 'badger',
       installedVersion: 'v1.8.0',
       latestVersion: 'v1.9.0',
@@ -251,7 +250,7 @@ describe('Settings', () => {
     const row = within(list).getByRole('listitem', { name: 'badger' })
     expect(within(row).getByText('Pangolin (Badger)')).toBeInTheDocument()
     expect(within(row).getByText('v1.8.0 to v1.9.0')).toBeInTheDocument()
-    expect(within(row).getByTestId('plugin-logo').querySelector('img')).toHaveAttribute('src', '/api/plugins/catalogue/p-badger/icon')
+    expect(within(row).getByTestId('plugin-logo').querySelector('svg')).not.toBeNull()
 
     server.set('GET /api/plugins/updates', { body: { checked: true, updates: [] } })
     await user.click(within(row).getByRole('button', { name: 'Update badger to v1.9.0' }))
@@ -312,6 +311,7 @@ describe('Settings', () => {
       },
       'POST /api/plugins/install': { status: 409, body: { message: "The plugin 'b' changed to v1.9.0 since the update was offered, so it was not updated. Check the updates again." } },
     })
+    expect(await screen.findByText('b · github.com/fosrl/badger')).toBeInTheDocument()
     await user.click(await screen.findByRole('button', { name: 'Update b to v1.9.0' }))
     expect(await screen.findByText(/changed to v1.9.0 since the update was offered/)).toBeInTheDocument()
     expect(server.writes()).toEqual([
@@ -334,8 +334,6 @@ describe('Settings', () => {
       'POST /api/plugins/install': { status: 500, body: { message: 'The static configuration is read only' } },
     })
     const button = await screen.findByRole('button', { name: 'Update badger to v2' })
-    // No icon to serve, so no logo is asked for.
-    expect(within(screen.getByRole('listitem', { name: 'badger' })).getByTestId('plugin-logo').querySelector('img')).toBeNull()
     await user.click(button)
     expect(await screen.findByText('The static configuration is read only')).toBeInTheDocument()
   })
