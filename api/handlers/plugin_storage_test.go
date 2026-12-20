@@ -64,11 +64,11 @@ func TestPluginStateConfirmsTheStaticConfiguration(t *testing.T) {
 // is not replaced by what Traefik recorded at its last start.
 func TestMergePluginStateKeepsALiveStatus(t *testing.T) {
 	plugins := []models.PluginResponse{{Name: "badger", ModuleName: "github.com/fosrl/badger", Status: "enabled", InstalledVersion: "v1.8.0"}}
-	got := mergePluginState(plugins, map[string]string{"github.com/fosrl/badger": "v1.8.0"})
+	got := mergePluginState(plugins, map[string]string{"github.com/fosrl/badger": "v1.8.0"}, true)
 	if len(got) != 1 || got[0].Status != "enabled" || !got[0].IsInstalled {
 		t.Errorf("merged = %+v, want badger kept enabled", got)
 	}
-	if got := mergePluginState(plugins, nil); len(got) != 1 {
+	if got := mergePluginState(plugins, nil, true); len(got) != 1 {
 		t.Errorf("an empty state changed the list: %+v", got)
 	}
 }

@@ -153,7 +153,7 @@ test('a plugin update from the catalogue is listed and applied', async ({ page }
 
     await badger.getByRole('button', { name: 'Update badger to v1.9.0' }).click()
     await confirmed(page, 'Plugin github.com/fosrl/badger configured. A Traefik restart is required to load the plugin.')
-    await expect(page.getByText('Every installed plugin is on the latest version in the catalogue.')).toBeVisible()
+    await expect(page.getByText(/The catalogue has no newer version of the plugins/)).toBeVisible()
 
     const plugins = (await (await page.request.get('/api/plugins')).json()) as { name: string; installedVersion?: string }[]
     expect(plugins.find((plugin) => plugin.name === 'badger')?.installedVersion).toBe('v1.9.0')

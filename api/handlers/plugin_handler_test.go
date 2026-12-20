@@ -443,7 +443,7 @@ func TestPluginHandlerListsLocalPluginsInNameOrder(t *testing.T) {
 					t.Fatalf("getLocalInstalledPlugins() error = %v", err)
 				}
 				api := []models.PluginResponse{{Name: "zulu", Status: "enabled"}}
-				return pluginNames(handler.mergeWithLocalConfig(api, local))
+				return pluginNames(handler.mergeWithLocalConfig(api, local, nil))
 			},
 			want: append([]string{"zulu"}, sorted...),
 		},

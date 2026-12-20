@@ -67,20 +67,42 @@ func (h *PluginHandler) readPluginState() (map[string]string, error) {
 // mergePluginState adds what Traefik set up at its last start to plugins. A
 // plugin already listed under the same module is marked installed, and, when
 // only the static configuration knew of it, as set up by Traefik in the
-// version Traefik recorded. A plugin listed nowhere else is added: it was
-// installed by hand in a static configuration this container cannot read.
-func mergePluginState(plugins []models.PluginResponse, state map[string]string) []models.PluginResponse {
+// version Traefik recorded. A plugin a middleware names only by its key, with
+// no module known, is matched on that key, so it is not listed twice.
+//
+// A plugin listed nowhere else is added only when appendUnlisted is set,
+// which the caller does when the static configuration could not be read:
+// then the state is the only record of a plugin installed by hand. With the
+// static configuration read, it is the list, as Traefik keeps its state file
+// unchanged after the last plugin is removed from it.
+func mergePluginState(plugins []models.PluginResponse, state map[string]string, appendUnlisted bool) []models.PluginResponse {
 	if len(state) == 0 {
 		return plugins
 	}
 	byModule := make(map[string]int, len(plugins))
+	// unresolved holds plugins whose module is only their own key, as a
+	// middleware reports them, by that key.
+	unresolved := make(map[string]int, len(plugins))
 	for i, plugin := range plugins {
-		byModule[strings.ToLower(moduleOf(plugin.ModuleName))] = i
+		module := strings.ToLower(moduleOf(plugin.ModuleName))
+		byModule[module] = i
+		if !strings.Contains(module, "/") {
+			unresolved[strings.ToLower(plugin.Name)] = i
+		}
 	}
 	for _, module := range slices.Sorted(maps.Keys(state)) {
 		version := state[module]
-		if i, listed := byModule[strings.ToLower(moduleOf(module))]; listed {
-			plugin := &plugins[i]
+		key := strings.ToLower(moduleOf(module))
+		i, listed := byModule[key]
+		if !listed {
+			if j, byKey := unresolved[getPluginKey(module)]; byKey {
+				i, listed = j, true
+				plugins[i].ModuleName = module
+				delete(unresolved, getPluginKey(module))
+			}
+		}
+		if listed {
+			plugin := plugins[i]
 			plugin.IsInstalled = true
 			// Traefik's word on what it loaded beats the static file's on
 			// what it should load, but not a source that reports it live.
@@ -90,6 +112,14 @@ func mergePluginState(plugins []models.PluginResponse, state map[string]string) 
 			if plugin.InstalledVersion == "" {
 				plugin.InstalledVersion = version
 			}
+			if plugin.Version == "" {
+				plugin.Version = version
+			}
+			plugins[i] = plugin
+			byModule[key] = i
+			continue
+		}
+		if !appendUnlisted {
 			continue
 		}
 		name := getPluginKey(module)
@@ -106,7 +136,7 @@ func mergePluginState(plugins []models.PluginResponse, state map[string]string) 
 			IsInstalled:      true,
 			UsedBy:           []string{},
 		})
-		byModule[strings.ToLower(moduleOf(module))] = len(plugins) - 1
+		byModule[key] = len(plugins) - 1
 	}
 	return plugins
 }

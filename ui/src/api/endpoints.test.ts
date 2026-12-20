@@ -291,6 +291,15 @@ const cases: Case[] = [
     want: change,
   },
   {
+    name: 'update',
+    call: () => pluginsApi.update('github.com/x/y', 'v2', 'y', 'v1'),
+    method: 'POST',
+    path: '/api/plugins/install',
+    sent: { moduleName: 'github.com/x/y', version: 'v2', pluginKey: 'y', fromVersion: 'v1' },
+    answer: { body: change },
+    want: change,
+  },
+  {
     name: 'uninstall',
     call: () => pluginsApi.remove('github.com/x/y'),
     method: 'DELETE',

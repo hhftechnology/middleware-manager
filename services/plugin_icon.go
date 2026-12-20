@@ -38,12 +38,38 @@ func PluginIconURL(raw string) (string, bool) {
 	return u.String(), true
 }
 
+// ErrIconMissing says the icon address answered, but with nothing that can be
+// shown: not found, not an image, or too large. Asking again soon would get
+// the same answer, so a caller may remember it for long. Any other error,
+// such as a timeout or a server error, may pass.
+var ErrIconMissing = errors.New("the plugin has no icon that can be shown")
+
+// iconClient is the shared client with every redirect held to https too, so
+// an icon host cannot send the fetch on over plain http.
+func iconClient(base *http.Client) *http.Client {
+	client := *base
+	next := base.CheckRedirect
+	client.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if req.URL.Scheme != "https" {
+			return fmt.Errorf("the icon redirect to %s was not followed: icons are fetched over https only", req.URL.Hostname())
+		}
+		if next != nil {
+			return next(req, via)
+		}
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return nil
+	}
+	return &client
+}
+
 // FetchPluginIcon fetches a catalogue icon and returns it with the image type
 // it is served as. The type is read from the bytes, not from the upstream's
 // header, except for SVG, which has no signature and is recognised by its
 // root element.
 func FetchPluginIcon(ctx context.Context, rawURL string) ([]byte, string, error) {
-	return fetchPluginIcon(ctx, GetHTTPClient(), rawURL)
+	return fetchPluginIcon(ctx, iconClient(GetHTTPClient()), rawURL)
 }
 
 func fetchPluginIcon(ctx context.Context, client *http.Client, rawURL string) ([]byte, string, error) {
@@ -63,7 +89,10 @@ func fetchPluginIcon(ctx context.Context, client *http.Client, rawURL string) ([
 		return nil, "", fmt.Errorf("failed to fetch the icon: %w", err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
+	switch {
+	case resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone:
+		return nil, "", fmt.Errorf("%w: the icon answered with status %d", ErrIconMissing, resp.StatusCode)
+	case resp.StatusCode != http.StatusOK:
 		return nil, "", fmt.Errorf("the icon answered with status %d", resp.StatusCode)
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxPluginIconSize+1))
@@ -71,11 +100,11 @@ func fetchPluginIcon(ctx context.Context, client *http.Client, rawURL string) ([
 		return nil, "", fmt.Errorf("failed to read the icon: %w", err)
 	}
 	if len(data) > MaxPluginIconSize {
-		return nil, "", fmt.Errorf("the icon is larger than %d bytes", MaxPluginIconSize)
+		return nil, "", fmt.Errorf("%w: the icon is larger than %d bytes", ErrIconMissing, MaxPluginIconSize)
 	}
 	contentType := IconType(data)
 	if contentType == "" {
-		return nil, "", errors.New("the icon is not an image")
+		return nil, "", fmt.Errorf("%w: the icon is not an image", ErrIconMissing)
 	}
 	return data, contentType, nil
 }
@@ -97,38 +126,44 @@ func IconType(data []byte) string {
 }
 
 // isSVG reports whether data is an SVG document: an svg root element, after
-// an optional XML declaration, doctype and comments.
+// an optional XML declaration, doctype, processing instructions and
+// comments. The markup before the root is skipped a token at a time, so an
+// "<svg" inside a comment is not taken for the root, and the root's name must
+// be svg itself, not a name that only starts with it.
 func isSVG(data []byte) bool {
-	head := bytes.ToLower(bytes.TrimSpace(data))
-	if len(head) > 4096 {
-		head = head[:4096]
+	rest := bytes.ToLower(data)
+	if len(rest) > 4096 {
+		rest = rest[:4096]
 	}
-	if bytes.Contains(head, []byte("<html")) || bytes.Contains(head, []byte("<script")) && !bytes.Contains(head, []byte("<svg")) {
-		return false
-	}
-	idx := bytes.Index(head, []byte("<svg"))
-	if idx < 0 {
-		return false
-	}
-	prefix := head[:idx]
-	// Only a declaration, a doctype or comments may come before the root.
-	for len(bytes.TrimSpace(prefix)) > 0 {
-		prefix = bytes.TrimSpace(prefix)
-		var end int
+	for {
+		rest = bytes.TrimLeft(rest, " \t\r\n\ufeff")
+		var end []byte
 		switch {
-		case bytes.HasPrefix(prefix, []byte("<?xml")):
-			end = bytes.Index(prefix, []byte("?>")) + 2
-		case bytes.HasPrefix(prefix, []byte("<!--")):
-			end = bytes.Index(prefix, []byte("-->")) + 3
-		case bytes.HasPrefix(prefix, []byte("<!doctype")):
-			end = bytes.IndexByte(prefix, '>') + 1
+		case bytes.HasPrefix(rest, []byte("<?")):
+			end = []byte("?>")
+		case bytes.HasPrefix(rest, []byte("<!--")):
+			end = []byte("-->")
+		case bytes.HasPrefix(rest, []byte("<!doctype")):
+			end = []byte(">")
 		default:
+			return isSVGRoot(rest)
+		}
+		i := bytes.Index(rest, end)
+		if i < 0 {
 			return false
 		}
-		if end <= 1 {
-			return false
-		}
-		prefix = prefix[end:]
+		rest = rest[i+len(end):]
 	}
-	return true
+}
+
+// isSVGRoot reports whether markup opens with an svg element.
+func isSVGRoot(markup []byte) bool {
+	if !bytes.HasPrefix(markup, []byte("<svg")) || len(markup) == len("<svg") {
+		return false
+	}
+	switch markup[len("<svg")] {
+	case ' ', '\t', '\r', '\n', '>', '/':
+		return true
+	}
+	return false
 }

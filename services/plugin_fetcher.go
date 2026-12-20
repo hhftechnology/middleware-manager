@@ -78,10 +78,13 @@ func (f *PluginFetcher) fetchPluginsInternal(ctx context.Context) ([]models.Plug
 		return nil, fmt.Errorf("failed to fetch middlewares for plugin detection: %w", err)
 	}
 
-	// Get overview for plugin status
-	overview, err := f.fetchOverview(ctx)
-	if err != nil {
-		slog.Debug("traefik overview not read; plugin load status is left unknown", slog.String("error", err.Error()))
+	// Get overview for plugin status. Only Traefik has one to ask.
+	var overview *models.TraefikPluginOverview
+	if f.ReportsLoaded() {
+		overview, err = f.fetchOverview(ctx)
+		if err != nil {
+			slog.Debug("traefik overview not read; plugin load status is left unknown", slog.String("error", err.Error()))
+		}
 	}
 
 	// Build plugin responses from middleware data
