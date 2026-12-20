@@ -248,7 +248,6 @@ func (f *PluginFetcher) buildPluginResponses(middlewares []models.TraefikMiddlew
 				IsInstalled: true,
 				UsageCount:  0,
 				UsedBy:      []string{},
-				Config:      mw.Config,
 			}
 			pluginMap[pluginName] = plugin
 		}
