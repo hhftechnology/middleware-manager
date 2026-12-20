@@ -83,23 +83,6 @@ export function pageOf<T>(items: T[], page: number, size: number): T[] {
   return items.slice((current - 1) * size, current * size)
 }
 
-function words(text: string): string[] {
-  return text.split(/[^\p{L}\p{N}]+/u).filter(Boolean)
-}
-
-/** Up to two letters for a plugin with no logo: "Header transformation" is HT, "geoblock" is G. */
-export function pluginInitials(name: string): string {
-  let parts = words(name)
-  // One word in camel case, such as rewriteBody, reads as two.
-  if (parts.length === 1) parts = words(name.replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2'))
-  const initials = parts
-    .slice(0, 2)
-    .map((word) => word[0] ?? '')
-    .join('')
-    .toUpperCase()
-  return initials || '?'
-}
-
 /** The module a plugin is fetched by, without a version some sources append, for matching. */
 function moduleKey(moduleName: string): string {
   return (moduleName.split('@')[0] ?? '').toLowerCase()

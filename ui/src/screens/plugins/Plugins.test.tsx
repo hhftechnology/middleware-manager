@@ -1,4 +1,4 @@
-import { fireEvent, screen, within } from '@testing-library/react'
+import { screen, within } from '@testing-library/react'
 import { describe, expect, it } from 'vitest'
 
 import { makeCataloguePlugin, makePlugin } from '@/test/fixtures'
@@ -49,7 +49,7 @@ describe('Installed plugins', () => {
     expect(screen.queryByText('No plugins installed. Add one from the catalogue.')).not.toBeInTheDocument()
   })
 
-  it('shows the catalogue logo and summary on an installed plugin, and initials without one', async () => {
+  it('shows the plugin icon on every installed card, and the catalogue summary', async () => {
     renderApp('/plugins/installed', {
       'GET /api/plugins': { body: [badger, geoblock] },
       'GET /api/plugins/catalogue': {
@@ -59,31 +59,17 @@ describe('Installed plugins', () => {
             displayName: 'Pangolin (Badger)',
             import: 'github.com/fosrl/badger',
             summary: 'Middleware auth bouncer for Pangolin',
-            hasIcon: true,
           }),
         ],
       },
     })
     const list = await screen.findByRole('list', { name: 'Installed plugins' })
     expect(await within(card(list, 'badger')).findByText('Middleware auth bouncer for Pangolin')).toBeInTheDocument()
-    const logo = within(card(list, 'badger')).getByTestId('plugin-logo')
-    expect(logo.querySelector('img')).toHaveAttribute('src', '/api/plugins/catalogue/p-badger/icon')
-    expect(within(card(list, 'geoblock')).getByTestId('plugin-logo')).toHaveTextContent('G')
-  })
-
-  it('draws initials when a logo does not load', async () => {
-    renderApp('/plugins/installed', {
-      'GET /api/plugins': { body: [badger] },
-      'GET /api/plugins/catalogue': {
-        body: [makeCataloguePlugin({ id: 'p-badger', displayName: 'Pangolin (Badger)', import: 'github.com/fosrl/badger', hasIcon: true })],
-      },
-    })
-    const list = await screen.findByRole('list', { name: 'Installed plugins' })
-    const logo = within(card(list, 'badger')).getByTestId('plugin-logo')
-    const image = await within(logo).findByRole('presentation', { hidden: true })
-    fireEvent.error(image)
-    expect(logo).toHaveTextContent('PB')
-    expect(logo.querySelector('img')).toBeNull()
+    for (const name of ['badger', 'geoblock']) {
+      const logo = within(card(list, name)).getByTestId('plugin-logo')
+      expect(logo.querySelector('svg')).not.toBeNull()
+      expect(logo.querySelector('img')).toBeNull()
+    }
   })
 
   it('says a restart is needed when the data source cannot report what Traefik loaded', async () => {
@@ -174,7 +160,7 @@ describe('Plugin catalogue', () => {
     expect(within(crowdsec).getByText('Blocks bad IPs with CrowdSec')).toBeInTheDocument()
     expect(within(crowdsec).getByLabelText('300 stars')).toBeInTheDocument()
     expect(within(crowdsec).getByText(/by maxlerebourg/)).toBeInTheDocument()
-    expect(within(crowdsec).getByTestId('plugin-logo')).toHaveTextContent('CB')
+    expect(within(crowdsec).getByTestId('plugin-logo').querySelector('svg')).not.toBeNull()
     expect(within(card(list, 'Geoblock')).getByText('Installed')).toBeInTheDocument()
     await user.click(within(crowdsec).getByRole('button', { name: 'Install CrowdSec Bouncer' }))
     expect(await screen.findByText('CrowdSec Bouncer added. Restart Traefik to load it.')).toBeInTheDocument()
@@ -187,18 +173,18 @@ describe('Plugin catalogue', () => {
     ])
   })
 
-  it('loads a logo from this server only for a plugin that has one', async () => {
+  it('draws the plugin icon in the page, fetching no logo', async () => {
     renderApp(CATALOGUE, {
       'GET /api/plugins/catalogue': {
-        body: [makeCataloguePlugin({ id: 'with', displayName: 'With Logo', hasIcon: true }), makeCataloguePlugin({ id: 'without', displayName: 'Without Logo' })],
+        body: [makeCataloguePlugin({ id: 'one', displayName: 'One' }), makeCataloguePlugin({ id: 'two', displayName: 'Two' })],
       },
     })
     const list = await screen.findByRole('list', { name: 'Plugin catalogue' })
-    expect(within(card(list, 'With Logo')).getByTestId('plugin-logo').querySelector('img')).toHaveAttribute(
-      'src',
-      '/api/plugins/catalogue/with/icon',
-    )
-    expect(within(card(list, 'Without Logo')).getByTestId('plugin-logo').querySelector('img')).toBeNull()
+    for (const name of ['One', 'Two']) {
+      const logo = within(card(list, name)).getByTestId('plugin-logo')
+      expect(logo.querySelector('svg')).not.toBeNull()
+      expect(logo.querySelector('img')).toBeNull()
+    }
   })
 
   it("offers HHF Technology's mtlswhitelist in place of the original", async () => {

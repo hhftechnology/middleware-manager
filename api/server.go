@@ -287,7 +287,6 @@ func (s *Server) setupRoutes(uiPath, providerToken string) {
 	// Plugin Hub Routes - fetches plugins from Traefik API
 	s.handle(http.MethodGet, "/api/plugins", s.pluginHandler.GetPlugins)
 	s.handle(http.MethodGet, "/api/plugins/catalogue", s.pluginHandler.GetPluginCatalogue) // Fetch from plugins.traefik.io
-	s.handle(http.MethodGet, "/api/plugins/catalogue/{id}/icon", s.pluginHandler.GetPluginIcon)
 	s.handle(http.MethodGet, "/api/plugins/updates", s.pluginHandler.GetPluginUpdates)
 	s.handle(http.MethodGet, "/api/plugins/{name}/usage", s.pluginHandler.GetPluginUsage)
 	s.handle(http.MethodPost, "/api/plugins/install", s.pluginHandler.InstallPlugin)

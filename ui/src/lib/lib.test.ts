@@ -14,7 +14,6 @@ import {
   installedPlugins,
   matchesCatalogue,
   pageOf,
-  pluginInitials,
   pluginState,
   restartNotice,
   searchCatalogue,
@@ -238,21 +237,6 @@ describe('plugins', () => {
     const items = Array.from({ length: 10 }, (_, index) => index + 1)
     expect(pageOf(items, page, size)).toEqual(want)
     expect(pageOf([], page, size)).toEqual([])
-  })
-
-  it.each([
-    ['Header transformation', 'HT'],
-    ['geoblock', 'G'],
-    ['Coraza WAF', 'CW'],
-    ['Real IP from Cloudflare Proxy/Tunnel', 'RI'],
-    ['crowdsec-bouncer-traefik-plugin', 'CB'],
-    ['rewriteBody', 'RB'],
-    ['CrowdSec Bouncer', 'CB'],
-    ['Pangolin (Badger)', 'PB'],
-    ['', '?'],
-    ['---', '?'],
-  ])('takes the initials of %s', (name, want) => {
-    expect(pluginInitials(name)).toBe(want)
   })
 
   it('finds the catalogue entry for an installed plugin by its module', () => {

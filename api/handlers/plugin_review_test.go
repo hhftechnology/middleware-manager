@@ -3,7 +3,6 @@ package handlers
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -23,7 +22,7 @@ import (
 // fetch per request until the retry interval passes.
 func TestAFailedCatalogueRefreshIsNotRetriedOnEveryRequest(t *testing.T) {
 	var body atomic.Value
-	body.Store(iconCatalogue)
+	body.Store(testCatalogue)
 	var fetches atomic.Int32
 	h, _ := staticHandler(t, "traefik.yml", map[string]string{"traefik.yml": badgerStatic})
 	h.SetCatalogueURL(catalogueServer(t, &body, &fetches).URL)
@@ -48,7 +47,7 @@ func TestAFailedCatalogueRefreshIsNotRetriedOnEveryRequest(t *testing.T) {
 
 	// Once the retry interval passes, the refresh is tried again.
 	h.catalogueCache.retryAt = time.Now().Add(-time.Second)
-	body.Store(iconCatalogue)
+	body.Store(testCatalogue)
 	if _, stale, err := h.catalogue(context.Background()); err != nil || stale || fetches.Load() != 3 {
 		t.Errorf("after the retry interval: stale %v, %v, %d fetches; want a fresh fetch", stale, err, fetches.Load())
 	}
@@ -80,7 +79,7 @@ func TestACatalogueWaitEndsWithTheRequest(t *testing.T) {
 		if slow.Load() {
 			<-release
 		}
-		_, _ = w.Write([]byte(iconCatalogue))
+		_, _ = w.Write([]byte(testCatalogue))
 	}))
 	defer server.Close()
 	defer close(release)
@@ -97,90 +96,6 @@ func TestACatalogueWaitEndsWithTheRequest(t *testing.T) {
 	plugins, stale, err := h.catalogue(ctx)
 	if err != nil || !stale || len(plugins) == 0 {
 		t.Errorf("catalogue() = %d plugins, stale %v, %v; want the last catalogue", len(plugins), stale, err)
-	}
-}
-
-// TestACancelledIconFetchIsNotRemembered checks an icon fetch cut short by
-// the request is tried again on the next one, and that a failure that may
-// pass is remembered only briefly.
-func TestACancelledIconFetchIsNotRemembered(t *testing.T) {
-	h, _ := iconHandler(t)
-	var calls atomic.Int32
-	var mode atomic.Value
-	mode.Store("cancel")
-	original := fetchIcon
-	fetchIcon = func(ctx context.Context, _ string) ([]byte, string, error) {
-		calls.Add(1)
-		switch mode.Load() {
-		case "cancel":
-			return nil, "", context.Canceled
-		case "transient":
-			return nil, "", errors.New("the icon answered with status 503")
-		}
-		return []byte(pngIcon), "image/png", nil
-	}
-	t.Cleanup(func() { fetchIcon = original })
-
-	ctx, cancel := context.WithCancel(context.Background())
-	req := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/plugins/catalogue/p-badger/icon", nil)
-	req.SetPathValue("id", "p-badger")
-	// The catalogue is read first, so it is in place before the request ends.
-	if _, _, err := h.catalogue(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	cancel()
-	h.GetPluginIcon(httptest.NewRecorder(), req)
-	if _, cached := h.catalogueCache.icons["p-badger"]; cached {
-		t.Fatal("a cancelled fetch was remembered")
-	}
-
-	mode.Store("transient")
-	call(t, h.GetPluginIcon, http.MethodGet, "/api/plugins/catalogue/p-badger/icon", "", params("id", "p-badger"))
-	if icon := h.catalogueCache.icons["p-badger"]; icon.ttl != iconRetry {
-		t.Errorf("a failure that may pass is kept for %v, want %v", icon.ttl, iconRetry)
-	}
-
-	mode.Store("ok")
-	icon := h.catalogueCache.icons["p-badger"]
-	icon.at = time.Now().Add(-iconRetry - time.Second)
-	h.catalogueCache.icons["p-badger"] = icon
-	rec := call(t, h.GetPluginIcon, http.MethodGet, "/api/plugins/catalogue/p-badger/icon", "", params("id", "p-badger"))
-	if rec.Code != http.StatusOK || h.catalogueCache.icons["p-badger"].ttl != iconFresh {
-		t.Errorf("icon after the retry = %d, want the icon, kept for %v", rec.Code, iconFresh)
-	}
-}
-
-// TestACachedIconFollowsTheCatalogue checks an icon kept for one address is
-// not served once the catalogue names another, and that the browser is sent
-// 304 for an icon it already has.
-func TestACachedIconFollowsTheCatalogue(t *testing.T) {
-	h, _ := iconHandler(t)
-	fakeIcons(t, map[string]string{
-		"https://icons.example/badger.png": pngIcon,
-		"https://icons.example/new.png":    pngIcon + "new",
-	})
-	rec := call(t, h.GetPluginIcon, http.MethodGet, "/x", "", params("id", "p-badger"))
-	etag := rec.Header().Get("ETag")
-	if rec.Code != http.StatusOK || etag == "" || rec.Header().Get("Cache-Control") != "private, no-cache" {
-		t.Fatalf("icon = %d etag %q cache %q", rec.Code, etag, rec.Header().Get("Cache-Control"))
-	}
-
-	again := httptest.NewRequest(http.MethodGet, "/x", nil)
-	again.SetPathValue("id", "p-badger")
-	again.Header.Set("If-None-Match", etag)
-	rec304 := httptest.NewRecorder()
-	h.GetPluginIcon(rec304, again)
-	if rec304.Code != http.StatusNotModified {
-		t.Errorf("icon with its ETag = %d, want 304", rec304.Code)
-	}
-	if csp := rec304.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "sandbox") {
-		t.Errorf("304 policy = %q, want the icon's sandbox: the browser takes it over the cached one", csp)
-	}
-
-	h.catalogueCache.plugins[0].IconURL = "https://icons.example/new.png"
-	rec = call(t, h.GetPluginIcon, http.MethodGet, "/x", "", params("id", "p-badger"))
-	if rec.Body.String() != pngIcon+"new" {
-		t.Errorf("icon after the catalogue changed = %q, want the new icon", rec.Body)
 	}
 }
 
@@ -258,7 +173,7 @@ func TestPluginStateDoesNotBringBackARemovedPlugin(t *testing.T) {
 // entry, and that each offered update names the entry it changes.
 func TestUpdatesOfferOnlyEntriesOfTheStaticConfiguration(t *testing.T) {
 	var body atomic.Value
-	body.Store(iconCatalogue)
+	body.Store(testCatalogue)
 	var fetches atomic.Int32
 	h, _ := staticHandler(t, "traefik.yml", nil)
 	h.SetCatalogueURL(catalogueServer(t, &body, &fetches).URL)
@@ -284,7 +199,7 @@ func TestUpdatesOfferOnlyEntriesOfTheStaticConfiguration(t *testing.T) {
 // changes that key alone.
 func TestUpdatesNameTheOutdatedAlias(t *testing.T) {
 	var body atomic.Value
-	body.Store(iconCatalogue)
+	body.Store(testCatalogue)
 	var fetches atomic.Int32
 	static := "experimental:\n  plugins:\n" +
 		"    a:\n      moduleName: github.com/fosrl/badger\n      version: v1.9.0\n" +
