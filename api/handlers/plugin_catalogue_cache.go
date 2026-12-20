@@ -220,14 +220,16 @@ func writeIcon(w http.ResponseWriter, r *http.Request, icon cachedIcon) {
 	// is the one it has.
 	h.Set("Cache-Control", "private, no-cache")
 	h.Set("ETag", etag)
+	// Opened on its own, an SVG is a document. Sandboxed with nothing
+	// allowed, it can draw but not run a script or reach anything. A 304
+	// carries the policy too: the browser takes its headers over the
+	// cached ones, and would otherwise get the application's policy.
+	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
 	if r.Header.Get("If-None-Match") == etag {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
 	h.Set("Content-Type", icon.contentType)
-	// Opened on its own, an SVG is a document. Sandboxed with nothing
-	// allowed, it can draw but not run a script or reach anything.
-	h.Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
 	h.Set("Content-Disposition", "inline")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(icon.data)
@@ -318,7 +320,10 @@ func (h *PluginHandler) GetPluginUpdates(w http.ResponseWriter, r *http.Request)
 	h.reads.Succeeded("catalogue")
 	response.Checked, response.Stale = true, stale
 
-	static, _ := h.getLocalInstalledPlugins()
+	// The entries checked are the ones the inventory was built from, so a
+	// file that changes or goes away mid-check cannot empty the list while
+	// the response still says it is complete.
+	static := inventory.static
 	byModule := make(map[string]services.CataloguePlugin, len(catalogue))
 	for _, entry := range catalogue {
 		byModule[strings.ToLower(moduleOf(entry.Import))] = entry

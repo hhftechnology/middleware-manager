@@ -30,7 +30,8 @@ function UpdateRow({ update }: { update: PluginUpdate }) {
         <div className="flex min-w-0 flex-1 flex-col">
           <Text weight="semibold">{update.displayName || update.name}</Text>
           <Text size="sm" color="subtle" mono className="truncate">
-            {update.moduleName}
+            {/* The key tells apart two entries that load the same module. */}
+            {update.pluginKey ?? update.name} · {update.moduleName}
           </Text>
         </div>
         <Text size="sm" mono>

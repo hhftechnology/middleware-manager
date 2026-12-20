@@ -312,6 +312,7 @@ describe('Settings', () => {
       },
       'POST /api/plugins/install': { status: 409, body: { message: "The plugin 'b' changed to v1.9.0 since the update was offered, so it was not updated. Check the updates again." } },
     })
+    expect(await screen.findByText('b · github.com/fosrl/badger')).toBeInTheDocument()
     await user.click(await screen.findByRole('button', { name: 'Update b to v1.9.0' }))
     expect(await screen.findByText(/changed to v1.9.0 since the update was offered/)).toBeInTheDocument()
     expect(server.writes()).toEqual([

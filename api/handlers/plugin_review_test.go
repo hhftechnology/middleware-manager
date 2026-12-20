@@ -173,6 +173,9 @@ func TestACachedIconFollowsTheCatalogue(t *testing.T) {
 	if rec304.Code != http.StatusNotModified {
 		t.Errorf("icon with its ETag = %d, want 304", rec304.Code)
 	}
+	if csp := rec304.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "sandbox") {
+		t.Errorf("304 policy = %q, want the icon's sandbox: the browser takes it over the cached one", csp)
+	}
 
 	h.catalogueCache.plugins[0].IconURL = "https://icons.example/new.png"
 	rec = call(t, h.GetPluginIcon, http.MethodGet, "/x", "", params("id", "p-badger"))
@@ -367,5 +370,37 @@ func TestTheUpdateResponseShape(t *testing.T) {
 		if !strings.Contains(string(data), field) {
 			t.Errorf("%s lacks %s", data, field)
 		}
+	}
+}
+
+// TestTheStaticReadSaysWhetherTheFileWasThere checks the read that lists the
+// static configuration's plugins also tells a missing file from an empty one,
+// so a file gone between the status and the read is not taken as read.
+func TestTheStaticReadSaysWhetherTheFileWasThere(t *testing.T) {
+	h, dir := staticHandler(t, "traefik.yml", map[string]string{"traefik.yml": "entryPoints: {}\n"})
+	plugins, found, err := h.readStaticPlugins()
+	if err != nil || !found || len(plugins) != 0 {
+		t.Errorf("empty file: plugins %v, found %v, err %v; want none, found", plugins, found, err)
+	}
+	if err := os.Remove(filepath.Join(dir, "traefik.yml")); err != nil {
+		t.Fatal(err)
+	}
+	plugins, found, err = h.readStaticPlugins()
+	if err != nil || found || len(plugins) != 0 {
+		t.Errorf("missing file: plugins %v, found %v, err %v; want none, not found", plugins, found, err)
+	}
+	if inventory := h.knownPlugins(context.Background()); inventory.staticRead || inventory.static != nil {
+		t.Errorf("inventory without the file = %+v, want it not read", inventory)
+	}
+}
+
+// TestTheUpdateCheckUsesTheInventorysStaticConfiguration checks the update
+// check judges entries by the static configuration the inventory was read
+// from, not by a second read that could find the file changed or gone.
+func TestTheUpdateCheckUsesTheInventorysStaticConfiguration(t *testing.T) {
+	h, _ := staticHandler(t, "traefik.yml", map[string]string{"traefik.yml": badgerStatic})
+	inventory := h.knownPlugins(context.Background())
+	if !inventory.staticRead || inventory.static["badger"] == nil {
+		t.Fatalf("inventory = %+v, want badger's static entry kept", inventory)
 	}
 }

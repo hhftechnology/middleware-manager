@@ -160,6 +160,9 @@ type pluginInventory struct {
 	// staticRead is whether the static configuration was found and read. A
 	// list made without it can miss every plugin added there by hand.
 	staticRead bool
+	// static is the plugins section of the static configuration as read,
+	// nil when it could not be read.
+	static map[string]map[string]interface{}
 }
 
 // knownPlugins is every plugin the active source reports, marked with what
@@ -190,16 +193,20 @@ func (h *PluginHandler) knownPlugins(ctx context.Context) pluginInventory {
 	} else {
 		h.reads.Succeeded("static-file")
 	}
-	staticFile := staticState.Status == staticFound || staticState.Status == staticDiscovered
 
 	inventory := pluginInventory{}
-	localPlugins, err := h.getLocalInstalledPlugins()
+	// Whether the file was there comes from the same read as its plugins:
+	// one removed after the status above was taken reads as missing here.
+	localPlugins, found, err := h.readStaticPlugins()
 	if err != nil {
 		slog.Log(ctx, h.reads.Failed("static", err), "the Traefik static configuration could not be read, so installed plugins are not marked; check the static configuration path in the plugins screen", "error", err)
 	} else {
 		h.reads.Succeeded("static")
 		plugins = h.mergeWithLocalConfig(plugins, localPlugins, fetcher)
-		inventory.staticRead = staticFile
+		inventory.staticRead = found
+		if found {
+			inventory.static = localPlugins
+		}
 	}
 
 	state, err := h.readPluginState()
@@ -332,10 +339,18 @@ func (h *PluginHandler) mergeWithLocalConfig(apiPlugins []models.PluginResponse,
 
 // getLocalInstalledPlugins reads the Traefik static config and returns installed plugins
 func (h *PluginHandler) getLocalInstalledPlugins() (map[string]map[string]interface{}, error) {
+	plugins, _, err := h.readStaticPlugins()
+	return plugins, err
+}
+
+// readStaticPlugins is getLocalInstalledPlugins, and whether the file was
+// there to read. A missing file is no error and lists no plugins, so found
+// is what tells an empty file apart from no file.
+func (h *PluginHandler) readStaticPlugins() (map[string]map[string]interface{}, bool, error) {
 	h.staticMu.Lock()
 	defer h.staticMu.Unlock()
 	if h.TraefikStaticConfigPath == "" {
-		return nil, errors.New("static configuration path for Traefik is not set")
+		return nil, false, errors.New("static configuration path for Traefik is not set")
 	}
 
 	cleanPath := h.staticPath()
@@ -343,9 +358,9 @@ func (h *PluginHandler) getLocalInstalledPlugins() (map[string]map[string]interf
 	config, err := h.readTraefikStaticConfig(cleanPath)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return make(map[string]map[string]interface{}), nil
+			return make(map[string]map[string]interface{}), false, nil
 		}
-		return nil, fmt.Errorf("reading traefik static config: %w", err)
+		return nil, false, fmt.Errorf("reading traefik static config: %w", err)
 	}
 
 	installedPlugins := make(map[string]map[string]interface{})
@@ -378,7 +393,7 @@ func (h *PluginHandler) getLocalInstalledPlugins() (map[string]map[string]interf
 		}
 	}
 
-	return installedPlugins, nil
+	return installedPlugins, true, nil
 }
 
 // localPluginMarker flags an entry read from experimental.localPlugins. It is
