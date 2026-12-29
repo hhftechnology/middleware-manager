@@ -127,6 +127,10 @@ type ConfigProxy struct {
 	// Pangolin's own mutual TLS, kept with the cache like warnings.
 	pangolinMTLS []string
 
+	// now, when set by a test, is the proxy's clock: it decides what the
+	// cache still covers and whether a Traefik read still counts.
+	now func() time.Time
+
 	// notices and builds keep a problem that every build runs into from
 	// being written to the log on every Traefik poll.
 	notices logging.Notices
@@ -181,9 +185,28 @@ func (cp *ConfigProxy) GetMergedConfig(ctx context.Context) (*ProxiedTraefikConf
 // a new one otherwise. When the upstream cannot be fetched it returns the last
 // configuration built, if there is one, with stale set and the error.
 func (cp *ConfigProxy) mergedConfig(ctx context.Context) (config *ProxiedTraefikConfig, stale bool, err error) {
+	return cp.buildConfig(ctx, false)
+}
+
+// clock is the time the proxy goes by.
+func (cp *ConfigProxy) clock() time.Time {
+	if cp.now != nil {
+		return cp.now()
+	}
+	return time.Now()
+}
+
+// afterMerge, when set by a test, runs once a build has merged and before it
+// is published, where the time a Traefik read counts for can run out.
+var afterMerge func()
+
+// buildConfig is mergedConfig. retried says this is the build made again
+// because the one before it left a middleware out on a Traefik read that
+// stopped counting before it could be published.
+func (cp *ConfigProxy) buildConfig(ctx context.Context, retried bool) (config *ProxiedTraefikConfig, stale bool, err error) {
 	// Try to use cached config
 	cp.cacheMutex.RLock()
-	if cp.cache != nil && time.Now().Before(cp.cacheExpiry) {
+	if cp.cache != nil && cp.clock().Before(cp.cacheExpiry) {
 		defer cp.cacheMutex.RUnlock()
 		return cp.cache, false, nil
 	}
@@ -210,7 +233,7 @@ func (cp *ConfigProxy) mergedConfig(ctx context.Context) (config *ProxiedTraefik
 		// merged again, so those routers get their own copies back and
 		// nothing else changes.
 		rebuilt := (*ProxiedTraefikConfig)(nil)
-		if lastGood.omissionsExpired(time.Now()) && len(lastGood.upstream) > 0 {
+		if lastGood.omissionsExpired(cp.clock()) && len(lastGood.upstream) > 0 {
 			rebuilt, _ = cp.decodePangolinConfig(lastGood.upstream)
 		}
 		if rebuilt == nil {
@@ -247,12 +270,23 @@ func (cp *ConfigProxy) mergedConfig(ctx context.Context) (config *ProxiedTraefik
 		config.verbatim = config.upstream
 	}
 
+	if afterMerge != nil {
+		afterMerge()
+	}
+	// A middleware this build left out rests on a Traefik read that has
+	// stopped counting while it was built: build it once more, so the answer
+	// does not leave it out on a read that no longer counts.
+	if !retried && baseErr == nil && config.omissionsExpired(cp.clock()) {
+		cp.notices.EndPass()
+		return cp.buildConfig(ctx, true)
+	}
+
 	// A response is itself a publication: Traefik can apply it even if we
 	// never cache it. Do not answer with a superseded policy generation.
 	cp.cacheMutex.Lock()
 	if build <= cp.published || generation != cp.generation {
 		var replacement *ProxiedTraefikConfig
-		if cp.cacheGeneration == cp.generation && time.Now().Before(cp.cacheExpiry) {
+		if cp.cacheGeneration == cp.generation && cp.clock().Before(cp.cacheExpiry) {
 			replacement = cp.cache
 		}
 		cp.cacheMutex.Unlock()
@@ -264,7 +298,7 @@ func (cp *ConfigProxy) mergedConfig(ctx context.Context) (config *ProxiedTraefik
 	}
 	cp.cache = config
 	cp.cacheGeneration = generation
-	cp.cacheExpiry = time.Now().Add(cp.cacheDuration)
+	cp.cacheExpiry = cp.clock().Add(cp.cacheDuration)
 	if !config.omitUntil.IsZero() && config.omitUntil.Before(cp.cacheExpiry) {
 		cp.cacheExpiry = config.omitUntil
 	}
@@ -293,7 +327,7 @@ func (cp *ConfigProxy) InvalidateCache() {
 	cp.cacheMutex.Lock()
 	defer cp.cacheMutex.Unlock()
 	cp.generation++
-	cp.cacheExpiry = time.Now().Add(-1 * time.Second) // Expire immediately
+	cp.cacheExpiry = cp.clock().Add(-1 * time.Second) // Expire immediately
 }
 
 // baseConfig returns the configuration the middleware-manager additions are

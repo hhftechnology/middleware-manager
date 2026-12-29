@@ -56,17 +56,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Removing a plugin that has no entry of its own in the static configuration, such as one known only from Traefik's plugins storage, no longer deletes another module's entry that sits under the same key.
 - A router coming back from maintenance keeps its saved TLS domains and TCP settings. Reactivating it wrote Pangolin's values, and Pangolin supplies neither, so they were blanked. TLS domains are taken from the data source only when it reads them (the Traefik API); TCP settings are only changed by hand.
 - A router is never matched by host to a browser gateway resource whose own router is gone (maintenance), nor to a host one of whose routers was held back as ambiguous. Either could put a resource's middlewares or custom service on a router it does not name.
-- Traefik's lists are read page by page (Traefik answers 100 entries a page), so an entry point middleware listed after the first 100 no longer reads as missing with a false warning that every router on the entry point is off, and with the Traefik API as the data source, routers after the first 100 are found as resources.
+- Traefik's lists are read page by page (Traefik answers 100 entries a page), so an entry point middleware listed after the first 100 no longer reads as missing with a false warning that every router on the entry point is off, and with the Traefik API as the data source, routers after the first 100 are found as resources and get their standalone copies.
 - An entry point's `@file` middleware that Traefik reports as working is not reported as missing for want of a file provider in a static file, which may be an old copy.
 - A chain warning about a middleware an entry point may add says it may run twice, not that it does, until Traefik confirms the entry point adds it.
-- "Add to the other routers" on a browser gateway goes ahead when one of the routers already gets the middleware from its entry point, instead of reporting that the gateway changed.
+- "Add to the other routers" on a browser gateway goes ahead when one of the routers already gets the middleware from its entry point, instead of reporting that the gateway changed. A gateway preview reports a router that has the middleware as `already_assigned` even when its entry point adds it too.
 - Middleware counts include middlewares from other providers, such as `crowdsec@file`, on every router as well as on the gateway.
 - A middleware from another provider is only assigned under a name the removal routes take (at most 128 characters of letters, digits, `.`, `_`, `-` and `@`), so it can always be removed again.
 - A bulk assignment skips a middleware id that does not exist before checking for an entry point repeat, so that id cannot refuse the others.
 - A router listed without entry points is stored with none, not as on `websecure`, so the API does not refuse, as already added by `websecure`, a middleware the proxy keeps.
 - A change's success message no longer waits for the proxy status to refresh, which can wait on Traefik or Pangolin.
 - The Resources list says when a protection is on only some of a gateway's routers, such as `Secure headers (1 of 3 routers)`.
-- A middleware left off a router because its entry point adds it is left off only while the Traefik read that confirmed it counts (two minutes): the configuration cache ends then, and while Pangolin cannot be read, its last answer is merged again so the router gets its own copy back.
+- A middleware left off a router because its entry point adds it is left off only while the Traefik read that confirmed it counts (two minutes): the configuration cache ends then, a build during which that read stops counting is made again before it is answered with, and while Pangolin cannot be read, its last answer is merged again so the router gets its own copy back.
 - After the Traefik address changes, what the previous Traefik said its entry points add no longer counts until the new one is read.
 ### Security
 

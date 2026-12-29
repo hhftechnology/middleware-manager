@@ -36,8 +36,10 @@ func (f *TraefikFetcher) GetTraefikMiddlewares(ctx context.Context) ([]models.Tr
 // It reads Traefik directly rather than through the cache FetchFullData keeps,
 // because the copy has to be of the router as it is now: a rule or a
 // middleware changed since the last fetch would otherwise be served stale.
+// Every page is read, as resource discovery reads them, so a resource found
+// past Traefik's first 100 routers has a router to copy.
 func (f *TraefikFetcher) RunningHTTPRouters(ctx context.Context) ([]map[string]interface{}, error) {
-	body, err := f.fetch(ctx, strings.TrimSuffix(f.config.URL, "/")+"/api/http/routers")
+	body, err := f.fetchAllPages(ctx, strings.TrimSuffix(f.config.URL, "/")+"/api/http/routers")
 	if err != nil {
 		return nil, fmt.Errorf("failed to read the running routers from the Traefik API: %w", err)
 	}

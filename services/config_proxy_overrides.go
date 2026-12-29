@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"sort"
 	"strings"
-	"time"
 
 	"github.com/hhftechnology/middleware-manager/internal/logging"
 	"github.com/hhftechnology/middleware-manager/models"
@@ -350,7 +349,7 @@ func (cp *ConfigProxy) dropEntrypointDuplicates(config *ProxiedTraefikConfig, st
 	if len(added) == 0 {
 		return assigned
 	}
-	now := time.Now()
+	now := cp.clock()
 	kept := assigned[:0:0]
 	for _, entry := range assigned {
 		ref := QualifyRef(entry.Name, "http")

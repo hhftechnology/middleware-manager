@@ -287,11 +287,14 @@ func omissionSetup(t *testing.T, fail *atomic.Bool) *ConfigProxy {
 
 // CodeRabbit on PR 145: leaving a router's own copy out rests on a Traefik
 // read that counts for two minutes. A cached build must not outlive it, and
-// the last good build kept while the upstream is down must not either.
+// the last good build kept while the upstream is down must not either. The
+// proxy's clock is the test's, so nothing here hangs on how fast it runs.
 func TestALeftOutMiddlewareDoesNotOutliveItsConfirmation(t *testing.T) {
 	var fail atomic.Bool
 	cp := omissionSetup(t, &fail)
-	readAt := time.Now().Add(-EntrypointFreshFor + 300*time.Millisecond)
+	readAt := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	clock := readAt.Add(time.Minute)
+	cp.now = func() time.Time { return clock }
 	cp.SetEntrypointSource(func() *EntrypointSnapshot {
 		s := entrypointSnapshot()
 		s.ReadAt = readAt
@@ -308,13 +311,19 @@ func TestALeftOutMiddlewareDoesNotOutliveItsConfirmation(t *testing.T) {
 	if got := served(); slices.Contains(got, "crowdsec@file") {
 		t.Fatalf("confirmed repeat served: %v", got)
 	}
+	// Near the end of the read's two minutes, the cache ends with it.
+	clock = readAt.Add(EntrypointFreshFor - time.Second)
+	cp.InvalidateCache()
+	if got := served(); slices.Contains(got, "crowdsec@file") {
+		t.Fatalf("confirmed repeat served: %v", got)
+	}
 	cp.cacheMutex.RLock()
 	expiry := cp.cacheExpiry
 	cp.cacheMutex.RUnlock()
 	if deadline := readAt.Add(EntrypointFreshFor); expiry.After(deadline) {
 		t.Fatalf("cache lasts until %v, past the confirmation's end %v", expiry, deadline)
 	}
-	time.Sleep(400 * time.Millisecond)
+	clock = readAt.Add(EntrypointFreshFor + time.Second)
 	fail.Store(true)
 	if got := served(); !slices.Contains(got, "crowdsec@file") {
 		t.Fatalf("with the upstream down and the confirmation over, router-1 = %v, want its own crowdsec@file back", got)
