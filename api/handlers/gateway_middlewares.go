@@ -109,11 +109,17 @@ func (t gatewayTarget) remove(tx *sql.Tx, resourceID string) error {
 }
 
 // validExternalName reports whether name is one Traefik middleware from
-// another provider: "name@provider", with no separator the stored list format
-// uses (",", ":") and no space.
+// another provider, "name@provider", that the removal routes also take: no
+// longer than a path parameter and only the characters one may hold.
 func validExternalName(name string) bool {
 	local, provider, found := strings.Cut(name, "@")
-	return found && local != "" && provider != "" && !strings.ContainsAny(name, " ,:\t\n") && !strings.Contains(provider, "@")
+	return found && local != "" && provider != "" && !strings.Contains(provider, "@") && removableName(name)
+}
+
+// removableName reports whether a removal route, which takes the name as a
+// path parameter (validParam), would accept it.
+func removableName(name string) bool {
+	return len(name) <= maxParamLength && isParamSafe(name) && name != "." && name != ".."
 }
 
 // revisionOf fingerprints a gateway change as previewed.
