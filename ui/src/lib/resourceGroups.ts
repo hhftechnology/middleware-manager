@@ -32,7 +32,8 @@ export function gatewayRoleLabel(role: string): string {
   return ROLES.find((item) => item.role === role)?.label ?? ''
 }
 
-function roleOrder(role: string): number {
+/** Where a router of this role is listed; an unknown role goes last. */
+export function roleOrder(role: string): number {
   const index = ROLES.findIndex((item) => item.role === role)
   return index === -1 ? ROLES.length : index
 }

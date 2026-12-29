@@ -24,6 +24,7 @@ import {
   gatewayIdOf,
   gatewayMiddlewares,
   gatewayRoleLabel,
+  roleOrder,
   logicalResources,
   type GatewayMiddleware,
 } from '@/lib/resourceGroups'
@@ -33,7 +34,9 @@ import { DEFAULT_PRIORITY } from './AttachedMiddlewares'
 
 /** "Gateway page and SSH connection", for the routers a change names. */
 export function routerList(routers: readonly { role: string }[]): string {
-  const names = routers.map((router) => gatewayRoleLabel(router.role) || 'another router')
+  const names = routers
+    .toSorted((a, b) => roleOrder(a.role) - roleOrder(b.role))
+    .map((router) => gatewayRoleLabel(router.role) || 'another router')
   if (names.length <= 1) return names.join('')
   return `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`
 }
