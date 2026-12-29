@@ -338,9 +338,11 @@ func (cp *ConfigProxy) buildConfig(ctx context.Context, reuse *baseCopy) (config
 	}
 
 	// A response is itself a publication: Traefik can apply it even if we
-	// never cache it. Do not answer with a superseded policy generation.
+	// never cache it. Do not answer with a superseded policy generation, nor
+	// with a middleware left out on a Traefik read that has stopped counting,
+	// as one made again can be: it is made once only.
 	cp.cacheMutex.Lock()
-	if build <= cp.published || generation != cp.generation {
+	if build <= cp.published || generation != cp.generation || config.omissionsExpired(cp.clock()) {
 		var replacement *ProxiedTraefikConfig
 		if cp.cacheGeneration == cp.generation && cp.clock().Before(cp.cacheExpiry) {
 			replacement = cp.cache
