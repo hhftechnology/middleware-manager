@@ -114,6 +114,12 @@ func (s *mergeState) add(section map[string]interface{}, kind, name, resourceID 
 	return true
 }
 
+// isOurs reports whether this merge added the middleware name.
+func (s *mergeState) isOurs(name string) bool {
+	_, ours := s.ours[name]
+	return ours
+}
+
 // isRefused reports whether name was left out because the upstream owns it.
 func (s *mergeState) isRefused(name string) bool {
 	_, refused := s.refused[name]

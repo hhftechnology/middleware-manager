@@ -24,6 +24,7 @@ func TestConfigProxyServesManagerMiddlewaresAnEntrypointNames(t *testing.T) {
 		`INSERT INTO middlewares (id, name, type, config) VALUES ('inner', 'Inner', 'headers', '{"customRequestHeaders":{"X-Edge":"1"}}')`,
 		`INSERT INTO middlewares (id, name, type, config) VALUES ('taken', 'Taken', 'headers', '{"customRequestHeaders":{"X-Mine":"1"}}')`,
 		`INSERT INTO middlewares (id, name, type, config) VALUES ('unused', 'Unused', 'headers', '{}')`,
+		`INSERT INTO middlewares (id, name, type, config) VALUES ('7bca43905c566cee', 'lab-edge', 'headers', '{"customResponseHeaders":{"X-Lab-Edge":"1"}}')`,
 	} {
 		if _, err := db.Exec(statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
@@ -48,6 +49,8 @@ func TestConfigProxyServesManagerMiddlewaresAnEntrypointNames(t *testing.T) {
 		return &EntrypointSnapshot{Source: EntrypointSourceTraefikAPI, ReadAt: time.Now(), Entrypoints: []EntrypointInfo{
 			{Name: "websecure", Middlewares: []EntrypointMiddleware{
 				{Ref: "edge@http", Status: "missing"}, {Ref: "taken@http", Status: "enabled"}, {Ref: "crowdsec@file", Status: "enabled"},
+				// Named as the person named it, not by its id: seen in the lab.
+				{Ref: "lab-edge@http", Status: "missing"},
 			}},
 		}}
 	})
@@ -61,6 +64,12 @@ func TestConfigProxyServesManagerMiddlewaresAnEntrypointNames(t *testing.T) {
 		if !slices.Contains(names, want) {
 			t.Errorf("served middlewares = %v, want %s defined", names, want)
 		}
+	}
+	if !slices.Contains(names, "7bca43905c566cee") {
+		t.Errorf("served middlewares = %v, want the middleware an entry point names by its name defined", names)
+	}
+	if got := served.chainReferences(t, "lab-edge"); !slices.Equal(got, []string{"7bca43905c566cee"}) {
+		t.Errorf("lab-edge = %v, want a chain to the middleware's own name", got)
 	}
 	if slices.Contains(names, "unused") {
 		t.Errorf("an unassigned middleware no entry point names was served: %v", names)

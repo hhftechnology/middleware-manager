@@ -194,11 +194,25 @@ func (cp *ConfigProxy) applyMiddlewares(config *ProxiedTraefikConfig, state *mer
 	if err != nil {
 		return err
 	}
+	// An entry point may name one by the name a person gave it rather than
+	// the name it is served under (its id). That name is served as a chain of
+	// the one middleware, unless another provider's object already has it.
+	aliases := map[string]string{}
 	if len(entrypointNames) > 0 {
 		allowedIDs = maps.Clone(allowedIDs)
+		byObjectName := make(map[string]string, len(records))
 		for _, rec := range records {
-			if _, named := entrypointNames[rec.ObjectName]; named {
-				allowedIDs[rec.ID] = struct{}{}
+			byObjectName[rec.ObjectName] = rec.ID
+		}
+		for name := range entrypointNames {
+			objectName, found := index[name]
+			id, ours := byObjectName[objectName]
+			if !found || !ours {
+				continue
+			}
+			allowedIDs[id] = struct{}{}
+			if name != objectName {
+				aliases[name] = objectName
 			}
 		}
 	}
@@ -222,6 +236,15 @@ func (cp *ConfigProxy) applyMiddlewares(config *ProxiedTraefikConfig, state *mer
 
 		slog.Debug("added a middleware to the configuration", slog.String("middleware", rec.Name),
 			slog.String("id", rec.ID), slog.String("type", rec.Type), slog.String("object", rec.ObjectName))
+	}
+
+	for _, alias := range slices.Sorted(maps.Keys(aliases)) {
+		target := aliases[alias]
+		if _, served := config.HTTP.Middlewares[target]; !served || !state.isOurs(target) {
+			continue
+		}
+		state.add(config.HTTP.Middlewares, objectKindMiddleware, alias, "",
+			map[string]interface{}{"chain": map[string]interface{}{"middlewares": []interface{}{target}}})
 	}
 
 	return nil
