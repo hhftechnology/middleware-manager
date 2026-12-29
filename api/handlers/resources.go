@@ -10,11 +10,15 @@ import (
 
 	"github.com/hhftechnology/middleware-manager/internal/httpjson"
 	"github.com/hhftechnology/middleware-manager/models"
+	"github.com/hhftechnology/middleware-manager/services"
 )
 
 // ResourceHandler handles resource-related requests
 type ResourceHandler struct {
 	DB *sql.DB
+	// Entrypoints, when set, says which middlewares Traefik's entry points
+	// already add, so assigning the very same one again is refused.
+	Entrypoints func() *services.EntrypointSnapshot
 }
 
 // NewResourceHandler creates a new resource handler

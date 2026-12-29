@@ -46,6 +46,16 @@ func (h *TraefikHandler) getFetcher() (*services.TraefikFetcher, error) {
 	return services.NewTraefikFetcher(config), nil
 }
 
+// Fetcher returns a fetcher for Traefik's API, or nil when the data source
+// settings cannot be read.
+func (h *TraefikHandler) Fetcher() *services.TraefikFetcher {
+	fetcher, err := h.getFetcher()
+	if err != nil {
+		return nil
+	}
+	return fetcher
+}
+
 // GetOverview returns the Traefik overview
 func (h *TraefikHandler) GetOverview(w http.ResponseWriter, r *http.Request) {
 	fetcher, err := h.getFetcher()

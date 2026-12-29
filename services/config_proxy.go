@@ -93,6 +93,9 @@ type ConfigProxy struct {
 	// fileConfig is true when the file writer also declares this service's
 	// middlewares on Traefik's file provider, so "<name>@file" resolves.
 	fileConfig bool
+	// entrypoints, when set, says which middlewares Traefik's entry points
+	// already add, so a router is not served a second copy of one.
+	entrypoints func() *EntrypointSnapshot
 
 	// Caching
 	cache         *ProxiedTraefikConfig
@@ -466,6 +469,12 @@ func (cp *ConfigProxy) pruneEmptySections(config *ProxiedTraefikConfig) {
 // It is set once, before the proxy serves its first request.
 func (cp *ConfigProxy) SetFileConfigEnabled(enabled bool) {
 	cp.fileConfig = enabled
+}
+
+// SetEntrypointSource tells the proxy where to read the middlewares Traefik's
+// entry points add. Call it before the proxy serves its first request.
+func (cp *ConfigProxy) SetEntrypointSource(source func() *EntrypointSnapshot) {
+	cp.entrypoints = source
 }
 
 // sameAsUpstream reports whether the merged configuration says exactly what

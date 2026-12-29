@@ -12,6 +12,9 @@ import (
 // ProxyHandler handles the config proxy endpoint for Traefik
 type ProxyHandler struct {
 	ConfigProxy *services.ConfigProxy
+	// Entrypoints, when set, says which middlewares Traefik's entry points
+	// add; the status reports them and any problem with them.
+	Entrypoints func() *services.EntrypointSnapshot
 }
 
 // NewProxyHandler creates a new proxy handler
@@ -109,5 +112,29 @@ func (h *ProxyHandler) GetProxyStatus(w http.ResponseWriter, r *http.Request) {
 		"message":       "Config proxy is operational",
 		"warnings":      warnings,
 		"pangolin_mtls": pangolinMTLS,
+		"entrypoints":   entrypointStatus(h.Entrypoints),
 	})
+}
+
+// entrypointStatus is the entry point part of the status: where it was read,
+// the middlewares each entry point adds and what is wrong with them. Lists are
+// never null.
+func entrypointStatus(source func() *services.EntrypointSnapshot) map[string]interface{} {
+	snapshot := &services.EntrypointSnapshot{Source: services.EntrypointSourceNone}
+	if source != nil {
+		snapshot = source()
+	}
+	entrypoints := snapshot.Entrypoints
+	if entrypoints == nil {
+		entrypoints = []services.EntrypointInfo{}
+	}
+	problems := snapshot.Problems
+	if problems == nil {
+		problems = []services.EntrypointProblem{}
+	}
+	status := map[string]interface{}{"source": snapshot.Source, "entrypoints": entrypoints, "problems": problems}
+	if !snapshot.ReadAt.IsZero() {
+		status["read_at"] = snapshot.ReadAt
+	}
+	return status
 }

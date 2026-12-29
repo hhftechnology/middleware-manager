@@ -98,6 +98,7 @@ func (cp *ConfigProxy) applyResourceOverrides(config *ProxiedTraefikConfig, stat
 			allAssigned = append(allAssigned, assignedMiddleware{Name: ext.Name, Priority: ext.Priority, External: true})
 		}
 		sortAssigned(allAssigned)
+		allAssigned = cp.dropEntrypointDuplicates(config, state, resource, routerKey, router, allAssigned)
 
 		// Add all assigned middlewares (internal by ID, external by name)
 		for _, entry := range allAssigned {
@@ -315,4 +316,63 @@ func sortAssigned(list []assignedMiddleware) {
 		}
 		return a.Name < b.Name
 	})
+}
+
+// dropEntrypointDuplicates leaves out a middleware the router's entry point
+// already adds, because Traefik would run it twice, and warns about one of the
+// same kind, which runs as well. Nothing is left out when it is not known what
+// the entry points add.
+func (cp *ConfigProxy) dropEntrypointDuplicates(config *ProxiedTraefikConfig, state *mergeState, resource *resourceData,
+	routerKey string, router map[string]interface{}, assigned []assignedMiddleware) []assignedMiddleware {
+	if cp.entrypoints == nil {
+		return assigned
+	}
+	snapshot := cp.entrypoints()
+	added := snapshot.Middlewares(routerEntrypoints(router))
+	if len(added) == 0 {
+		return assigned
+	}
+	kept := assigned[:0:0]
+	for _, entry := range assigned {
+		ref := QualifyRef(entry.Name, "http")
+		kind := snapshot.KindOf(ref)
+		if !entry.External {
+			if definition, ok := config.HTTP.Middlewares[entry.Name].(map[string]interface{}); ok {
+				kind = MiddlewareKind(definition)
+			}
+		}
+		duplicate := false
+		for _, mw := range added {
+			switch {
+			case mw.Ref == ref:
+				duplicate = true
+				state.warn(ProxyWarning{ResourceID: resource.ID, Router: routerKey, Middleware: ref, Code: EntrypointDuplicate,
+					Message: fmt.Sprintf("The entry point already adds %s to every router on it, so it is not added to this router a second time.", ref)})
+			case kind != "" && mw.Kind == kind:
+				state.warn(ProxyWarning{ResourceID: resource.ID, Router: routerKey, Middleware: ref, Code: EntrypointSameKind,
+					Message: fmt.Sprintf("The entry point already adds %s, of the same kind as %s, so both run on this router. "+
+						"Remove one unless running both is what you want.", mw.Ref, ref)})
+			}
+		}
+		if !duplicate {
+			kept = append(kept, entry)
+		}
+	}
+	return kept
+}
+
+// routerEntrypoints returns a router's entry points as strings.
+func routerEntrypoints(router map[string]interface{}) []string {
+	var out []string
+	switch list := router["entryPoints"].(type) {
+	case []interface{}:
+		for _, item := range list {
+			if name, ok := item.(string); ok {
+				out = append(out, name)
+			}
+		}
+	case []string:
+		out = append(out, list...)
+	}
+	return out
 }
