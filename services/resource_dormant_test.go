@@ -288,3 +288,48 @@ func TestGatewayMaintenanceCyclesDoNotPileUpRows(t *testing.T) {
 		}
 	}
 }
+
+// Seen once in CI: the watcher made a returning router's resource active
+// between the proxy's read of the active and of the disabled resources, so
+// that build had it in neither list and served the gateway page without its
+// rate limit. Both are now one read, so a watcher pass landing between them
+// changes nothing that build sees.
+func TestConfigProxyReadsActiveAndDisabledResourcesTogether(t *testing.T) {
+	db := newTestDB(t)
+	_, normal := pangolinFixture(t, "pangolin-1.28.3-20-resources.json")
+	_, maintenance := pangolinFixture(t, "pangolin-1.28.3-gateway17-maintenance.json")
+	rw := &ResourceWatcher{db: db, fetcher: normal}
+	if err := rw.checkResources(); err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{
+		`INSERT INTO middlewares (id, name, type, config) VALUES ('rate-limit', 'Rate Limit', 'rateLimit', '{"average":10}')`,
+		`INSERT INTO resource_middlewares (resource_id, middleware_id, priority)
+		 SELECT id, 'rate-limit', 100 FROM resources WHERE pangolin_router_id = 'bg-r17-ui-router-auth'`,
+	} {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rw.fetcher = maintenance
+	if err := rw.checkResources(); err != nil {
+		t.Fatal(err)
+	}
+
+	rw.fetcher = normal
+	ran := false
+	betweenResourceReads = func() {
+		ran = true
+		if err := rw.checkResources(); err != nil {
+			t.Errorf("the watcher pass between the reads: %v", err)
+		}
+	}
+	t.Cleanup(func() { betweenResourceReads = nil })
+	got, _ := servedRouterMiddlewares(t, db, pangolinUpstream(t, "pangolin-1.28.3-20-resources.json"), "bg-r17-ui-router")
+	if !ran {
+		t.Fatal("the watcher pass did not run between the reads")
+	}
+	if !slices.Contains(got["bg-r17-ui-router"], "rate-limit") {
+		t.Fatalf("bg-r17-ui-router served with %v while the watcher revived it, want rate-limit on it", got["bg-r17-ui-router"])
+	}
+}

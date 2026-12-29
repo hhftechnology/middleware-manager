@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -70,12 +71,44 @@ type securityConfigData struct {
 
 // fetchResourceData loads active resources and their middleware assignments
 func (cp *ConfigProxy) fetchResourceData() ([]*resourceData, error) {
-	return cp.fetchResourcesWithStatus("active")
+	return cp.loadResources(cp.db, "active")
 }
 
-// fetchResourcesWithStatus loads the resources with this status and their
-// middleware assignments.
-func (cp *ConfigProxy) fetchResourcesWithStatus(status string) ([]*resourceData, error) {
+// fetchResourceSnapshot loads the active and the disabled resources from one
+// read of the database. Read apart, the watcher could make a resource active
+// between the two reads, and it would be in neither list: its router would be
+// served for that one build without the settings stored for it.
+func (cp *ConfigProxy) fetchResourceSnapshot(ctx context.Context) (active, disabled []*resourceData, err error) {
+	tx, err := cp.db.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
+	if err != nil {
+		return nil, nil, fmt.Errorf("failed to start reading the resources: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if active, err = cp.loadResources(tx, "active"); err != nil {
+		return nil, nil, err
+	}
+	if betweenResourceReads != nil {
+		betweenResourceReads()
+	}
+	if disabled, err = cp.loadResources(tx, "disabled"); err != nil {
+		return nil, nil, err
+	}
+	return active, disabled, nil
+}
+
+// betweenResourceReads, when set by a test, runs between the two reads of
+// fetchResourceSnapshot, where a watcher pass could land.
+var betweenResourceReads func()
+
+// resourceQueryer is what loadResources reads through: the database, or a
+// transaction for one consistent read.
+type resourceQueryer interface {
+	Query(query string, args ...any) (*sql.Rows, error)
+}
+
+// loadResources loads the resources with this status and their middleware
+// assignments.
+func (cp *ConfigProxy) loadResources(q resourceQueryer, status string) ([]*resourceData, error) {
 	query := `
 		SELECT r.id, COALESCE(r.pangolin_router_id, r.id), r.host, r.service_id, r.entrypoints, r.tls_domains,
 		       r.custom_headers, r.router_priority, COALESCE(r.router_priority_manual, 0), r.source_type, r.mtls_enabled,
@@ -91,7 +124,7 @@ func (cp *ConfigProxy) fetchResourcesWithStatus(status string) ([]*resourceData,
 		WHERE r.status = ?
 		ORDER BY r.id, rm.priority DESC
 	`
-	rows, err := cp.db.Query(query, status)
+	rows, err := q.Query(query, status)
 	if err != nil {
 		return nil, err
 	}
@@ -175,7 +208,7 @@ func (cp *ConfigProxy) fetchResourcesWithStatus(status string) ([]*resourceData,
 	}
 
 	// Load external (Traefik-native) middleware assignments
-	extRows, err := cp.db.Query(
+	extRows, err := q.Query(
 		"SELECT resource_id, middleware_name, priority FROM resource_external_middlewares ORDER BY resource_id, priority DESC",
 	)
 	// These assignments are failed closed. An incomplete read would emit a

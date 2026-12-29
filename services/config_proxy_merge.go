@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -30,7 +31,7 @@ func (cp *ConfigProxy) mergeMiddlewareManagerConfig(config *ProxiedTraefikConfig
 	state := newMergeState(config)
 
 	// Load resources and their middleware assignments
-	resources, err := cp.fetchResourceData()
+	resources, dormant, err := cp.fetchResourceSnapshot(context.Background())
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to fetch resources: %w", err)
 	}
@@ -48,11 +49,7 @@ func (cp *ConfigProxy) mergeMiddlewareManagerConfig(config *ProxiedTraefikConfig
 		if err := cp.validateProtectedRouterBindings(config.HTTP.Routers, resources); err != nil {
 			return nil, nil, err
 		}
-		returning, err := cp.returningResources(config, state, resources)
-		if err != nil {
-			return nil, nil, err
-		}
-		resources = append(resources, returning...)
+		resources = append(resources, cp.returningResources(config, state, resources, dormant)...)
 	}
 
 	// Load global security config

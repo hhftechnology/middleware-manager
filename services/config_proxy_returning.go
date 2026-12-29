@@ -17,13 +17,11 @@ import (
 // A router whose stored resources are ambiguous (several with policies) is
 // removed from the configuration and reported: serving it without its
 // policies, or with another router's, would remove a protection.
-func (cp *ConfigProxy) returningResources(config *ProxiedTraefikConfig, state *mergeState, active []*resourceData) ([]*resourceData, error) {
-	dormant, err := cp.fetchResourcesWithStatus("disabled")
-	if err != nil {
-		return nil, fmt.Errorf("failed to read the disabled resources: %w", err)
-	}
+//
+// active and dormant must come from one read of the database.
+func (cp *ConfigProxy) returningResources(config *ProxiedTraefikConfig, state *mergeState, active, dormant []*resourceData) []*resourceData {
 	if len(dormant) == 0 {
-		return nil, nil
+		return nil
 	}
 	covered := map[string]bool{}
 	for _, resource := range active {
@@ -72,5 +70,5 @@ func (cp *ConfigProxy) returningResources(config *ProxiedTraefikConfig, state *m
 			slog.String("router", key), slog.String("resource", id))
 		out = append(out, byID[id])
 	}
-	return out, nil
+	return out
 }
