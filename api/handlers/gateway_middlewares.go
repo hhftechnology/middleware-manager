@@ -315,11 +315,13 @@ func (h *ResourceHandler) changeGateway(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 		_, onEntrypoint := h.entrypointAdds(router.entrypoints, target.ref())
+		// A router with its own copy is already assigned, whatever its entry
+		// point adds: the panel counts only a router's own assignments.
 		switch {
-		case assign && onEntrypoint:
-			router.Reason = gatewaySkipEntrypoint
 		case assign && has:
 			router.Reason = gatewaySkipAlreadyAssigned
+		case assign && onEntrypoint:
+			router.Reason = gatewaySkipEntrypoint
 		case !assign && !has:
 			router.Reason = gatewaySkipNotAssigned
 		}
