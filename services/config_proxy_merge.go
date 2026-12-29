@@ -126,6 +126,7 @@ func (cp *ConfigProxy) mergeMiddlewareManagerConfig(config *ProxiedTraefikConfig
 	// Sanitize mtlswhitelist requestHeaders to ensure map type (Traefik plugin is strict)
 	cp.sanitizeMTLSWhitelist(config, state.ours)
 
+	config.omitUntil = state.omitUntil
 	return state.sortedWarnings(), state.sortedPangolinMTLS(), nil
 }
 

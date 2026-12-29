@@ -3,6 +3,7 @@ package services
 import (
 	"fmt"
 	"sort"
+	"time"
 )
 
 // The TLS options this service declares. They carry this service's prefix so
@@ -53,6 +54,9 @@ type mergeState struct {
 	// they had those routers too, so finding a router for them by host
 	// would pick from fewer than Pangolin sent.
 	heldHosts map[string]struct{}
+	// omitUntil is when the earliest Traefik read this merge left a
+	// router's own middleware out on stops counting; zero if none.
+	omitUntil time.Time
 }
 
 // newMergeState records the names the upstream sent, before anything is
@@ -311,4 +315,12 @@ func (s *mergeState) holdHost(host string) {
 		s.heldHosts = map[string]struct{}{}
 	}
 	s.heldHosts[host] = struct{}{}
+}
+
+// omitOn records that a router's own middleware was left out on a Traefik
+// read that counts until until.
+func (s *mergeState) omitOn(until time.Time) {
+	if s.omitUntil.IsZero() || until.Before(s.omitUntil) {
+		s.omitUntil = until
+	}
 }

@@ -370,6 +370,7 @@ func (cp *ConfigProxy) dropEntrypointDuplicates(config *ProxiedTraefikConfig, st
 		}
 		switch snapshot.Coverage(entrypoints, ref, now) {
 		case CoverageFull:
+			state.omitOn(snapshot.ReadAt.Add(EntrypointFreshFor))
 			warn(EntrypointDuplicate, fmt.Sprintf("Every entry point of this router already adds %s, so it is not added to this router a second time.", ref))
 			continue
 		case CoveragePartial:

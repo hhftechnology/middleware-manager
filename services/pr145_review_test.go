@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -253,5 +254,96 @@ func TestResourceWatcherStoresUnknownEntrypointsAsUnknown(t *testing.T) {
 	}}
 	if got := snapshot.Coverage(strings.Split(entrypoints, ","), "crowdsec@file", time.Now()); got == CoverageFull {
 		t.Fatal("unknown entry points count as confirmed coverage")
+	}
+}
+
+// omissionSetup serves one router on websecure, whose resource is assigned
+// crowdsec@file, from an upstream that can be made to fail.
+func omissionSetup(t *testing.T, fail *atomic.Bool) *ConfigProxy {
+	t.Helper()
+	db := newTestDB(t)
+	for _, statement := range []string{
+		`INSERT INTO resources (id, pangolin_router_id, host, service_id, org_id, site_id, status, entrypoints)
+		 VALUES ('res-1', 'router-1', 'app.example.com', 'app-svc', 'org', 'site', 'active', 'websecure')`,
+		`INSERT INTO resource_external_middlewares (resource_id, middleware_name, priority) VALUES ('res-1', 'crowdsec@file', 150)`,
+	} {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if fail.Load() {
+			http.Error(w, "down", http.StatusBadGateway)
+			return
+		}
+		_, _ = w.Write([]byte(`{"http":{"routers":{"router-1":{"rule":"Host(` + "`app.example.com`" + `)","service":"app-svc","entryPoints":["websecure"]}},
+			"services":{"app-svc":{"loadBalancer":{"servers":[{"url":"http://10.0.0.1"}]}}}}}`))
+	}))
+	t.Cleanup(server.Close)
+	cp := newProxyAt(t, db, newTestConfigManager(t), server.URL)
+	cp.httpClient = server.Client()
+	return cp
+}
+
+// CodeRabbit on PR 145: leaving a router's own copy out rests on a Traefik
+// read that counts for two minutes. A cached build must not outlive it, and
+// the last good build kept while the upstream is down must not either.
+func TestALeftOutMiddlewareDoesNotOutliveItsConfirmation(t *testing.T) {
+	var fail atomic.Bool
+	cp := omissionSetup(t, &fail)
+	readAt := time.Now().Add(-EntrypointFreshFor + 300*time.Millisecond)
+	cp.SetEntrypointSource(func() *EntrypointSnapshot {
+		s := entrypointSnapshot()
+		s.ReadAt = readAt
+		return s
+	})
+	served := func() []string {
+		t.Helper()
+		config, err := cp.GetMergedConfig(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return serveConfig(t, config).routerMiddlewares(t, "router-1")
+	}
+	if got := served(); slices.Contains(got, "crowdsec@file") {
+		t.Fatalf("confirmed repeat served: %v", got)
+	}
+	cp.cacheMutex.RLock()
+	expiry := cp.cacheExpiry
+	cp.cacheMutex.RUnlock()
+	if deadline := readAt.Add(EntrypointFreshFor); expiry.After(deadline) {
+		t.Fatalf("cache lasts until %v, past the confirmation's end %v", expiry, deadline)
+	}
+	time.Sleep(400 * time.Millisecond)
+	fail.Store(true)
+	if got := served(); !slices.Contains(got, "crowdsec@file") {
+		t.Fatalf("with the upstream down and the confirmation over, router-1 = %v, want its own crowdsec@file back", got)
+	}
+}
+
+// CodeRabbit on PR 145: what one Traefik said its entry points add says
+// nothing about another. Once the Traefik address changes, the old read no
+// longer confirms anything, until the new Traefik is read.
+func TestAnotherTraefikAddressDropsTheOldConfirmation(t *testing.T) {
+	entrypoints := []map[string]any{{"name": "websecure", "http": map[string]any{"middlewares": []string{"crowdsec@file"}}}}
+	middlewares := []map[string]any{{"name": "crowdsec@file", "provider": "file", "type": "crowdsec", "status": "enabled"}}
+	first := traefikAPI(t, entrypoints, middlewares)
+	second := traefikAPI(t, []map[string]any{{"name": "websecure"}}, []map[string]any{})
+	current := first
+	r := NewEntrypointReader(func() *TraefikFetcher { return current }, nil, nil)
+	r.Refresh(t.Context())
+	full := func() bool {
+		return r.Snapshot().Coverage([]string{"websecure"}, "crowdsec@file", time.Now()) == CoverageFull
+	}
+	if !full() {
+		t.Fatal("the first Traefik's confirmation does not count")
+	}
+	current = second
+	if full() {
+		t.Fatal("after the address changed, the old Traefik's read still confirms coverage")
+	}
+	r.Refresh(t.Context())
+	if full() {
+		t.Fatal("the new Traefik adds nothing, yet coverage is confirmed")
 	}
 }
