@@ -392,18 +392,63 @@ func TestGatewayMaintenanceKeepsAssignmentsAndServesPangolin(t *testing.T) {
 		t.Error("the gateway page router's assignment was not kept while it is in maintenance")
 	}
 
+	// Pangolin leaves maintenance. From the first configuration that has the
+	// gateway page router again, before and after the watcher makes its
+	// resource active, the page router carries its assignment: there is no
+	// build in between that serves it without (review finding 2).
 	m.serve(t, pangolin20Resources)
-	m.waitFor(t, "the gateway back from maintenance", func(l []listedResource) bool {
-		for _, r := range l {
-			if r.ID == uiID {
-				return len(l) == 28
+	deadline := time.Now().Add(20 * time.Second)
+	seen, revived := 0, false
+	for time.Now().Before(deadline) && (!revived || seen == 0) {
+		do(t, http.MethodPost, m.base+"/api/traefik-config/invalidate", "")
+		if router, back := m.servedRouters(t)["bg-r17-ui-router"]; back {
+			seen++
+			if !slices.Contains(router.Middlewares, "rate-limit") {
+				t.Fatalf("configuration %d after maintenance served the gateway page with %v, without its rate-limit", seen, router.Middlewares)
 			}
 		}
-		return false
-	})
-	m.waitServed(t, "the assignment back on the gateway page", func(r map[string]struct {
+		for _, r := range m.resources(t, "active") {
+			revived = revived || r.ID == uiID
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !revived || seen == 0 {
+		t.Fatalf("the gateway did not come back: revived %v, served %d times", revived, seen)
+	}
+}
+
+// Review finding 7: crowdsec@file from Traefik's file provider applied to the
+// whole gateway reaches the page, its assets and the SSH session path, after
+// a preview, and no other router.
+func TestGatewayExternalCrowdsecCoversEveryRouter(t *testing.T) {
+	m := startGatewayManager(t, pangolin20Resources)
+	m.waitFor(t, "the first import", func(l []listedResource) bool { return len(l) == 28 })
+	preview := do(t, http.MethodPost, m.base+"/api/browser-gateways/17/external-middlewares?dry_run=true", `{"middleware_name":"crowdsec@file","priority":150}`)
+	var answer struct {
+		Changed  []json.RawMessage `json:"changed"`
+		Revision string            `json:"revision"`
+	}
+	if err := json.Unmarshal(preview.data, &answer); err != nil || preview.status != http.StatusOK || len(answer.Changed) != 3 {
+		t.Fatalf("preview = %d %s", preview.status, preview.data)
+	}
+	if got := do(t, http.MethodPost, m.base+"/api/browser-gateways/17/external-middlewares",
+		`{"middleware_name":"crowdsec@file","priority":150,"revision":"`+answer.Revision+`"}`); got.status != http.StatusOK {
+		t.Fatalf("apply = %d %s", got.status, got.data)
+	}
+	m.waitServed(t, "crowdsec@file on every router of gateway 17", func(r map[string]struct {
 		Middlewares []string `json:"middlewares"`
 	}) bool {
-		return slices.Contains(r["bg-r17-ui-router"].Middlewares, "rate-limit")
+		for _, router := range []string{"bg-r17-ui-router", "bg-r17-assets-router", "bg-r17-ssh-router"} {
+			if !slices.Contains(r[router].Middlewares, "crowdsec@file") {
+				return false
+			}
+		}
+		return true
 	})
+	served := m.servedRouters(t)
+	for _, router := range []string{"bg-r20-ui-router", "bg-r20-ssh-router", "1-App-1-router"} {
+		if mw, ok := served[router]; ok && slices.Contains(mw.Middlewares, "crowdsec@file") {
+			t.Errorf("%s got crowdsec@file: %v", router, mw.Middlewares)
+		}
+	}
 }

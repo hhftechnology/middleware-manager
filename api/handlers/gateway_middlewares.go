@@ -1,12 +1,15 @@
 package handlers
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/hhftechnology/middleware-manager/internal/httpjson"
 	"github.com/hhftechnology/middleware-manager/models"
@@ -44,12 +47,87 @@ const (
 
 // gatewayChange is the answer of both routes.
 type gatewayChange struct {
-	GatewayID    int             `json:"gateway_id"`
-	MiddlewareID string          `json:"middleware_id"`
-	Priority     int             `json:"priority,omitempty"`
-	DryRun       bool            `json:"dry_run"`
-	Changed      []gatewayRouter `json:"changed"`
-	Skipped      []gatewayRouter `json:"skipped"`
+	GatewayID int `json:"gateway_id"`
+	// MiddlewareID names a middleware made here; MiddlewareName one from
+	// another provider ("crowdsec@file"). One of the two is set.
+	MiddlewareID   string          `json:"middleware_id"`
+	MiddlewareName string          `json:"middleware_name,omitempty"`
+	Priority       int             `json:"priority,omitempty"`
+	DryRun         bool            `json:"dry_run"`
+	Changed        []gatewayRouter `json:"changed"`
+	Skipped        []gatewayRouter `json:"skipped"`
+	// Revision fingerprints this answer: the routers, what each would get and
+	// why. Sent back with the change, it makes the change refused with 409
+	// when the gateway no longer matches the preview the person saw.
+	Revision string `json:"revision"`
+}
+
+// gatewayTarget is the middleware a gateway change is about: one made here
+// (resource_middlewares) or one from another provider
+// (resource_external_middlewares), named as Traefik resolves it.
+type gatewayTarget struct {
+	ID       string // a middleware made here
+	External string // "name@provider"
+}
+
+func (t gatewayTarget) ref() string {
+	if t.External != "" {
+		return t.External
+	}
+	return util.TraefikObjectName(t.ID)
+}
+
+func (t gatewayTarget) has(tx *sql.Tx, resourceID string) (bool, error) {
+	var n int
+	var err error
+	if t.External != "" {
+		err = tx.QueryRow(`SELECT COUNT(*) FROM resource_external_middlewares WHERE resource_id = ? AND middleware_name = ?`, resourceID, t.External).Scan(&n)
+	} else {
+		err = tx.QueryRow(`SELECT COUNT(*) FROM resource_middlewares WHERE resource_id = ? AND middleware_id = ?`, resourceID, t.ID).Scan(&n)
+	}
+	return n > 0, err
+}
+
+func (t gatewayTarget) add(tx *sql.Tx, resourceID string, priority int) error {
+	if t.External != "" {
+		_, provider, _ := strings.Cut(t.External, "@")
+		_, err := tx.Exec("INSERT INTO resource_external_middlewares (resource_id, middleware_name, priority, provider) VALUES (?, ?, ?, ?)",
+			resourceID, t.External, priority, provider)
+		return err
+	}
+	_, err := tx.Exec("INSERT INTO resource_middlewares (resource_id, middleware_id, priority) VALUES (?, ?, ?)", resourceID, t.ID, priority)
+	return err
+}
+
+func (t gatewayTarget) remove(tx *sql.Tx, resourceID string) error {
+	if t.External != "" {
+		_, err := tx.Exec("DELETE FROM resource_external_middlewares WHERE resource_id = ? AND middleware_name = ?", resourceID, t.External)
+		return err
+	}
+	_, err := tx.Exec("DELETE FROM resource_middlewares WHERE resource_id = ? AND middleware_id = ?", resourceID, t.ID)
+	return err
+}
+
+// validExternalName reports whether name is one Traefik middleware from
+// another provider: "name@provider", with no separator the stored list format
+// uses (",", ":") and no space.
+func validExternalName(name string) bool {
+	local, provider, found := strings.Cut(name, "@")
+	return found && local != "" && provider != "" && !strings.ContainsAny(name, " ,:\t\n") && !strings.Contains(provider, "@")
+}
+
+// revisionOf fingerprints a gateway change as previewed.
+func revisionOf(answer gatewayChange, assign bool) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "v1|%d|%s|%s|%t|%d\n", answer.GatewayID, answer.MiddlewareID, answer.MiddlewareName, assign, answer.Priority)
+	for _, list := range [][]gatewayRouter{answer.Changed, answer.Skipped} {
+		for _, router := range list {
+			fmt.Fprintf(&b, "%s|%s|%s|%s\n", router.ResourceID, router.Router, router.Role, router.Reason)
+		}
+		b.WriteString("--\n")
+	}
+	sum := sha256.Sum256([]byte(b.String()))
+	return hex.EncodeToString(sum[:16])
 }
 
 // gatewayID reads the {gatewayId} path parameter: Pangolin's resource id.
@@ -111,6 +189,7 @@ func (h *ResourceHandler) AssignGatewayMiddleware(w http.ResponseWriter, r *http
 	var input struct {
 		MiddlewareID string `json:"middleware_id"`
 		Priority     int    `json:"priority"`
+		Revision     string `json:"revision"`
 	}
 	if err := httpjson.Decode(r, &input); err != nil {
 		ResponseWithErrorFor(w, r, http.StatusBadRequest, "The request body is not valid.", err)
@@ -123,7 +202,7 @@ func (h *ResourceHandler) AssignGatewayMiddleware(w http.ResponseWriter, r *http
 	if input.Priority <= 0 {
 		input.Priority = 200
 	}
-	h.changeGateway(w, r, id, input.MiddlewareID, input.Priority, true)
+	h.changeGateway(w, r, id, gatewayTarget{ID: input.MiddlewareID}, input.Priority, true, input.Revision)
 }
 
 // RemoveGatewayMiddleware takes a middleware off every active router of one
@@ -137,20 +216,71 @@ func (h *ResourceHandler) RemoveGatewayMiddleware(w http.ResponseWriter, r *http
 	if !ok {
 		return
 	}
-	h.changeGateway(w, r, id, middlewareID, 0, false)
+	h.changeGateway(w, r, id, gatewayTarget{ID: middlewareID}, 0, false, r.URL.Query().Get("revision"))
 }
 
-func (h *ResourceHandler) changeGateway(w http.ResponseWriter, r *http.Request, id int, middlewareID string, priority int, assign bool) {
+// AssignGatewayExternalMiddleware adds a middleware from another provider,
+// such as crowdsec@file from Traefik's file provider, to every active router
+// of one browser gateway, as AssignGatewayMiddleware does for one made here.
+func (h *ResourceHandler) AssignGatewayExternalMiddleware(w http.ResponseWriter, r *http.Request) {
+	id, ok := gatewayID(w, r)
+	if !ok {
+		return
+	}
+	var input struct {
+		MiddlewareName string `json:"middleware_name"`
+		Priority       int    `json:"priority"`
+		Revision       string `json:"revision"`
+	}
+	if err := httpjson.Decode(r, &input); err != nil {
+		ResponseWithErrorFor(w, r, http.StatusBadRequest, "The request body is not valid.", err)
+		return
+	}
+	input.MiddlewareName = strings.TrimSpace(input.MiddlewareName)
+	if !validExternalName(input.MiddlewareName) {
+		ResponseWithError(w, r, http.StatusBadRequest, "middleware_name must name one Traefik middleware with its provider, such as crowdsec@file.")
+		return
+	}
+	if input.Priority <= 0 {
+		input.Priority = 200
+	}
+	h.changeGateway(w, r, id, gatewayTarget{External: input.MiddlewareName}, input.Priority, true, input.Revision)
+}
+
+// RemoveGatewayExternalMiddleware takes a middleware from another provider
+// off every active router of one browser gateway that has it.
+func (h *ResourceHandler) RemoveGatewayExternalMiddleware(w http.ResponseWriter, r *http.Request) {
+	id, ok := gatewayID(w, r)
+	if !ok {
+		return
+	}
+	name, ok := validParam(w, r, "name", "The middleware name")
+	if !ok {
+		return
+	}
+	if !validExternalName(name) {
+		ResponseWithError(w, r, http.StatusBadRequest, "The middleware name must name one Traefik middleware with its provider, such as crowdsec@file.")
+		return
+	}
+	h.changeGateway(w, r, id, gatewayTarget{External: name}, 0, false, r.URL.Query().Get("revision"))
+}
+
+// changeGateway applies or previews one gateway change. revision, when sent,
+// is the revision of the preview the person saw; if the gateway no longer
+// gives that same answer, nothing is changed and the answer is 409.
+func (h *ResourceHandler) changeGateway(w http.ResponseWriter, r *http.Request, id int, target gatewayTarget, priority int, assign bool, revision string) {
 	dryRun := r.URL.Query().Get("dry_run") == "true"
 
-	var exists int
-	err := h.DB.QueryRow("SELECT 1 FROM middlewares WHERE id = ?", middlewareID).Scan(&exists)
-	if errors.Is(err, sql.ErrNoRows) {
-		ResponseWithError(w, r, http.StatusNotFound, "Middleware not found")
-		return
-	} else if err != nil {
-		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("checking middleware existence: %w", err))
-		return
+	if target.External == "" {
+		var exists int
+		err := h.DB.QueryRow("SELECT 1 FROM middlewares WHERE id = ?", target.ID).Scan(&exists)
+		if errors.Is(err, sql.ErrNoRows) {
+			ResponseWithError(w, r, http.StatusNotFound, "Middleware not found")
+			return
+		} else if err != nil {
+			ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("checking middleware existence: %w", err))
+			return
+		}
 	}
 
 	tx, err := h.DB.BeginTx(r.Context(), nil)
@@ -170,43 +300,47 @@ func (h *ResourceHandler) changeGateway(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	answer := gatewayChange{GatewayID: id, MiddlewareID: middlewareID, Priority: priority, DryRun: dryRun,
+	answer := gatewayChange{GatewayID: id, MiddlewareID: target.ID, MiddlewareName: target.External, Priority: priority, DryRun: dryRun,
 		Changed: []gatewayRouter{}, Skipped: []gatewayRouter{}}
 	for _, router := range routers {
-		var has int
-		if err := tx.QueryRow(`SELECT COUNT(*) FROM resource_middlewares WHERE resource_id = ? AND middleware_id = ?`,
-			router.ResourceID, middlewareID).Scan(&has); err != nil {
+		has, err := target.has(tx, router.ResourceID)
+		if err != nil {
 			ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("reading an assignment: %w", err))
 			return
 		}
-		_, onEntrypoint := h.entrypointAdds(router.entrypoints, util.TraefikObjectName(middlewareID))
+		_, onEntrypoint := h.entrypointAdds(router.entrypoints, target.ref())
 		switch {
 		case assign && onEntrypoint:
 			router.Reason = gatewaySkipEntrypoint
-			answer.Skipped = append(answer.Skipped, router)
-			continue
-		case assign && has > 0:
+		case assign && has:
 			router.Reason = gatewaySkipAlreadyAssigned
-			answer.Skipped = append(answer.Skipped, router)
-			continue
-		case !assign && has == 0:
+		case !assign && !has:
 			router.Reason = gatewaySkipNotAssigned
-			answer.Skipped = append(answer.Skipped, router)
-			continue
 		}
-		if assign {
-			_, err = tx.Exec("INSERT INTO resource_middlewares (resource_id, middleware_id, priority) VALUES (?, ?, ?)",
-				router.ResourceID, middlewareID, priority)
+		if router.Reason != "" {
+			answer.Skipped = append(answer.Skipped, router)
 		} else {
-			_, err = tx.Exec("DELETE FROM resource_middlewares WHERE resource_id = ? AND middleware_id = ?",
-				router.ResourceID, middlewareID)
+			answer.Changed = append(answer.Changed, router)
+		}
+	}
+	answer.Revision = revisionOf(answer, assign)
+	if revision != "" && revision != answer.Revision {
+		ResponseWithError(w, r, http.StatusConflict, "The gateway changed since the preview: its routers or their middlewares are not "+
+			"what the preview showed. Nothing was changed; look at the new preview and apply again.")
+		return
+	}
+
+	for _, router := range answer.Changed {
+		if assign {
+			err = target.add(tx, router.ResourceID, priority)
+		} else {
+			err = target.remove(tx, router.ResourceID)
 		}
 		if err != nil {
 			ResponseWithErrorFor(w, r, http.StatusInternalServerError, "The gateway was not changed; no router was changed.",
 				fmt.Errorf("changing router %s: %w", router.Router, err))
 			return
 		}
-		answer.Changed = append(answer.Changed, router)
 	}
 
 	if !dryRun {
@@ -219,7 +353,7 @@ func (h *ResourceHandler) changeGateway(w http.ResponseWriter, r *http.Request, 
 		if !assign {
 			verb = "middleware removed from a browser gateway"
 		}
-		slog.Info(verb, "gateway", id, "middleware_id", middlewareID,
+		slog.Info(verb, "gateway", id, "middleware", target.ref(),
 			"routers_changed", len(answer.Changed), "routers_skipped", len(answer.Skipped))
 	}
 	httpjson.Write(w, http.StatusOK, answer)
