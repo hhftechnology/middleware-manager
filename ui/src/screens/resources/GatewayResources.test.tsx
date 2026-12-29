@@ -52,6 +52,22 @@ describe('browser gateways in the resource list', () => {
     ])
   })
 
+  // CodeRabbit on PR 145: a protection on some of a gateway's routers read
+  // the same as one on all of them.
+  it('says when a protection is on only some of the routers', async () => {
+    const partial = [
+      router(18, 'ui', { secure_headers_enabled: true, mtls_enabled: true }),
+      router(18, 'assets', { mtls_enabled: true }),
+      router(18, 'vnc', { mtls_enabled: true }),
+    ]
+    renderApp('/resources', {
+      'GET /api/resources?status=active': { body: partial },
+      'GET /api/resources?status=all': { body: partial },
+    })
+    const table = await screen.findByRole('table', { name: 'Resources' })
+    expect(await within(table).findByText('mTLS, Secure headers (1 of 3 routers)')).toBeInTheDocument()
+  })
+
   it('finds a gateway by one of its router names', async () => {
     const { user } = renderApp('/resources', {
       'GET /api/resources?status=active': { body: list },
