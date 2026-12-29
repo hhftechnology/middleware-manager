@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -96,9 +97,16 @@ func (cp *ConfigProxy) mergeMiddlewareManagerConfig(config *ProxiedTraefikConfig
 		}
 	}
 
-	// Only add MW-manager middlewares that are assigned to resources/routers
-	if len(assignedMiddlewareIDs) > 0 {
-		if err := cp.applyMiddlewares(config, state, assignedMiddlewareIDs); err != nil {
+	// Only add MW-manager middlewares that are assigned to resources/routers,
+	// and those an entry point names on this provider (name@http), which
+	// Traefik needs defined whether or not a resource has them, or it turns
+	// off every router on that entry point.
+	var entrypointNames map[string]struct{}
+	if owned == nil {
+		entrypointNames = cp.entrypointHTTPNames()
+	}
+	if len(assignedMiddlewareIDs) > 0 || len(entrypointNames) > 0 {
+		if err := cp.applyMiddlewares(config, state, assignedMiddlewareIDs, entrypointNames); err != nil {
 			return nil, nil, fmt.Errorf("failed to apply middlewares: %w", err)
 		}
 	}
@@ -155,11 +163,44 @@ func (cp *ConfigProxy) addStandaloneDefinitions(middlewareIDs, serviceIDs map[st
 	return nil
 }
 
+// entrypointHTTPNames returns the object names the entry points name on this
+// provider ("edge@http" gives "edge"), from whatever the reader last read: a
+// definition served on that evidence takes nothing off a router.
+func (cp *ConfigProxy) entrypointHTTPNames() map[string]struct{} {
+	if cp.entrypoints == nil {
+		return nil
+	}
+	snapshot := cp.entrypoints()
+	if snapshot == nil {
+		return nil
+	}
+	names := map[string]struct{}{}
+	for _, ep := range snapshot.Entrypoints {
+		for _, mw := range ep.Middlewares {
+			if name, ours := strings.CutSuffix(mw.Ref, "@http"); ours && name != "" {
+				names[name] = struct{}{}
+			}
+		}
+	}
+	return names
+}
+
 // applyMiddlewares adds custom middlewares from the database
-func (cp *ConfigProxy) applyMiddlewares(config *ProxiedTraefikConfig, state *mergeState, allowedIDs map[string]struct{}) error {
+//
+// entrypointNames are object names an entry point names on this provider; a
+// middleware made here under one of them is served as if it were assigned.
+func (cp *ConfigProxy) applyMiddlewares(config *ProxiedTraefikConfig, state *mergeState, allowedIDs, entrypointNames map[string]struct{}) error {
 	records, index, err := loadMiddlewareRecords(cp.db, &cp.notices)
 	if err != nil {
 		return err
+	}
+	if len(entrypointNames) > 0 {
+		allowedIDs = maps.Clone(allowedIDs)
+		for _, rec := range records {
+			if _, named := entrypointNames[rec.ObjectName]; named {
+				allowedIDs[rec.ID] = struct{}{}
+			}
+		}
 	}
 
 	// A chain is served with the middlewares it references, which are not
