@@ -1,6 +1,11 @@
 package services
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"slices"
 	"testing"
 
 	"github.com/hhftechnology/middleware-manager/models"
@@ -54,5 +59,93 @@ func TestResourceWatcherTakesTLSDomainsFromTraefik(t *testing.T) {
 	}
 	if domains != "new.example.test" {
 		t.Fatalf("tls_domains = %q, want Traefik's new.example.test", domains)
+	}
+}
+
+// jsonUpstream serves body as Pangolin's traefik-config.
+func jsonUpstream(t *testing.T, body []byte) *httptest.Server {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(body)
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+// CodeRabbit on PR 145 (major): holding back an ambiguous returning router
+// took it out of the configuration before overrides ran, so a stale active
+// resource on the same host found its one remaining sibling by host and put
+// its custom service on it. Upstream, the host had two routers, which host
+// matching refuses.
+func TestHoldingBackARouterLeavesItsSiblingToItself(t *testing.T) {
+	db := newTestDB(t)
+	upstream := []byte(`{"http":{"routers":{
+		"1-a-router":{"rule":"Host(` + "`shared.test`" + `) && PathPrefix(` + "`/a`" + `)","service":"1-a-service","entryPoints":["websecure"]},
+		"2-b-router":{"rule":"Host(` + "`shared.test`" + `) && PathPrefix(` + "`/b`" + `)","service":"2-b-service","entryPoints":["websecure"]}},
+		"services":{
+		"1-a-service":{"loadBalancer":{"servers":[{"url":"http://a:80"}]}},
+		"2-b-service":{"loadBalancer":{"servers":[{"url":"http://b:80"}]}}}}}`)
+	for _, statement := range []string{
+		`INSERT INTO resources (id, pangolin_router_id, host, service_id, org_id, site_id, status, source_type, entrypoints)
+		 VALUES ('d1', '1-a-router-auth', 'shared.test', '1-a-service', 'org', 'site', 'disabled', 'pangolin', 'websecure'),
+		        ('d2', '1-a-router-auth', 'shared.test', '1-a-service', 'org', 'site', 'disabled', 'pangolin', 'websecure'),
+		        ('b',  '2-b-router-auth', 'shared.test', '2-b-service', 'org', 'site', 'active',   'pangolin', 'websecure'),
+		        ('x',  '9-gone-router-auth', 'shared.test', '9-gone-service', 'org', 'site', 'active', 'pangolin', 'websecure')`,
+		`INSERT INTO resource_external_middlewares (resource_id, middleware_name) VALUES ('d1', 'crowdsec@file'), ('d2', 'crowdsec@file')`,
+		`INSERT INTO services (id, name, type, config) VALUES ('svc-x', 'X', 'loadBalancer', '{"servers":[{"url":"http://x:80"}]}')`,
+		`INSERT INTO resource_services (resource_id, service_id) VALUES ('x', 'svc-x')`,
+	} {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	server := jsonUpstream(t, upstream)
+	cp := newProxyAt(t, db, newTestConfigManager(t), server.URL)
+	cp.httpClient = server.Client()
+	config, err := cp.GetMergedConfig(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, served := config.HTTP.Routers["1-a-router"]; served {
+		t.Fatal("the ambiguous returning router was served")
+	}
+	b, _ := config.HTTP.Routers["2-b-router"].(*OrderedRouter)
+	if b == nil || b.Service != "2-b-service" {
+		t.Fatalf("2-b-router = %#v, want it served with its own 2-b-service", config.HTTP.Routers["2-b-router"])
+	}
+}
+
+// CodeRabbit on PR 145: in the window before the watcher disables it, an
+// active resource of a gateway router that maintenance took away found the
+// lone maintenance router by host and put its middleware on it.
+func TestAGoneGatewayRouterDoesNotLendItsMiddlewareToTheMaintenanceRouter(t *testing.T) {
+	db := newTestDB(t)
+	_, normal := pangolinFixture(t, "pangolin-1.28.3-20-resources.json")
+	rw := &ResourceWatcher{db: db, fetcher: normal}
+	if err := rw.checkResources(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO resource_external_middlewares (resource_id, middleware_name)
+		SELECT id, 'crowdsec@file' FROM resources WHERE pangolin_router_id = 'bg-r17-ui-router-auth'`); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile("testdata/pangolin-1.28.3-gateway17-maintenance.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var upstream map[string]any
+	if err := json.Unmarshal(data, &upstream); err != nil {
+		t.Fatal(err)
+	}
+	// Pangolin can publish only the main maintenance router.
+	delete(upstream["http"].(map[string]any)["routers"].(map[string]any), "bg-r17-maintenance-router-assets")
+	body, err := json.Marshal(upstream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := servedRouterMiddlewares(t, db, jsonUpstream(t, body), "bg-r17-maintenance-router")
+	if slices.Contains(got["bg-r17-maintenance-router"], "crowdsec@file") {
+		t.Fatalf("the maintenance router got the gone UI router's middleware: %v", got["bg-r17-maintenance-router"])
 	}
 }

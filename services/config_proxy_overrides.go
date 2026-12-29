@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/hhftechnology/middleware-manager/internal/logging"
+	"github.com/hhftechnology/middleware-manager/models"
 	"github.com/hhftechnology/middleware-manager/util"
 )
 
@@ -38,7 +39,15 @@ func (cp *ConfigProxy) applyResourceOverrides(config *ProxiedTraefikConfig, stat
 			routerKey, router = cp.findRouterByPangolinID(config.HTTP.Routers, resource.PangolinRouterID)
 		}
 
-		// Fall back to host matching if no direct match found
+		// Fall back to host matching if no direct match found. A browser
+		// gateway's routers are named, never guessed: one that is gone
+		// (maintenance) has no stand-in. Nor does a host whose router was
+		// held back: upstream it had more routers than are left.
+		if routerKey == "" && !hostFallbackAllowed(state, resource) {
+			slog.Debug("the resource's router is not served, and it is not matched by host",
+				slog.String("resource", resource.ID), slog.String("router", resource.PangolinRouterID), slog.String("host", resource.Host))
+			continue
+		}
 		if routerKey == "" {
 			routerKey, router = cp.findMatchingRouter(config.HTTP.Routers, resource.Host)
 		}
@@ -393,4 +402,14 @@ func routerEntrypoints(router map[string]interface{}) []string {
 		out = append(out, list...)
 	}
 	return out
+}
+
+// hostFallbackAllowed reports whether a resource whose router is not in the
+// configuration may be matched to one by its host.
+func hostFallbackAllowed(state *mergeState, resource *resourceData) bool {
+	if _, gateway := models.ClassifyRouter(resource.SourceType, resource.PangolinRouterID); gateway {
+		return false
+	}
+	_, held := state.heldHosts[resource.Host]
+	return !held
 }
