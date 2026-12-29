@@ -57,6 +57,10 @@ func (cp *ConfigProxy) returningResources(config *ProxiedTraefikConfig, state *m
 		}
 		id, err := pickDormant(candidates)
 		if err != nil {
+			if router, ok := config.HTTP.Routers[key].(map[string]interface{}); ok {
+				rule, _ := router["rule"].(string)
+				state.holdHost(extractHostFromRule(rule))
+			}
 			delete(config.HTTP.Routers, key)
 			state.warn(ProxyWarning{Router: key, Code: warnReturningHeld, Message: fmt.Sprintf(
 				"Pangolin serves %s again, and more than one stored resource with middlewares or TLS settings has its id, "+

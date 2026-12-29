@@ -54,15 +54,18 @@ func (rw *ResourceWatcher) updateExistingResourceByInternalID(internalID, pangol
 		slog.Info("resource updated from the data source", slog.String("resource", internalID),
 			slog.String("router", pangolinRouterID), slog.String("host", resource.Host), slog.String("entrypoints", resource.Entrypoints))
 
-		// Update essential fields and pangolin_router_id, preserve custom configuration
+		// Update essential fields and pangolin_router_id, preserve custom
+		// configuration. TLS domains are the source's only where the source
+		// reads them (Traefik's router TLS); Pangolin supplies none, so a
+		// saved value stays. TCP settings are only ever set here, by hand.
 		_, err := tx.Exec(`
             UPDATE resources
             SET pangolin_router_id = ?, host = ?, service_id = ?,
                 status = 'active', source_type = ?, entrypoints = ?,
-                tls_domains = ?, tcp_enabled = ?, updated_at = ?
+                tls_domains = CASE WHEN ? THEN ? ELSE tls_domains END, updated_at = ?
             WHERE id = ?
         `, pangolinRouterID, resource.Host, resource.ServiceID, resource.SourceType,
-			resource.Entrypoints, resource.TLSDomains, resource.TCPEnabled,
+			resource.Entrypoints, suppliesTLSDomains(resource.SourceType), resource.TLSDomains,
 			time.Now(), internalID)
 
 		if err != nil {
@@ -94,11 +97,10 @@ func (rw *ResourceWatcher) createNewResourceWithUUID(resource models.Resource, p
 	// Generate a new UUID for internal tracking
 	internalID := uuid.New().String()
 
-	// Set default values for new resources
+	// Set default values for new resources. Entry points the source does not
+	// give are stored as unknown, not guessed: a guess would count as Traefik
+	// adding a middleware on an entry point the router may not be on.
 	entrypoints := resource.Entrypoints
-	if entrypoints == "" {
-		entrypoints = "websecure"
-	}
 
 	orgID := resource.OrgID
 	if orgID == "" {
@@ -148,4 +150,10 @@ func (rw *ResourceWatcher) createNewResourceWithUUID(resource models.Resource, p
 	}
 
 	return internalID, nil
+}
+
+// suppliesTLSDomains reports whether a data source reads a router's TLS
+// domains, so its value replaces the stored one.
+func suppliesTLSDomains(sourceType string) bool {
+	return sourceType == string(models.TraefikAPI)
 }

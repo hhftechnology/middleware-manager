@@ -32,6 +32,16 @@ type ProxiedTraefikConfig struct {
 	// Pangolin's own bytes rather than a re-encoding of them.
 	upstream []byte
 	verbatim []byte
+	// omitUntil is when the earliest Traefik read this build left a
+	// router's own middleware out on stops counting; zero if it left none
+	// out. Neither the cache nor the last good build outlives it.
+	omitUntil time.Time
+}
+
+// omissionsExpired reports whether a middleware this build left out rests on
+// a Traefik read that no longer counts.
+func (c *ProxiedTraefikConfig) omissionsExpired(now time.Time) bool {
+	return c != nil && !c.omitUntil.IsZero() && !now.Before(c.omitUntil)
 }
 
 // Verbatim returns the upstream's own bytes when this configuration is the
@@ -186,14 +196,27 @@ func (cp *ConfigProxy) mergedConfig(ctx context.Context) (config *ProxiedTraefik
 
 	// Build the base config OUTSIDE the lock to avoid blocking readers
 	config, owned, err := cp.baseConfig(ctx)
+	var baseErr error
 	if err != nil {
+		baseErr = fmt.Errorf("failed to build the base configuration: %w", err)
 		cp.cacheMutex.RLock()
 		var lastGood *ProxiedTraefikConfig
 		if cp.generation == generation && cp.cacheGeneration == generation {
 			lastGood = cp.cache
 		}
 		cp.cacheMutex.RUnlock()
-		return lastGood, lastGood != nil, fmt.Errorf("failed to build the base configuration: %w", err)
+		// The last good build left a router's own middleware out on a
+		// Traefik read that no longer counts. Pangolin's last answer is
+		// merged again, so those routers get their own copies back and
+		// nothing else changes.
+		rebuilt := (*ProxiedTraefikConfig)(nil)
+		if lastGood.omissionsExpired(time.Now()) && len(lastGood.upstream) > 0 {
+			rebuilt, _ = cp.decodePangolinConfig(lastGood.upstream)
+		}
+		if rebuilt == nil {
+			return lastGood, lastGood != nil, baseErr
+		}
+		config, owned = rebuilt, nil
 	}
 
 	// Merge MW-manager additions (no lock needed, operates on local config)
@@ -242,6 +265,9 @@ func (cp *ConfigProxy) mergedConfig(ctx context.Context) (config *ProxiedTraefik
 	cp.cache = config
 	cp.cacheGeneration = generation
 	cp.cacheExpiry = time.Now().Add(cp.cacheDuration)
+	if !config.omitUntil.IsZero() && config.omitUntil.Before(cp.cacheExpiry) {
+		cp.cacheExpiry = config.omitUntil
+	}
 	cp.published = build
 	changed := !reflect.DeepEqual(cp.warnings, warnings)
 	cp.warnings = warnings
@@ -256,6 +282,9 @@ func (cp *ConfigProxy) mergedConfig(ctx context.Context) (config *ProxiedTraefik
 		}
 	}
 
+	if baseErr != nil {
+		return config, true, baseErr
+	}
 	return config, false, nil
 }
 
@@ -373,6 +402,12 @@ func (cp *ConfigProxy) fetchPangolinConfig(ctx context.Context) (*ProxiedTraefik
 	if err != nil {
 		return nil, err
 	}
+	return cp.decodePangolinConfig(raw)
+}
+
+// decodePangolinConfig decodes Pangolin's configuration document and keeps
+// its bytes.
+func (cp *ConfigProxy) decodePangolinConfig(raw []byte) (*ProxiedTraefikConfig, error) {
 	var config ProxiedTraefikConfig
 	if err := json.Unmarshal(raw, &config); err != nil {
 		return nil, fmt.Errorf("failed to decode Pangolin response: %w", err)

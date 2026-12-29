@@ -54,7 +54,11 @@ func (f *TraefikFetcher) fetchAllEndpointsConcurrently(ctx context.Context, base
 		wg.Add(1)
 		go func(name, path string) {
 			defer wg.Done()
-			data, err := f.fetch(ctx, baseURL+path)
+			fetch := f.fetchAllPages
+			if name == "overview" || name == "version" {
+				fetch = f.fetch
+			}
+			data, err := fetch(ctx, baseURL+path)
 			results <- fetchResult{name: name, data: data, err: err}
 		}(name, path)
 	}

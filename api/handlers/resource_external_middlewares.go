@@ -35,6 +35,10 @@ func (h *ResourceHandler) AssignExternalMiddleware(w http.ResponseWriter, r *htt
 		ResponseWithError(w, r, http.StatusBadRequest, "Middleware name is required")
 		return
 	}
+	if !removableName(input.MiddlewareName) {
+		ResponseWithError(w, r, http.StatusBadRequest, fmt.Sprintf("Middleware name may be at most %d characters of letters, digits, '.', '_', '-' and '@'.", maxParamLength))
+		return
+	}
 
 	// Default priority
 	if input.Priority <= 0 {

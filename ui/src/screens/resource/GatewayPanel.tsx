@@ -119,6 +119,15 @@ function sameRouters(changed: GatewayChange['changed'], routers: readonly Resour
   return want.length === got.length && want.every((id, index) => id === got[index])
 }
 
+/**
+ * The routers a fill covers: the ones it changes, and the ones it skips
+ * because their entry point already adds the middleware. The table counts
+ * only a router's own assignments, so both are what it shows as missing.
+ */
+function covered(preview: GatewayChange): GatewayChange['changed'] {
+  return [...preview.changed, ...preview.skipped.filter((router) => router.reason === 'entrypoint')]
+}
+
 function GatewayCoverage({ gatewayId, routers, active }: { gatewayId: number; routers: Resource[]; active: boolean }) {
   const client = useQueryClient()
   const coverage = gatewayMiddlewares(routers)
@@ -127,13 +136,15 @@ function GatewayCoverage({ gatewayId, routers, active }: { gatewayId: number; ro
   // gives the routers the table names, and is sent with that answer's
   // revision so the server refuses it if anything moves in between.
   const stale = async () => {
-    await Promise.all(invalidate.map((queryKey) => client.invalidateQueries({ queryKey })))
+    // The status is refreshed without waiting, as after a change.
+    void client.invalidateQueries({ queryKey: keys.system.proxyStatus })
+    await client.invalidateQueries({ queryKey: keys.resources.all })
     throw new Error(GATEWAY_CHANGED)
   }
   const fill = useChange(
     async (entry: GatewayMiddleware) => {
       const preview = await gatewaysApi.assign(gatewayId, entry.target, entry.priority, { dryRun: true })
-      if (!sameRouters(preview.changed, entry.missing)) return stale()
+      if (!sameRouters(covered(preview), entry.missing)) return stale()
       return gatewaysApi.assign(gatewayId, entry.target, entry.priority, { revision: preview.revision })
     },
     { invalidate, success: (entry, change) => summary('Added', entry.name, change) },

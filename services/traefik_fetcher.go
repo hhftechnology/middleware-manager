@@ -2,6 +2,7 @@ package services
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -210,9 +211,16 @@ func (f *TraefikFetcher) fetchResourcesFromURL(ctx context.Context, baseURL stri
 
 // fetch performs an HTTP GET request and returns the response body
 func (f *TraefikFetcher) fetch(ctx context.Context, url string) ([]byte, error) {
+	body, _, err := f.fetchPage(ctx, url)
+	return body, err
+}
+
+// fetchPage performs an HTTP GET request and returns the response body and
+// Traefik's X-Next-Page header.
+func (f *TraefikFetcher) fetchPage(ctx context.Context, url string) ([]byte, string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
+		return nil, "", fmt.Errorf("failed to create request: %w", err)
 	}
 
 	req.Header.Set("Content-Type", "application/json")
@@ -221,21 +229,53 @@ func (f *TraefikFetcher) fetch(ctx context.Context, url string) ([]byte, error) 
 
 	resp, err := f.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("HTTP request failed: %w", err)
+		return nil, "", fmt.Errorf("HTTP request failed: %w", err)
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
+		return nil, "", fmt.Errorf("unexpected status code: %d", resp.StatusCode)
 	}
 
 	// Use limited reader to prevent memory issues (10MB limit)
 	body, err := readUpstreamBody(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
+		return nil, "", fmt.Errorf("failed to read response: %w", err)
 	}
 
-	return body, nil
+	return body, resp.Header.Get("X-Next-Page"), nil
+}
+
+// fetchAllPages reads every page of one of Traefik's lists and returns them
+// as one JSON array; an answer that is not a list is returned as it came. Traefik gives 100 entries a page unless asked for more,
+// and names the next page in X-Next-Page (page 1 again on the last).
+func (f *TraefikFetcher) fetchAllPages(ctx context.Context, url string) ([]byte, error) {
+	var all []json.RawMessage
+	for page := 1; ; page++ {
+		if page > maxRevocationPages {
+			return nil, fmt.Errorf("traefik's API named more than %d pages", maxRevocationPages)
+		}
+		body, next, err := f.fetchPage(ctx, fmt.Sprintf("%s?per_page=%d&page=%d", url, revocationPageSize, page))
+		if err != nil {
+			return nil, err
+		}
+		var items []json.RawMessage
+		if err := json.Unmarshal(body, &items); err != nil {
+			// An answer keyed by name is not paged; the decoders read it.
+			if page == 1 {
+				return body, nil
+			}
+			return nil, fmt.Errorf("page %d is not a list: %w", page, err)
+		}
+		all = append(all, items...)
+		if !laterPage(next, page) {
+			break
+		}
+	}
+	if all == nil {
+		all = []json.RawMessage{}
+	}
+	return json.Marshal(all)
 }
 
 // isTraefikSystemRouter checks if a router is a Traefik system router (to be skipped)

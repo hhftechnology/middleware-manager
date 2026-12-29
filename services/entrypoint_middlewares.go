@@ -100,6 +100,8 @@ type EntrypointSnapshot struct {
 	// kinds maps every middleware reference Traefik reported to its kind,
 	// so an external middleware's kind can be compared too.
 	kinds map[string]string
+	// origin is the address of the Traefik API it was read from.
+	origin string
 }
 
 // Middlewares returns the middlewares the given entry points add, without
@@ -200,13 +202,34 @@ func NewEntrypointReader(traefik func() *TraefikFetcher, static func() (map[stri
 }
 
 // Snapshot returns the last snapshot read. It is never nil.
+//
+// What one Traefik said its entry points add says nothing about another, so
+// once the Traefik address has changed, a read from the old one is returned
+// as unconfirmed (no read time) until the new one is read.
 func (r *EntrypointReader) Snapshot() *EntrypointSnapshot {
 	if r == nil {
 		return &EntrypointSnapshot{Source: EntrypointSourceNone}
 	}
 	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.snapshot
+	snapshot := r.snapshot
+	r.mu.RUnlock()
+	if snapshot.Source == EntrypointSourceTraefikAPI && r.traefikAddress() != snapshot.origin {
+		unconfirmed := *snapshot
+		unconfirmed.ReadAt = time.Time{}
+		return &unconfirmed
+	}
+	return snapshot
+}
+
+// traefikAddress is the address of the Traefik API the reader reads now.
+func (r *EntrypointReader) traefikAddress() string {
+	if r.traefik == nil {
+		return ""
+	}
+	if fetcher := r.traefik(); fetcher != nil {
+		return fetcher.config.URL
+	}
+	return ""
 }
 
 // Start refreshes the snapshot every interval until Stop. Call Refresh once
@@ -256,6 +279,10 @@ func (r *EntrypointReader) Refresh(ctx context.Context) {
 func sameSnapshot(a, b *EntrypointSnapshot) bool {
 	if a == nil || b == nil {
 		return a == b
+	}
+	// A read from another Traefik confirms what the first did not.
+	if a.origin != b.origin {
+		return false
 	}
 	if !slices.EqualFunc(a.Entrypoints, b.Entrypoints, func(x, y EntrypointInfo) bool {
 		return x.Name == y.Name && slices.Equal(x.Middlewares, y.Middlewares)
@@ -315,6 +342,7 @@ func (r *EntrypointReader) read(ctx context.Context) *EntrypointSnapshot {
 				slog.Debug("Traefik's API could not be read for entry point middlewares", slog.String("error", err.Error()))
 			} else if full != nil && full.Entrypoints != nil {
 				data = full
+				snapshot.origin = fetcher.config.URL
 			}
 		}
 	}
@@ -365,11 +393,13 @@ func (r *EntrypointReader) read(ctx context.Context) *EntrypointSnapshot {
 	}
 	slices.SortFunc(snapshot.Entrypoints, func(a, b EntrypointInfo) int { return strings.Compare(a.Name, b.Name) })
 
+	// A static file found next to the configured path can be an old copy,
+	// so it never outweighs Traefik reporting the middleware as working.
 	for _, ep := range snapshot.Entrypoints {
 		for _, mw := range ep.Middlewares {
 			_, provider, _ := strings.Cut(mw.Ref, "@")
 			switch {
-			case provider == "file" && static.read && !static.fileProvider:
+			case provider == "file" && static.read && !static.fileProvider && mw.Status != "enabled":
 				snapshot.Problems = append(snapshot.Problems, EntrypointProblem{
 					Code: EntrypointProblemNoFileProvider, Entrypoint: ep.Name, Middleware: mw.Ref,
 					Message: fmt.Sprintf("The %s entry point adds %s, but Traefik's static configuration declares no file provider, "+

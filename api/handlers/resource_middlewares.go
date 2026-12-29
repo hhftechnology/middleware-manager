@@ -153,7 +153,18 @@ func (h *ResourceHandler) AssignMultipleMiddlewares(w http.ResponseWriter, r *ht
 		return
 	}
 
+	// A repeat refuses the whole request before anything is written, so a
+	// conflict leaves no partial change. An id that does not exist is skipped
+	// below, so it is not checked here and cannot stop the others.
 	for _, mw := range input.Middlewares {
+		var known int
+		err := h.DB.QueryRow("SELECT 1 FROM middlewares WHERE id = ?", mw.MiddlewareID).Scan(&known)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		} else if err != nil {
+			ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("checking middleware existence: %w", err))
+			return
+		}
 		if entrypoint, added := h.entrypointAdds(entrypoints, util.TraefikObjectName(mw.MiddlewareID)); added {
 			ResponseWithError(w, r, http.StatusConflict, entrypointRepeatMessage(mw.MiddlewareID+"@http", entrypoint))
 			return

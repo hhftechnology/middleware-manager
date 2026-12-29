@@ -18,10 +18,21 @@ function logicalMiddlewareCount(resource: LogicalResource): number {
   return resource.kind === 'gateway' ? gatewayMiddlewares(resource.routers).length : middlewareCount(resource.primary)
 }
 
-/** The protections turned on for any of its routers, in words. */
+/**
+ * The protections turned on for any of its routers, in words. One that is on
+ * only some of a gateway's routers says how many, so it does not read as on
+ * them all.
+ */
 function logicalProtections(resource: LogicalResource): string {
-  const all = new Set(resource.routers.flatMap((router) => protections(router)))
-  return [...all].join(', ') || 'None'
+  const total = resource.routers.length
+  const counts = new Map<string, number>()
+  for (const router of resource.routers) {
+    for (const protection of protections(router)) counts.set(protection, (counts.get(protection) ?? 0) + 1)
+  }
+  const words = [...counts].map(([protection, on]) =>
+    on === total ? protection : `${protection} (${on} of ${total} router${total === 1 ? '' : 's'})`,
+  )
+  return words.join(', ') || 'None'
 }
 
 const COLUMNS: TableColumn<LogicalResource>[] = [
