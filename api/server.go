@@ -422,10 +422,19 @@ func isAPIPath(p string) bool {
 // entrypointInterval is how often the entry points' middlewares are read again.
 const entrypointInterval = 30 * time.Second
 
+// entrypointFirstRead bounds the read made before the server answers, so a
+// Traefik that does not answer delays the start by no more than this.
+const entrypointFirstRead = 3 * time.Second
+
 func (s *Server) Serve(listener net.Listener) error {
 	// The CA's upkeep runs while the server does: it signs the CRL again
 	// before it expires and ends a rollover's overlap on time.
 	s.mtlsHandler.CertGenerator.StartMaintenance()
+	// The first read is made before the server answers, so Traefik's first
+	// poll is built with it and a later read does not end a build under way.
+	ctx, cancel := context.WithTimeout(context.Background(), entrypointFirstRead)
+	s.entrypoints.Refresh(ctx)
+	cancel()
 	go s.entrypoints.Start(entrypointInterval)
 	slog.Info("api server listening", slog.String("address", listener.Addr().String()))
 

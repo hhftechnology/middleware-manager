@@ -79,6 +79,9 @@ func TestAssignRefusesWhatTheEntrypointAlreadyAdds(t *testing.T) {
 		_ = rows.Scan(&s)
 		stored = append(stored, s)
 	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
 	if want := []string{"plain crowdsec@file", "secure mm-only"}; !reflect.DeepEqual(stored, want) {
 		t.Fatalf("stored = %v, want %v", stored, want)
 	}

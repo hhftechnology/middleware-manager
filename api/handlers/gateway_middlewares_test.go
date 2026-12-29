@@ -48,6 +48,9 @@ func assignments(t *testing.T, db *database.DB) map[string]int {
 		}
 		got[id] = priority
 	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
 	return got
 }
 

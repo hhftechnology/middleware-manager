@@ -43,19 +43,19 @@ func TestClassifyRouter_BrowserGatewayRoles(t *testing.T) {
 // is ever folded into a gateway.
 func TestClassifyRouter_LeavesEverythingElseAlone(t *testing.T) {
 	for _, router := range []string{
-		"17-ssh-router-auth",                 // an ordinary resource named ssh
-		"1-App-1-router-auth",                // an ordinary HTTPS resource
-		"1-api-prefix-App-1-router-auth",     // a path-based router of an ordinary resource
-		"bg-r17-redirect",                    // the web redirect, never stored
-		"bg-r17-router-auth",                 // no role
-		"bg-r17-telnet-router-auth",          // not a protocol Pangolin serves
-		"bg-r17-ui-router-extra",             // trailing text
-		"xbg-r17-ui-router-auth",             // leading text
-		"bg-r-ui-router-auth",                // no id
-		"bg-rabc-ui-router-auth",             // id not a number
-		"bg-r017-ui-router-auth",             // a leading zero would let r17 and r017 meet
-		"bg-r0-ui-router-auth",               // Pangolin ids start at 1
-		"bg-r12345678901-ui-router-auth",     // longer than any id Pangolin issues
+		"17-ssh-router-auth",             // an ordinary resource named ssh
+		"1-App-1-router-auth",            // an ordinary HTTPS resource
+		"1-api-prefix-App-1-router-auth", // a path-based router of an ordinary resource
+		"bg-r17-redirect",                // the web redirect, never stored
+		"bg-r17-router-auth",             // no role
+		"bg-r17-telnet-router-auth",      // not a protocol Pangolin serves
+		"bg-r17-ui-router-extra",         // trailing text
+		"xbg-r17-ui-router-auth",         // leading text
+		"bg-r-ui-router-auth",            // no id
+		"bg-rabc-ui-router-auth",         // id not a number
+		"bg-r017-ui-router-auth",         // a leading zero would let r17 and r017 meet
+		"bg-r0-ui-router-auth",           // Pangolin ids start at 1
+		"bg-r12345678901-ui-router-auth", // longer than any id Pangolin issues
 		"bg-r17-maintenance-router-assets-auth",
 		"BG-R17-UI-ROUTER-AUTH", // case matters to Traefik
 		"bg-r17-ui-router@http@file",

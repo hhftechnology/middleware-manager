@@ -175,7 +175,7 @@ type EntrypointReader struct {
 // NewEntrypointReader returns a reader. Either source may be nil.
 func NewEntrypointReader(traefik func() *TraefikFetcher, static func() (map[string]interface{}, error), changed func()) *EntrypointReader {
 	return &EntrypointReader{traefik: traefik, static: static, changed: changed, task: newBackgroundTask(),
-		snapshot: &EntrypointSnapshot{Source: EntrypointSourceNone}}
+		snapshot: &EntrypointSnapshot{Source: EntrypointSourceNone, kinds: map[string]string{}}}
 }
 
 // Snapshot returns the last snapshot read. It is never nil.
@@ -188,7 +188,9 @@ func (r *EntrypointReader) Snapshot() *EntrypointSnapshot {
 	return r.snapshot
 }
 
-// Start refreshes the snapshot now and then every interval until Stop.
+// Start refreshes the snapshot every interval until Stop. Call Refresh once
+// before it, so the first configuration Traefik is served already knows what
+// the entry points add.
 func (r *EntrypointReader) Start(interval time.Duration) {
 	if !r.task.begin() {
 		return
@@ -196,7 +198,6 @@ func (r *EntrypointReader) Start(interval time.Duration) {
 	defer r.task.finish()
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
-	r.Refresh(context.Background())
 	for {
 		select {
 		case <-ticker.C:
@@ -226,13 +227,22 @@ func (r *EntrypointReader) Refresh(ctx context.Context) {
 	}
 }
 
+// sameSnapshot reports whether two snapshots lead to the same served
+// configuration: the same middlewares on the same entry points, and the same
+// kinds for the middlewares Traefik reported. Where they were read from and
+// the problems found only change the status, which reads the snapshot live,
+// so they do not end the configuration cache.
 func sameSnapshot(a, b *EntrypointSnapshot) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	return a.Source == b.Source && slices.EqualFunc(a.Entrypoints, b.Entrypoints, func(x, y EntrypointInfo) bool {
+	if !slices.EqualFunc(a.Entrypoints, b.Entrypoints, func(x, y EntrypointInfo) bool {
 		return x.Name == y.Name && slices.Equal(x.Middlewares, y.Middlewares)
-	}) && slices.Equal(a.Problems, b.Problems)
+	}) {
+		return false
+	}
+	// Kinds are only compared against what an entry point adds.
+	return len(a.Entrypoints) == 0 || maps.Equal(a.kinds, b.kinds)
 }
 
 // staticView is what the static file says.

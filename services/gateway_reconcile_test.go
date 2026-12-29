@@ -45,6 +45,9 @@ func statusByRouter(t *testing.T, db *database.DB, host string) map[string]strin
 		}
 		got[router] = status
 	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
 	return got
 }
 
@@ -155,6 +158,9 @@ func TestResourceWatcherRepeatedPollIsIdempotent(t *testing.T) {
 				t.Fatal(err)
 			}
 			b.WriteString(id + " " + router + " " + status + " " + updated + "\n")
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatal(err)
 		}
 		return b.String()
 	}

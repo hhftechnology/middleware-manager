@@ -207,21 +207,30 @@ func TestEntrypointReaderCallsChangedOnlyOnChange(t *testing.T) {
 	}
 	config = reporterStatic(true)
 	r.Refresh(context.Background())
+	if calls.Load() != 1 {
+		t.Fatalf("changed called %d times; a new file provider changes no served router", calls.Load())
+	}
+	config["entryPoints"].(map[string]interface{})["web"] = map[string]interface{}{"http": map[string]interface{}{"middlewares": []interface{}{"x@file"}}}
+	r.Refresh(context.Background())
 	if calls.Load() != 2 {
-		t.Fatalf("changed called %d times, want 2 after the file provider was added", calls.Load())
+		t.Fatalf("changed called %d times, want 2 after an entry point middleware was added", calls.Load())
 	}
 }
 
 func TestEntrypointReaderStartStop(t *testing.T) {
-	r := NewEntrypointReader(nil, staticReader(reporterStatic(false), nil), nil)
-	go r.Start(time.Hour)
+	var reads atomic.Int32
+	r := NewEntrypointReader(nil, func() (map[string]interface{}, error) {
+		reads.Add(1)
+		return reporterStatic(false), nil
+	}, nil)
+	go r.Start(5 * time.Millisecond)
 	deadline := time.Now().Add(5 * time.Second)
-	for r.Snapshot().Source != EntrypointSourceStaticFile && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
+	for reads.Load() == 0 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
 	}
 	r.Stop()
-	if r.Snapshot().Source != EntrypointSourceStaticFile {
-		t.Fatal("Start did not read the static file")
+	if reads.Load() == 0 || r.Snapshot().Source != EntrypointSourceStaticFile {
+		t.Fatal("Start did not read the static file on its tick")
 	}
 	NewEntrypointReader(nil, nil, nil).Stop() // stopping a reader that never started returns
 }
@@ -247,5 +256,17 @@ func TestQualifyRefAndMiddlewareKind(t *testing.T) {
 		if got := MiddlewareKind(odd); got != "" {
 			t.Errorf("MiddlewareKind(%v) = %q, want empty", odd, got)
 		}
+	}
+}
+
+// Reading the same nothing from another source, or finding a problem, does
+// not end the configuration cache: neither changes what Traefik is served.
+func TestEntrypointReaderIgnoresChangesThatDoNotReachTraefik(t *testing.T) {
+	var calls atomic.Int32
+	config := map[string]interface{}{"providers": map[string]interface{}{}}
+	r := NewEntrypointReader(nil, func() (map[string]interface{}, error) { return config, nil }, func() { calls.Add(1) })
+	r.Refresh(context.Background())
+	if calls.Load() != 0 {
+		t.Fatalf("an empty static file ended the cache %d times", calls.Load())
 	}
 }
