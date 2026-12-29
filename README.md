@@ -843,7 +843,7 @@ Keeping certificates safe:
   - `entrypoint_partial`: some, not all, of the router's entry points add it, so it stays on the router.
   - `entrypoint_unconfirmed`: an entry point is said to add it, but Traefik has not confirmed that recently, so it stays on the router.
   - `entrypoint_same_kind`: the entry point adds a middleware of the same kind, such as a second CrowdSec bouncer, so both run.
-  - `entrypoint_in_chain`: a chain on the router runs a middleware the entry point already adds, so it runs twice. The chain is still served.
+  - `entrypoint_in_chain`: a chain on the router runs a middleware the entry point already adds, so it runs twice, or may run twice when Traefik has not confirmed just now that the entry point adds it. The chain is still served.
 - **Traefik says `middleware "crowdsec@file" does not exist` and sites are down.** The entry point names a file provider middleware and no file provider defines it. See [If Traefik turned off your sites after the change](#if-traefik-turned-off-your-sites-after-the-change). `/api/traefik-config/status` reports it under `entrypoints.problems` as `entrypoint_file_provider_missing` or `entrypoint_middleware_missing`.
 - **Pangolin shows fewer resources than Middleware Manager has routers.** A browser gateway is several routers, shown as one row. Counts on the Resources list and the dashboard are of Pangolin resources; `GET /api/resources` still lists one object per router, with `group_key`, `group_kind` and `group_role` naming its gateway.
 - **Traefik logs a provider error.** Check that Traefik can reach the endpoint in its HTTP provider, and that `/ready` on Middleware Manager answers 200.
