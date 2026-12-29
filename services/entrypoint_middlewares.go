@@ -365,11 +365,13 @@ func (r *EntrypointReader) read(ctx context.Context) *EntrypointSnapshot {
 	}
 	slices.SortFunc(snapshot.Entrypoints, func(a, b EntrypointInfo) int { return strings.Compare(a.Name, b.Name) })
 
+	// A static file found next to the configured path can be an old copy,
+	// so it never outweighs Traefik reporting the middleware as working.
 	for _, ep := range snapshot.Entrypoints {
 		for _, mw := range ep.Middlewares {
 			_, provider, _ := strings.Cut(mw.Ref, "@")
 			switch {
-			case provider == "file" && static.read && !static.fileProvider:
+			case provider == "file" && static.read && !static.fileProvider && mw.Status != "enabled":
 				snapshot.Problems = append(snapshot.Problems, EntrypointProblem{
 					Code: EntrypointProblemNoFileProvider, Entrypoint: ep.Name, Middleware: mw.Ref,
 					Message: fmt.Sprintf("The %s entry point adds %s, but Traefik's static configuration declares no file provider, "+
