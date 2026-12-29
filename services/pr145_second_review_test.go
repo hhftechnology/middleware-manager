@@ -5,7 +5,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 // CodeRabbit's second review of PR 145 (major): resource discovery reads every
@@ -39,5 +42,36 @@ func TestRunningHTTPRoutersReadsEveryPage(t *testing.T) {
 	last := routers[100]
 	if last["name"] != "last@docker" || last["ruleSyntax"] != "v3" {
 		t.Fatalf("last router = %v, want it as Traefik reported it", last)
+	}
+}
+
+// CodeRabbit's second review of PR 145: the Traefik read a build left a
+// middleware out on can stop counting while the build runs. That build is
+// not answered with; it is made again, and the router keeps its own copy.
+func TestABuildIsNotAnsweredWithAnOmissionThatExpiredWhileItRan(t *testing.T) {
+	var fail atomic.Bool
+	cp := omissionSetup(t, &fail)
+	readAt := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	clock := readAt.Add(EntrypointFreshFor - time.Millisecond)
+	cp.now = func() time.Time { return clock }
+	cp.SetEntrypointSource(func() *EntrypointSnapshot {
+		s := entrypointSnapshot()
+		s.ReadAt = readAt
+		return s
+	})
+	ran := false
+	afterMerge = func() {
+		if !ran {
+			ran = true
+			clock = readAt.Add(EntrypointFreshFor + time.Millisecond)
+		}
+	}
+	t.Cleanup(func() { afterMerge = nil })
+	config, err := cp.GetMergedConfig(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := serveConfig(t, config).routerMiddlewares(t, "router-1"); !slices.Contains(got, "crowdsec@file") {
+		t.Fatalf("router-1 = %v, want its own crowdsec@file: the read it was left out on stopped counting before the answer", got)
 	}
 }
