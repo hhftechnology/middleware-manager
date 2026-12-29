@@ -41,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `GET /api/plugins/configpath` also reports `effectivePath`, the file plugins are listed from, and `status`: `found`, `discovered`, `missing`, `unreadable` or `unset`. The Plugins page and Settings say when the file is missing or read under another name, and Settings offers Use this file to save a file found under another name as the path.
 
 ### Fixed
+- When Traefik answers its entry points but not its middleware list, the entry point's middlewares read as unknown instead of missing, so no false "missing" problem is reported and nothing is left off a router. Traefik's full read now names the parts that did not answer (`unread`).
 
 - A browser gateway entering Pangolin's maintenance mode with a middleware on one of its routers no longer stops Pangolin's changes reaching Traefik. The watcher took the maintenance routers for an unproven rename and the configuration endpoint answered 502 until the gateway left maintenance. The gateway's own router names now prove the change.
 - A router that comes back under the same name, such as a gateway's after maintenance mode, makes its disabled resource active again with its middlewares. Before, a second, empty resource was made and the middlewares stayed on the disabled one.

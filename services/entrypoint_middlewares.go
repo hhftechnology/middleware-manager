@@ -322,6 +322,9 @@ func (r *EntrypointReader) read(ctx context.Context) *EntrypointSnapshot {
 	switch {
 	case data != nil:
 		snapshot.Source = EntrypointSourceTraefikAPI
+		// Without Traefik's middleware list, what an entry point adds is
+		// not known to be missing or working.
+		listed := !slices.Contains(data.Unread, "http_middlewares")
 		known := map[string]models.TraefikMiddleware{}
 		for _, mw := range data.HTTPMiddlewares {
 			ref := QualifyRef(mw.Name, mw.Provider)
@@ -335,6 +338,8 @@ func (r *EntrypointReader) read(ctx context.Context) *EntrypointSnapshot {
 					entry := EntrypointMiddleware{Ref: ref, Status: "enabled"}
 					mw, found := known[ref]
 					switch {
+					case !listed:
+						entry.Status = "unknown"
 					case !found:
 						entry.Status = "missing"
 					case mw.Status != "" && mw.Status != "enabled":

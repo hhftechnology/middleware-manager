@@ -272,3 +272,44 @@ func TestEntrypointReaderIgnoresChangesThatDoNotReachTraefik(t *testing.T) {
 		t.Fatalf("an empty static file ended the cache %d times", calls.Load())
 	}
 }
+
+// When Traefik answers its entry points but not its middleware list, what the
+// entry points add is not known to be missing. It reads as unknown, with no
+// "missing" problem, and nothing is left off a router on it.
+func TestEntrypointReaderPartialTraefikAnswerIsUnknownNotMissing(t *testing.T) {
+	handler, err := fakeupstream.Handler(fakeupstream.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/entrypoints":
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{"name": "websecure", "address": ":443", "http": map[string]any{"middlewares": []string{"crowdsec@file"}}},
+			})
+		case "/api/http/middlewares":
+			http.Error(w, "down", http.StatusServiceUnavailable)
+		default:
+			handler.ServeHTTP(w, r)
+		}
+	}))
+	t.Cleanup(server.Close)
+	fetcher := newTraefikFetcherForTest(t, server)
+	r := NewEntrypointReader(func() *TraefikFetcher { return fetcher }, nil, nil)
+	r.Refresh(context.Background())
+	s := r.Snapshot()
+	if s.Source != EntrypointSourceTraefikAPI {
+		t.Fatalf("source = %q", s.Source)
+	}
+	if got := s.Entrypoints[0].Middlewares[0]; got.Status != "unknown" || got.Kind != "" {
+		t.Fatalf("middleware = %+v, want status unknown", got)
+	}
+	for _, p := range s.Problems {
+		if p.Code == EntrypointProblemMissing {
+			t.Fatalf("a middleware Traefik did not list was reported missing: %+v", p)
+		}
+	}
+	if c := s.Coverage([]string{"websecure"}, "crowdsec@file", time.Now()); c != CoverageUnconfirmed {
+		t.Fatalf("coverage = %v, want unconfirmed", c)
+	}
+}

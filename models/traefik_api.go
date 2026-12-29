@@ -239,6 +239,11 @@ type FullTraefikData struct {
 	Overview    *TraefikOverview    `json:"overview,omitempty"`
 	Version     *TraefikVersion     `json:"version,omitempty"`
 	Entrypoints []TraefikEntrypoint `json:"entrypoints,omitempty"`
+
+	// Unread names the parts of Traefik's API that could be done without
+	// but did not answer, such as "http_middlewares", so an empty list is
+	// not taken for a part that answered with nothing.
+	Unread []string `json:"unread,omitempty"`
 }
 
 // GetHTTPRouterCount returns the count of HTTP routers
