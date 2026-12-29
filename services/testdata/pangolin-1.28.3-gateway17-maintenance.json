@@ -1,0 +1,879 @@
+{
+ "http": {
+  "middlewares": {
+   "ai-gateway-trust-headers-resource": {
+    "headers": {
+     "customRequestHeaders": {
+      "X-Pangolin-Ai-Gateway-Auth": "<redacted>",
+      "X-Pangolin-Ai-Gateway-Resource-Type": "resource"
+     }
+    }
+   },
+   "ai-gateway-trust-headers-site-resource": {
+    "headers": {
+     "customRequestHeaders": {
+      "X-Pangolin-Ai-Gateway-Auth": "<redacted>",
+      "X-Pangolin-Ai-Gateway-Resource-Type": "site-resource"
+     }
+    }
+   },
+   "badger": {
+    "plugin": {
+     "badger": {
+      "accessTokenHeader": "P-Access-Token",
+      "accessTokenIdHeader": "P-Access-Token-Id",
+      "accessTokenQueryParam": "p_token",
+      "apiBaseUrl": "http://pangolin:3001/api/v1",
+      "customIPHeader": "",
+      "disableDefaultCFIPs": false,
+      "remoteEmailHeader": "Remote-Email",
+      "remoteNameHeader": "Remote-Name",
+      "remoteRoleHeader": "Remote-Role",
+      "remoteUserHeader": "Remote-User",
+      "remoteUserIdHeader": "Remote-User-Id",
+      "remoteVirtualApiKeyIdHeader": "Remote-Virtual-Api-Key-Id",
+      "resourceSessionRequestParam": "resource_session_request_param",
+      "trustip": [],
+      "userSessionCookieName": "p_session_token"
+     }
+    }
+   },
+   "bg-r17-maintenance-headers": {
+    "headers": {
+     "customRequestHeaders": {
+      "Host": "app.pangolin.net",
+      "X-Pangolin-Browser-Gateway-Auth": "<redacted>",
+      "p-host": "gw17.lab.test"
+     }
+    }
+   },
+   "bg-r17-maintenance-rewrite": {
+    "replacePathRegex": {
+     "regex": "^/(.*)",
+     "replacement": "/maintenance-screen"
+    }
+   },
+   "bg-r18-ui-headers": {
+    "headers": {
+     "customRequestHeaders": {
+      "Host": "app.pangolin.net",
+      "X-Pangolin-Browser-Gateway-Auth": "<redacted>",
+      "p-host": "gw18.lab.test"
+     }
+    }
+   },
+   "bg-r18-ui-rewrite": {
+    "replacePathRegex": {
+     "regex": "^/(.*)",
+     "replacement": "/vnc"
+    }
+   },
+   "bg-r19-ui-headers": {
+    "headers": {
+     "customRequestHeaders": {
+      "Host": "app.pangolin.net",
+      "X-Pangolin-Browser-Gateway-Auth": "<redacted>",
+      "p-host": "gw19.lab.test"
+     }
+    }
+   },
+   "bg-r19-ui-rewrite": {
+    "replacePathRegex": {
+     "regex": "^/(.*)",
+     "replacement": "/rdp"
+    }
+   },
+   "bg-r20-ui-headers": {
+    "headers": {
+     "customRequestHeaders": {
+      "Host": "app.pangolin.net",
+      "X-Pangolin-Browser-Gateway-Auth": "<redacted>",
+      "p-host": "gw20.lab.test"
+     }
+    }
+   },
+   "bg-r20-ui-rewrite": {
+    "replacePathRegex": {
+     "regex": "^/(.*)",
+     "replacement": "/ssh"
+    }
+   },
+   "bg-ratelimit": {
+    "rateLimit": {
+     "average": 30,
+     "burst": 50
+    }
+   },
+   "redirect-to-https": {
+    "redirectScheme": {
+     "scheme": "https"
+    }
+   }
+  },
+  "routers": {
+   "1-App-1-router": {
+    "entryPoints": [
+     "websecure"
+    ],
+    "middlewares": [
+     "badger"
+    ],
+    "priority": 100,
+    "rule": "Host(`app1.lab.test`)",
+    "service": "1-App-1-service",
+    "tls": {
+     "certResolver": "letsencrypt"
+    }
+   },
+   "1-App-1-router-redirect": {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "redirect-to-https"
+    ],
+    "priority": 100,
+    "rule": "Host(`app1.lab.test`)",
+    "service": "1-App-1-service"
+   },
+   "10-App-10-router": {
+    "entryPoints": [
+     "websecure"
+    ],
+    "middlewares": [
+     "badger"
+    ],
+    "priority": 100,
+    "rule": "Host(`app10.lab.test`)",
+    "service": "10-App-10-service",
+    "tls": {
+     "certResolver": "letsencrypt"
+    }
+   },
+   "10-App-10-router-redirect": {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "redirect-to-https"
+    ],
+    "priority": 100,
+    "rule": "Host(`app10.lab.test`)",
+    "service": "10-App-10-service"
+   },
+   "11-App-11-router": {
+    "entryPoints": [
+     "websecure"
+    ],
+    "middlewares": [
+     "badger"
+    ],
+    "priority": 100,
+    "rule": "Host(`app11.lab.test`)",
+    "service": "11-App-11-service",
+    "tls": {
+     "certResolver": "letsencrypt"
+    }
+   },
+   "11-App-11-router-redirect": {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "redirect-to-https"
+    ],
+    "priority": 100,
+    "rule": "Host(`app11.lab.test`)",
+    "service": "11-App-11-service"
+   },
+   "12-App-12-router": {
+    "entryPoints": [
+     "websecure"
+    ],
+    "middlewares": [
+     "badger"
+    ],
+    "priority": 100,
+    "rule": "Host(`app12.lab.test`)",
+    "service": "12-App-12-service",
+    "tls": {
+     "certResolver": "letsencrypt"
+    }
+   },
+   "12-App-12-router-redirect": {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "redirect-to-https"
+    ],
+    "priority": 100,
+    "rule": "Host(`app12.lab.test`)",
+    "service": "12-App-12-service"
+   },
+   "13-App-13-router": {
+    "entryPoints": [
+     "websecure"
+    ],
+    "middlewares": [
+     "badger"
+    ],
+    "priority": 100,
+    "rule": "Host(`app13.lab.test`)",
+    "service": "13-App-13-service",
+    "tls": {
+     "certResolver": "letsencrypt"
+    }
+   },
+   "13-App-13-router-redirect": {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "redirect-to-https"
+    ],
+    "priority": 100,
+    "rule": "Host(`app13.lab.test`)",
+    "service": "13-App-13-service"
+   },
+   "14-App-14-router": {
+    "entryPoints": [
+     "websecure"
+    ],
+    "middlewares": [
+     "badger"
+    ],
+    "priority": 100,
+    "rule": "Host(`app14.lab.test`)",
+    "service": "14-App-14-service",
+    "tls": {
+     "certResolver": "letsencrypt"
+    }
+   },
+   "14-App-14-router-redirect": {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "redirect-to-https"
+    ],
+    "priority": 100,
+    "rule": "Host(`app14.lab.test`)",
+    "service": "14-App-14-service"
+   },
+   "15-App-15-router": {
+    "entryPoints": [
+     "websecure"
+    ],
+    "middlewares": [
+     "badger"
+    ],
+    "priority": 100,
+    "rule": "Host(`app15.lab.test`)",
+    "service": "15-App-15-service",
+    "tls": {
+     "certResolver": "letsencrypt"
+    }
+   },
+   "15-App-15-router-redirect": {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "redirect-to-https"
+    ],
+    "priority": 100,
+    "rule": "Host(`app15.lab.test`)",
+    "service": "15-App-15-service"
+   },
+   "16-App-16-router": {
+    "entryPoints": [
+     "websecure"
+    ],
+    "middlewares": [
+     "badger"
+    ],
+    "priority": 100,
+    "rule": "Host(`app16.lab.test`)",
+    "service": "16-App-16-service",
+    "tls": {
+     "certResolver": "letsencrypt"
+    }
+   },
+   "16-App-16-router-redirect": {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "redirect-to-https"
+    ],
+    "priority": 100,
+    "rule": "Host(`app16.lab.test`)",
+    "service": "16-App-16-service"
+   },
+   "2-App-2-router": {
+    "entryPoints": [
+     "websecure"
+    ],
+    "middlewares": [
+     "badger"
+    ],
+    "priority": 100,
+    "rule": "Host(`app2.lab.test`)",
+    "service": "2-App-2-service",
+    "tls": {
+     "certResolver": "letsencrypt"
+    }
+   },
+   "2-App-2-router-redirect": {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "redirect-to-https"
+    ],
+    "priority": 100,
+    "rule": "Host(`app2.lab.test`)",
+    "service": "2-App-2-service"
+   },
+   "3-App-3-router": {
+    "entryPoints": [
+     "websecure"
+    ],
+    "middlewares": [
+     "badger"
+    ],
+    "priority": 100,
+    "rule": "Host(`app3.lab.test`)",
+    "service": "3-App-3-service",
+    "tls": {
+     "certResolver": "letsencrypt"
+    }
+   },
+   "3-App-3-router-redirect": {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "redirect-to-https"
+    ],
+    "priority": 100,
+    "rule": "Host(`app3.lab.test`)",
+    "service": "3-App-3-service"
+   },
+   "4-App-4-router": {
+    "entryPoints": [
+     "websecure"
+    ],
+    "middlewares": [
+     "badger"
+    ],
+    "priority": 100,
+    "rule": "Host(`app4.lab.test`)",
+    "service": "4-App-4-service",
+    "tls": {
+     "certResolver": "letsencrypt"
+    }
+   },
+   "4-App-4-router-redirect": {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "redirect-to-https"
+    ],
+    "priority": 100,
+    "rule": "Host(`app4.lab.test`)",
+    "service": "4-App-4-service"
+   },
+   "5-App-5-router": {
+    "entryPoints": [
+     "websecure"
+    ],
+    "middlewares": [
+     "badger"
+    ],
+    "priority": 100,
+    "rule": "Host(`app5.lab.test`)",
+    "service": "5-App-5-service",
+    "tls": {
+     "certResolver": "letsencrypt"
+    }
+   },
+   "5-App-5-router-redirect": {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "redirect-to-https"
+    ],
+    "priority": 100,
+    "rule": "Host(`app5.lab.test`)",
+    "service": "5-App-5-service"
+   },
+   "6-App-6-router": {
+    "entryPoints": [
+     "websecure"
+    ],
+    "middlewares": [
+     "badger"
+    ],
+    "priority": 100,
+    "rule": "Host(`app6.lab.test`)",
+    "service": "6-App-6-service",
+    "tls": {
+     "certResolver": "letsencrypt"
+    }
+   },
+   "6-App-6-router-redirect": {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "redirect-to-https"
+    ],
+    "priority": 100,
+    "rule": "Host(`app6.lab.test`)",
+    "service": "6-App-6-service"
+   },
+   "7-App-7-router": {
+    "entryPoints": [
+     "websecure"
+    ],
+    "middlewares": [
+     "badger"
+    ],
+    "priority": 100,
+    "rule": "Host(`app7.lab.test`)",
+    "service": "7-App-7-service",
+    "tls": {
+     "certResolver": "letsencrypt"
+    }
+   },
+   "7-App-7-router-redirect": {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "redirect-to-https"
+    ],
+    "priority": 100,
+    "rule": "Host(`app7.lab.test`)",
+    "service": "7-App-7-service"
+   },
+   "8-App-8-router": {
+    "entryPoints": [
+     "websecure"
+    ],
+    "middlewares": [
+     "badger"
+    ],
+    "priority": 100,
+    "rule": "Host(`app8.lab.test`)",
+    "service": "8-App-8-service",
+    "tls": {
+     "certResolver": "letsencrypt"
+    }
+   },
+   "8-App-8-router-redirect": {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "redirect-to-https"
+    ],
+    "priority": 100,
+    "rule": "Host(`app8.lab.test`)",
+    "service": "8-App-8-service"
+   },
+   "9-App-9-router": {
+    "entryPoints": [
+     "websecure"
+    ],
+    "middlewares": [
+     "badger"
+    ],
+    "priority": 100,
+    "rule": "Host(`app9.lab.test`)",
+    "service": "9-App-9-service",
+    "tls": {
+     "certResolver": "letsencrypt"
+    }
+   },
+   "9-App-9-router-redirect": {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "redirect-to-https"
+    ],
+    "priority": 100,
+    "rule": "Host(`app9.lab.test`)",
+    "service": "9-App-9-service"
+   },
+   "bg-r17-maintenance-router": {
+    "entryPoints": [
+     "websecure"
+    ],
+    "middlewares": [
+     "bg-r17-maintenance-rewrite",
+     "bg-r17-maintenance-headers"
+    ],
+    "priority": 2000,
+    "rule": "Host(`gw17.lab.test`)",
+    "service": "bg-r17-maintenance-service",
+    "tls": {
+     "certResolver": "letsencrypt"
+    }
+   },
+   "bg-r17-maintenance-router-assets": {
+    "entryPoints": [
+     "websecure"
+    ],
+    "middlewares": [
+     "bg-r17-maintenance-headers"
+    ],
+    "priority": 2001,
+    "rule": "Host(`gw17.lab.test`) && (PathPrefix(`/_next`) || PathRegexp(`^/__nextjs*`) || Path(`/favicon.ico`))",
+    "service": "bg-r17-maintenance-service",
+    "tls": {
+     "certResolver": "letsencrypt"
+    }
+   },
+   "bg-r17-redirect": {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "redirect-to-https"
+    ],
+    "priority": 100,
+    "rule": "Host(`gw17.lab.test`)",
+    "service": "bg-r17-ui-service"
+   },
+   "bg-r18-assets-router": {
+    "entryPoints": [
+     "websecure"
+    ],
+    "middlewares": [
+     "badger",
+     "bg-ratelimit",
+     "bg-r18-ui-headers"
+    ],
+    "priority": 101,
+    "rule": "Host(`gw18.lab.test`) && (PathPrefix(`/_next`) || PathRegexp(`^/__nextjs*`) || Path(`/favicon.ico`))",
+    "service": "bg-r18-ui-service",
+    "tls": {
+     "certResolver": "letsencrypt"
+    }
+   },
+   "bg-r18-redirect": {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "redirect-to-https"
+    ],
+    "priority": 100,
+    "rule": "Host(`gw18.lab.test`)",
+    "service": "bg-r18-ui-service"
+   },
+   "bg-r18-ui-router": {
+    "entryPoints": [
+     "websecure"
+    ],
+    "middlewares": [
+     "badger",
+     "bg-ratelimit",
+     "bg-r18-ui-rewrite",
+     "bg-r18-ui-headers"
+    ],
+    "priority": 100,
+    "rule": "Host(`gw18.lab.test`)",
+    "service": "bg-r18-ui-service",
+    "tls": {
+     "certResolver": "letsencrypt"
+    }
+   },
+   "bg-r18-vnc-router": {
+    "entryPoints": [
+     "websecure"
+    ],
+    "middlewares": [
+     "badger",
+     "bg-ratelimit"
+    ],
+    "priority": 110,
+    "rule": "Host(`gw18.lab.test`) && PathPrefix(`/gateway/vnc`)",
+    "service": "bg-r18-vnc-service",
+    "tls": {
+     "certResolver": "letsencrypt"
+    }
+   },
+   "bg-r19-assets-router": {
+    "entryPoints": [
+     "websecure"
+    ],
+    "middlewares": [
+     "badger",
+     "bg-ratelimit",
+     "bg-r19-ui-headers"
+    ],
+    "priority": 101,
+    "rule": "Host(`gw19.lab.test`) && (PathPrefix(`/_next`) || PathRegexp(`^/__nextjs*`) || Path(`/favicon.ico`))",
+    "service": "bg-r19-ui-service",
+    "tls": {
+     "certResolver": "letsencrypt"
+    }
+   },
+   "bg-r19-rdp-router": {
+    "entryPoints": [
+     "websecure"
+    ],
+    "middlewares": [
+     "badger",
+     "bg-ratelimit"
+    ],
+    "priority": 110,
+    "rule": "Host(`gw19.lab.test`) && PathPrefix(`/gateway/rdp`)",
+    "service": "bg-r19-rdp-service",
+    "tls": {
+     "certResolver": "letsencrypt"
+    }
+   },
+   "bg-r19-redirect": {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "redirect-to-https"
+    ],
+    "priority": 100,
+    "rule": "Host(`gw19.lab.test`)",
+    "service": "bg-r19-ui-service"
+   },
+   "bg-r19-ui-router": {
+    "entryPoints": [
+     "websecure"
+    ],
+    "middlewares": [
+     "badger",
+     "bg-ratelimit",
+     "bg-r19-ui-rewrite",
+     "bg-r19-ui-headers"
+    ],
+    "priority": 100,
+    "rule": "Host(`gw19.lab.test`)",
+    "service": "bg-r19-ui-service",
+    "tls": {
+     "certResolver": "letsencrypt"
+    }
+   },
+   "bg-r20-assets-router": {
+    "entryPoints": [
+     "websecure"
+    ],
+    "middlewares": [
+     "badger",
+     "bg-ratelimit",
+     "bg-r20-ui-headers"
+    ],
+    "priority": 101,
+    "rule": "Host(`gw20.lab.test`) && (PathPrefix(`/_next`) || PathRegexp(`^/__nextjs*`) || Path(`/favicon.ico`))",
+    "service": "bg-r20-ui-service",
+    "tls": {
+     "certResolver": "letsencrypt"
+    }
+   },
+   "bg-r20-redirect": {
+    "entryPoints": [
+     "web"
+    ],
+    "middlewares": [
+     "redirect-to-https"
+    ],
+    "priority": 100,
+    "rule": "Host(`gw20.lab.test`)",
+    "service": "bg-r20-ui-service"
+   },
+   "bg-r20-ssh-router": {
+    "entryPoints": [
+     "websecure"
+    ],
+    "middlewares": [
+     "badger",
+     "bg-ratelimit"
+    ],
+    "priority": 110,
+    "rule": "Host(`gw20.lab.test`) && PathPrefix(`/gateway/ssh`)",
+    "service": "bg-r20-ssh-service",
+    "tls": {
+     "certResolver": "letsencrypt"
+    }
+   },
+   "bg-r20-ui-router": {
+    "entryPoints": [
+     "websecure"
+    ],
+    "middlewares": [
+     "badger",
+     "bg-ratelimit",
+     "bg-r20-ui-rewrite",
+     "bg-r20-ui-headers"
+    ],
+    "priority": 100,
+    "rule": "Host(`gw20.lab.test`)",
+    "service": "bg-r20-ui-service",
+    "tls": {
+     "certResolver": "letsencrypt"
+    }
+   }
+  },
+  "services": {
+   "1-App-1-service": {
+    "loadBalancer": {
+     "servers": []
+    }
+   },
+   "10-App-10-service": {
+    "loadBalancer": {
+     "servers": []
+    }
+   },
+   "11-App-11-service": {
+    "loadBalancer": {
+     "servers": []
+    }
+   },
+   "12-App-12-service": {
+    "loadBalancer": {
+     "servers": []
+    }
+   },
+   "13-App-13-service": {
+    "loadBalancer": {
+     "servers": []
+    }
+   },
+   "14-App-14-service": {
+    "loadBalancer": {
+     "servers": []
+    }
+   },
+   "15-App-15-service": {
+    "loadBalancer": {
+     "servers": []
+    }
+   },
+   "16-App-16-service": {
+    "loadBalancer": {
+     "servers": []
+    }
+   },
+   "2-App-2-service": {
+    "loadBalancer": {
+     "servers": []
+    }
+   },
+   "3-App-3-service": {
+    "loadBalancer": {
+     "servers": []
+    }
+   },
+   "4-App-4-service": {
+    "loadBalancer": {
+     "servers": []
+    }
+   },
+   "5-App-5-service": {
+    "loadBalancer": {
+     "servers": []
+    }
+   },
+   "6-App-6-service": {
+    "loadBalancer": {
+     "servers": []
+    }
+   },
+   "7-App-7-service": {
+    "loadBalancer": {
+     "servers": []
+    }
+   },
+   "8-App-8-service": {
+    "loadBalancer": {
+     "servers": []
+    }
+   },
+   "9-App-9-service": {
+    "loadBalancer": {
+     "servers": []
+    }
+   },
+   "bg-r17-maintenance-service": {
+    "loadBalancer": {
+     "passHostHeader": true,
+     "servers": [
+      {
+       "url": "http://pangolin:3002"
+      }
+     ]
+    }
+   },
+   "bg-r18-ui-service": {
+    "loadBalancer": {
+     "servers": [
+      {
+       "url": "http://pangolin:3002"
+      }
+     ]
+    }
+   },
+   "bg-r18-vnc-service": {
+    "loadBalancer": {
+     "servers": [
+      {
+       "url": "http://100.89.128.4:39999"
+      }
+     ]
+    }
+   },
+   "bg-r19-rdp-service": {
+    "loadBalancer": {
+     "servers": [
+      {
+       "url": "http://100.89.128.4:39999"
+      }
+     ]
+    }
+   },
+   "bg-r19-ui-service": {
+    "loadBalancer": {
+     "servers": [
+      {
+       "url": "http://pangolin:3002"
+      }
+     ]
+    }
+   },
+   "bg-r20-ssh-service": {
+    "loadBalancer": {
+     "servers": [
+      {
+       "url": "http://100.89.128.4:39999"
+      }
+     ]
+    }
+   },
+   "bg-r20-ui-service": {
+    "loadBalancer": {
+     "servers": [
+      {
+       "url": "http://pangolin:3002"
+      }
+     ]
+    }
+   }
+  }
+ }
+}
