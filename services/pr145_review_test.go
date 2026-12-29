@@ -2,6 +2,7 @@ package services
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -147,5 +148,41 @@ func TestAGoneGatewayRouterDoesNotLendItsMiddlewareToTheMaintenanceRouter(t *tes
 	got, _ := servedRouterMiddlewares(t, db, jsonUpstream(t, body), "bg-r17-maintenance-router")
 	if slices.Contains(got["bg-r17-maintenance-router"], "crowdsec@file") {
 		t.Fatalf("the maintenance router got the gone UI router's middleware: %v", got["bg-r17-maintenance-router"])
+	}
+}
+
+// CodeRabbit on PR 145: Traefik pages its lists (100 a page by default) and
+// the middleware list was read once, so an entry point middleware on page 2
+// read as missing.
+func TestFetchFullDataReadsEveryPageOfTheMiddlewareList(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path != "/api/http/middlewares" {
+			_, _ = w.Write([]byte("[]"))
+			return
+		}
+		var page []models.TraefikMiddleware
+		switch r.URL.Query().Get("page") {
+		case "", "1":
+			for i := range 100 {
+				page = append(page, models.TraefikMiddleware{Name: fmt.Sprintf("mw-%03d@docker", i), Provider: "docker", Type: "headers"})
+			}
+			w.Header().Set("X-Next-Page", "2")
+		case "2":
+			page = []models.TraefikMiddleware{{Name: "crowdsec@file", Provider: "file", Type: "plugin", Status: "enabled"}}
+			w.Header().Set("X-Next-Page", "1")
+		}
+		_ = json.NewEncoder(w).Encode(page)
+	}))
+	t.Cleanup(server.Close)
+	data, err := NewTraefikFetcher(models.DataSourceConfig{Type: models.TraefikAPI, URL: server.URL}).FetchFullData(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := len(data.HTTPMiddlewares); n != 101 {
+		t.Fatalf("%d middlewares read, want 101 over two pages", n)
+	}
+	if !slices.ContainsFunc(data.HTTPMiddlewares, func(mw models.TraefikMiddleware) bool { return mw.Name == "crowdsec@file" }) {
+		t.Fatal("the middleware on page 2 was not read")
 	}
 }
