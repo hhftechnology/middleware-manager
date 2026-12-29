@@ -43,7 +43,7 @@ const statusSchema = z.object({
   warnings: z.array(warningSchema),
   /** Resources Pangolin's own mutual TLS covers, whose TLS settings are never changed here. */
   pangolin_mtls: z.array(z.string()),
-  /** What Traefik's entry points add to every router on them. A server before 5.1.1 sends none. */
+  /** What Traefik's entry points add to every router on them. An older server sends none. */
   entrypoints: entrypointStatusSchema.default({ source: 'none', entrypoints: [], problems: [] }),
 })
 

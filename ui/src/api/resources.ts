@@ -28,7 +28,7 @@ export const resourceSchema = z.object({
   mtls_external_data: z.string(),
   tls_hardening_enabled: z.boolean(),
   secure_headers_enabled: z.boolean(),
-  /** The Pangolin browser gateway this router belongs to, or empty. A server before 5.1.1 sends none. */
+  /** The Pangolin browser gateway this router belongs to, or empty. An older server sends none. */
   group_key: z.string().default(''),
   group_kind: z.string().default(''),
   group_role: z.string().default(''),
