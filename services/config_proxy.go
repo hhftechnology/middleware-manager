@@ -191,24 +191,27 @@ func (cp *ConfigProxy) mergedConfig(ctx context.Context) (config *ProxiedTraefik
 
 // baseCopy is a build's base configuration as it was before the merge, kept
 // so the build can be made again from it without asking the upstream twice.
+// generation is the one it was read under: once the cache is invalidated, as
+// when the data source changes, it no longer counts.
 type baseCopy struct {
-	raw      []byte
-	pangolin bool
-	owned    map[string]string
+	raw        []byte
+	pangolin   bool
+	owned      map[string]string
+	generation uint64
 }
 
 // copyBase keeps the base configuration of a build. Pangolin's own bytes are
 // already kept with it; a standalone base is encoded, with which router each
 // resource owns.
-func copyBase(config *ProxiedTraefikConfig, owned map[string]string) *baseCopy {
+func copyBase(config *ProxiedTraefikConfig, owned map[string]string, generation uint64) *baseCopy {
 	if owned == nil && len(config.upstream) > 0 {
-		return &baseCopy{raw: config.upstream, pangolin: true}
+		return &baseCopy{raw: config.upstream, pangolin: true, generation: generation}
 	}
 	raw, err := json.Marshal(config)
 	if err != nil {
 		return nil
 	}
-	return &baseCopy{raw: raw, owned: maps.Clone(owned)}
+	return &baseCopy{raw: raw, owned: maps.Clone(owned), generation: generation}
 }
 
 // restoreBase decodes a kept base configuration afresh.
@@ -240,7 +243,9 @@ var afterMerge func()
 // buildConfig is mergedConfig. reuse, when set, is the base of the build
 // before this one, which left a middleware out on a Traefik read that stopped
 // counting before it could be published: this build is made again from that
-// base, without asking the upstream a second time.
+// base, without asking the upstream a second time, unless the cache was
+// invalidated since that base was read: then it is read again from the source
+// configured now.
 func (cp *ConfigProxy) buildConfig(ctx context.Context, reuse *baseCopy) (config *ProxiedTraefikConfig, stale bool, err error) {
 	retried := reuse != nil
 	// Try to use cached config
@@ -258,7 +263,7 @@ func (cp *ConfigProxy) buildConfig(ctx context.Context, reuse *baseCopy) (config
 
 	// Build the base config OUTSIDE the lock to avoid blocking readers
 	var owned map[string]string
-	if retried {
+	if retried && reuse.generation == generation {
 		config, owned, err = cp.restoreBase(reuse)
 	} else {
 		config, owned, err = cp.baseConfig(ctx)
@@ -290,7 +295,7 @@ func (cp *ConfigProxy) buildConfig(ctx context.Context, reuse *baseCopy) (config
 	// has to be made again.
 	var base *baseCopy
 	if !retried && baseErr == nil {
-		base = copyBase(config, owned)
+		base = copyBase(config, owned, generation)
 	}
 
 	// Merge MW-manager additions (no lock needed, operates on local config)
