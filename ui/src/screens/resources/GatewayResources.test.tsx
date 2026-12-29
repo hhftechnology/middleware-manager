@@ -186,6 +186,27 @@ describe('the gateway panel on a gateway router', () => {
     ])
   })
 
+  // CodeRabbit on PR 145: a router whose entry point already adds the
+  // middleware is skipped by the server, and that is not the gateway changing.
+  it('fills the other routers when one already gets the middleware from its entry point', async () => {
+    const preview = {
+      ...fillPreview,
+      changed: [fillPreview.changed[1]],
+      skipped: [...fillPreview.skipped, { ...fillPreview.changed[0], reason: 'entrypoint' }],
+    }
+    const { user, server } = renderApp('/resources/gw17-ssh/middlewares', {
+      ...routes,
+      'POST /api/browser-gateways/17/middlewares?dry_run=true': { body: preview },
+      'POST /api/browser-gateways/17/middlewares': { body: { ...preview, dry_run: false } },
+    })
+    await user.click(await screen.findByRole('button', { name: 'Add Crowdsec to SSH connection and Page assets' }))
+    expect(await screen.findByText('Added Crowdsec to 1 router')).toBeInTheDocument()
+    expect(server.writes().map((call) => `${call.method} ${call.path}`)).toEqual([
+      'POST /api/browser-gateways/17/middlewares?dry_run=true',
+      'POST /api/browser-gateways/17/middlewares',
+    ])
+  })
+
   // Review finding 5: the table is what the person saw. If the server no
   // longer names the same routers, nothing is changed and they are told.
   it('changes nothing when the gateway is no longer what the table showed', async () => {
