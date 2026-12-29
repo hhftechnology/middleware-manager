@@ -106,7 +106,7 @@ export function GatewayPanel({ resource }: { resource: Resource }) {
 
 function GatewayCoverage({ gatewayId, routers, active }: { gatewayId: number; routers: Resource[]; active: boolean }) {
   const coverage = gatewayMiddlewares(routers)
-  const invalidate = [keys.resources.all]
+  const invalidate = [keys.resources.all, keys.system.proxyStatus]
   const fill = useChange(
     (entry: GatewayMiddleware) =>
       gatewaysApi.assignMiddleware(gatewayId, entry.id, highestPriority(entry)),
@@ -208,7 +208,7 @@ function ApplyToEveryRouter({ gatewayId }: { gatewayId: number }) {
   })
   const apply = useChange(
     (args: { id: string; name: string; priority: number }) => gatewaysApi.assignMiddleware(gatewayId, args.id, args.priority),
-    { invalidate: [keys.resources.all], success: (args, change) => summary('Added', args.name, change) },
+    { invalidate: [keys.resources.all, keys.system.proxyStatus], success: (args, change) => summary('Added', args.name, change) },
   )
   const picked = (middlewares.data ?? []).find((middleware) => middleware.id === choice)
   const changes = preview.data?.changed ?? []
