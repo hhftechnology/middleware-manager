@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/hhftechnology/middleware-manager/internal/httpjson"
+	"github.com/hhftechnology/middleware-manager/models"
 )
 
 // DeleteResource deletes a resource from the database
@@ -86,6 +87,9 @@ func (h *ResourceHandler) DeleteResource(w http.ResponseWriter, r *http.Request)
 func (h *ResourceHandler) DeleteDisabledResources(w http.ResponseWriter, r *http.Request) {
 	var payload struct {
 		IDs []string `json:"ids" binding:"required"`
+		// IncludeDormant also deletes routers of a browser gateway Pangolin
+		// still serves, which are disabled only while it is in maintenance.
+		IncludeDormant bool `json:"include_dormant"`
 	}
 
 	if err := httpjson.Decode(r, &payload); err != nil || len(payload.IDs) == 0 {
@@ -109,7 +113,7 @@ func (h *ResourceHandler) DeleteDisabledResources(w http.ResponseWriter, r *http
 	placeholders = strings.TrimSuffix(placeholders, ",")
 
 	// Ensure all IDs are disabled before deleting
-	query := fmt.Sprintf("SELECT id, status FROM resources WHERE id IN (%s)", placeholders)
+	query := fmt.Sprintf("SELECT id, status, COALESCE(source_type, ''), COALESCE(pangolin_router_id, '') FROM resources WHERE id IN (%s)", placeholders)
 	args := make([]interface{}, len(payload.IDs))
 	for i, v := range payload.IDs {
 		args[i] = v
@@ -123,14 +127,16 @@ func (h *ResourceHandler) DeleteDisabledResources(w http.ResponseWriter, r *http
 	defer rows.Close()
 
 	allowed := map[string]struct{}{}
+	candidates := map[string][2]string{} // id -> source, router
 	for rows.Next() {
-		var rid, status string
-		if err := rows.Scan(&rid, &status); err != nil {
+		var rid, status, source, router string
+		if err := rows.Scan(&rid, &status, &source, &router); err != nil {
 			ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("scanning resource row: %w", err))
 			return
 		}
 		if status == "disabled" {
 			allowed[rid] = struct{}{}
+			candidates[rid] = [2]string{source, router}
 		}
 	}
 	// This decides which resources are allowed to be deleted, so a truncated
@@ -138,6 +144,32 @@ func (h *ResourceHandler) DeleteDisabledResources(w http.ResponseWriter, r *http
 	if err := rows.Err(); err != nil {
 		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("reading resource statuses: %w", err))
 		return
+	}
+	_ = rows.Close()
+
+	keptDormant := []string{}
+	if !payload.IncludeDormant {
+		live, err := liveGatewayRouters(tx)
+		if err != nil {
+			ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", err)
+			return
+		}
+		for _, id := range payload.IDs {
+			c, ok := candidates[id]
+			if !ok {
+				continue
+			}
+			if group, gateway := models.ClassifyRouter(c[0], c[1]); gateway && live.gateways[group.Key] && !live.routers[c[1]] {
+				delete(allowed, id)
+				keptDormant = append(keptDormant, id)
+			}
+		}
+		if len(allowed) == 0 && len(keptDormant) > 0 {
+			ResponseWithError(w, r, http.StatusConflict, "These are routers of browser gateways Pangolin still serves, disabled only while "+
+				"the gateway is in maintenance mode; they come back with their middlewares. Delete one on its own page, "+
+				"or send include_dormant to delete them anyway.")
+			return
+		}
 	}
 
 	// Filter IDs to disabled ones
@@ -188,7 +220,42 @@ func (h *ResourceHandler) DeleteDisabledResources(w http.ResponseWriter, r *http
 	}
 
 	httpjson.Write(w, http.StatusOK, map[string]interface{}{
-		"deleted": rowsAffected,
-		"ids":     disabledIDs,
+		"deleted":      rowsAffected,
+		"ids":          disabledIDs,
+		"kept_dormant": keptDormant,
 	})
+}
+
+// liveGateways is what Pangolin serves now of its browser gateways: the
+// gateways with an active router, and the router ids active rows hold.
+type liveGateways struct {
+	gateways map[string]bool
+	routers  map[string]bool
+}
+
+// liveGatewayRouters reads which browser gateways are served now. A disabled
+// router of one of them, whose router id no active row holds, is dormant: the
+// gateway is in maintenance and Pangolin brings the router back. A disabled
+// copy of a router an active row serves is not.
+func liveGatewayRouters(tx *sql.Tx) (liveGateways, error) {
+	live := liveGateways{gateways: map[string]bool{}, routers: map[string]bool{}}
+	rows, err := tx.Query(`SELECT COALESCE(source_type, ''), COALESCE(pangolin_router_id, '') FROM resources WHERE status = 'active'`)
+	if err != nil {
+		return live, fmt.Errorf("listing active routers: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var source, router string
+		if err := rows.Scan(&source, &router); err != nil {
+			return live, fmt.Errorf("reading an active router: %w", err)
+		}
+		live.routers[router] = true
+		if group, ok := models.ClassifyRouter(source, router); ok {
+			live.gateways[group.Key] = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return live, fmt.Errorf("reading the active routers: %w", err)
+	}
+	return live, nil
 }

@@ -14,23 +14,26 @@ import (
 // Only performs update if the data has actually changed
 func (rw *ResourceWatcher) updateExistingResourceByInternalID(internalID, pangolinRouterID string, resource models.Resource) error {
 	// First, check if any data has actually changed
-	var existingPangolinRouterID, existingHost, existingServiceID, existingSourceType, existingEntrypoints string
+	var existingPangolinRouterID, existingHost, existingServiceID, existingSourceType, existingEntrypoints, existingStatus string
 	var existingRouterPriority int
 	var routerPriorityManual int
 
 	err := rw.db.QueryRow(`
         SELECT COALESCE(pangolin_router_id, ''), host, service_id, COALESCE(source_type, ''),
-               COALESCE(entrypoints, ''), COALESCE(router_priority, 0), COALESCE(router_priority_manual, 0)
+               COALESCE(entrypoints, ''), COALESCE(router_priority, 0), COALESCE(router_priority_manual, 0),
+               COALESCE(status, '')
         FROM resources WHERE id = ?
     `, internalID).Scan(&existingPangolinRouterID, &existingHost, &existingServiceID,
-		&existingSourceType, &existingEntrypoints, &existingRouterPriority, &routerPriorityManual)
+		&existingSourceType, &existingEntrypoints, &existingRouterPriority, &routerPriorityManual, &existingStatus)
 
 	if err != nil {
 		// If we can't read existing data, proceed with update
 		slog.Debug("stored resource could not be read for comparison; updating it", slog.String("resource", internalID), slog.String("error", err.Error()))
 	} else {
-		// Check if essential fields have changed
-		essentialFieldsChanged := existingPangolinRouterID != pangolinRouterID ||
+		// Check if essential fields have changed. A disabled resource whose
+		// router is back is always written, so it becomes active again.
+		essentialFieldsChanged := existingStatus != "active" ||
+			existingPangolinRouterID != pangolinRouterID ||
 			existingHost != resource.Host ||
 			existingServiceID != resource.ServiceID ||
 			existingSourceType != resource.SourceType ||

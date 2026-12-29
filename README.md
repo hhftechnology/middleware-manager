@@ -360,9 +360,13 @@ Every resource read from Pangolin, active or disabled, with what Middleware Mana
   <img src="docs/screenshots/light/02-resources.webp" alt="The Resources list: each Pangolin resource with its host, status and the middlewares added to it">
 </picture>
 
+**Browser gateways.** Pangolin serves an SSH, VNC or RDP resource used from the browser as several routers on one host: the gateway page, its assets, and the `/gateway/ssh` (or `vnc`, `rdp`) path the session itself runs on. While the gateway is in maintenance mode, Pangolin serves two maintenance routers in their place. The list shows such a gateway once, as `Browser gateway, SSH` with its number of routers, and opens to its routers. Each router keeps its own middlewares, so Pangolin's 20 resources are 20 rows here even when they are 28 routers. **Not on every router** on a gateway's row means a middleware runs on some of its routers only. A middleware on the gateway page alone does not protect the session path.
+
+On a gateway router's **Middlewares** tab, the **Browser gateway** block lists the gateway's routers and where each middleware is missing. **Apply a middleware to every router** shows which routers it will change before you apply it, leaves a router that already has it at its own priority, and changes all of them or none. **Add to the other routers** and **Remove from every router** do the same for a middleware already on the gateway. Assigning on one router alone works as before. It works the same for a middleware from another provider, such as `crowdsec@file` from your own file provider, so a selective CrowdSec covers the session path and the assets, not only the page. The same is available as `POST /api/browser-gateways/{id}/middlewares` (`middleware_id`) and `DELETE /api/browser-gateways/{id}/middlewares/{middlewareId}`, and for another provider's middleware `POST /api/browser-gateways/{id}/external-middlewares` (`middleware_name`, such as `crowdsec@file`) and `DELETE /api/browser-gateways/{id}/external-middlewares/{name}`. `?dry_run=true` answers with the change and a `revision` without making it; send that `revision` back (in the body, or `?revision=` on a removal) and the change is refused with 409, changing nothing, if the gateway's routers or their middlewares no longer match the preview. `{id}` is Pangolin's resource id, the number in `bg-r<id>-...`.
+
 Open a resource for its four tabs.
 
-**Middlewares.** Assign a middleware and its priority. A higher priority runs earlier, and all of them run before the router's own middlewares, Pangolin's authentication included. Equal priorities always run in the same order: the middlewares made here first, then those from other providers, each group by name. Middlewares from other providers, such as `crowdsec@file`, can be assigned too.
+**Middlewares.** Assign a middleware and its priority. A higher priority runs earlier, and all of them run before the router's own middlewares, Pangolin's authentication included. Equal priorities always run in the same order: the middlewares made here first, then those from other providers, each group by name. Middlewares from other providers, such as `crowdsec@file`, can be assigned too. When Traefik's static configuration puts middlewares on the resource's entry point, the tab lists them under **Added by Traefik's entry point**: Traefik runs them first on every router of that entry point. Assigning the same one again is refused, because Traefik would run it twice.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/dark/03-resource-middlewares.webp">
@@ -567,7 +571,7 @@ Pangolin ──(its Traefik configuration)──> Middleware Manager ──(merg
                                      your additions, kept in SQLite
 ```
 
-1. **Resources are discovered.** Every 30 seconds Middleware Manager reads the routers Pangolin serves and records one resource per router. A resource whose router disappears is marked disabled, not deleted, so its settings survive a router that comes back. You can delete a disabled resource from the Resources list.
+1. **Resources are discovered.** Every 30 seconds Middleware Manager reads the routers Pangolin serves and records one resource per router; the routers of one browser gateway are shown together. A resource whose router disappears is marked disabled, not deleted, so its settings survive a router that comes back: when a router with the same name returns, as a gateway's routers do after maintenance mode, its stored resource is active again with its middlewares. You can delete a disabled resource from the Resources list.
 2. **Traefik asks for its configuration.** Traefik's HTTP provider polls `/api/v1/traefik-config`. Middleware Manager fetches Pangolin's configuration and adds what you set:
    - the middlewares assigned to each resource, put in front of the router's own middlewares (Pangolin's authentication included), highest priority first;
    - a custom service, if you chose one, and every member of an assigned chain;
@@ -631,6 +635,62 @@ The plugins the shipped templates were checked with:
 - **mtlswhitelist** (`github.com/hhftechnology/mtlswhitelist`, v0.5.0): used by Middleware Manager's mutual TLS, and the only build of this plugin it supports. You do not assign it yourself; turning mutual TLS on does.
 - **Badger** (`github.com/fosrl/badger`): Pangolin's own authentication. Keep the version Pangolin's installer set and do not remove it.
 
+## CrowdSec for every resource, on the entry point
+
+Pangolin's own CrowdSec setup protects every resource at once: Traefik's static configuration puts the CrowdSec middleware on the `websecure` entry point, and Traefik runs it first on every router there. This keeps working with Middleware Manager. It needs one thing that is easy to lose when you point Traefik at Middleware Manager: **`crowdsec@file` only exists while a file provider defines it.**
+
+1. **Keep a file provider next to the HTTP provider.** Middleware Manager replaces only the HTTP provider's endpoint. The file provider stays:
+   ```yaml
+   providers:
+     http:
+       endpoint: "http://middleware-manager:3456/api/v1/traefik-config"
+       pollInterval: 5s
+     file:
+       filename: "/etc/traefik/dynamic_config.yml"
+   entryPoints:
+     websecure:
+       address: ":443"
+       http:
+         middlewares:
+           - crowdsec@file
+   ```
+   Pangolin's installer keeps its dashboard routers and the `crowdsec` middleware in `dynamic_config.yml`. If you removed that file provider, put it back. If you want a file that defines CrowdSec and nothing else, a middleware-only file is enough:
+   ```yaml
+   # /etc/traefik/crowdsec.yml, loaded with providers.file.filename (or a providers.file.directory holding it)
+   http:
+     middlewares:
+       crowdsec:
+         plugin:
+           crowdsec:            # the name under experimental.plugins
+             enabled: true
+             crowdsecLapiHost: crowdsec:8080
+             crowdsecLapiKey: "<your bouncer key>"
+   ```
+   Do not copy routers that Middleware Manager or Pangolin already serve into that file: a router defined in both places runs twice under two names.
+2. **Restart Traefik** and check its log: no `middleware "crowdsec@file" does not exist`.
+3. **Check it in Middleware Manager.** Each resource's **Middlewares** tab lists `crowdsec@file` under **Added by Traefik's entry point**, as Working. The dashboard shows a problem banner when the entry point names a middleware Traefik does not have, or names `@file` with no file provider declared.
+4. **Check it with a ban**, as in step 6 below. Every resource on `websecure` answers 403, browser gateway pages and their session paths included.
+
+Middleware Manager reads what the entry points add from Traefik's API (`TRAEFIK_API_URL`) every 30 seconds, and from the static configuration at `TRAEFIK_STATIC_CONFIG_PATH` when the API does not answer. The static file is also how it knows whether a file provider is declared, so mount it as for plugins. `GET /api/traefik-config/status` reports the same under `entrypoints`.
+
+What changes when both global and per-resource CrowdSec are set:
+
+- **The same middleware is not added twice.** Traefik runs an entry point's middlewares and then the router's own, and does not drop a repeat: checked on Traefik v3.8.2, the same middleware on both ran twice. Middleware Manager therefore refuses to assign `crowdsec@file` to a resource whose entry point already adds it, the gateway's apply-to-every-router skips such routers, and an assignment made before this check is left out of what Traefik is served, with `entrypoint_duplicate` in `/api/traefik-config/status`. This happens only when Traefik's API confirmed, in its last read (within two minutes), that **every** entry point of the router adds that exact middleware and that it works. Traefik attaches entry point middlewares per entry point, so a router that is also on an entry point without it keeps its own copy (`entrypoint_partial`), and what only the static file says, an old read, or a middleware Traefik reports as broken never takes anything off a router (`entrypoint_unconfirmed`).
+- **A second CrowdSec is allowed, with a notice.** Middleware Manager's own **Crowdsec** template on a resource is a different middleware (`crowdsec@http`), so Traefik runs both: two checks against CrowdSec, and two AppSec inspections, for every request. The status reports `entrypoint_same_kind` and the resource shows it. Keep one of them unless you mean to run both.
+- **A middleware made here can be the global one.** Name it on the entry point with `@http`, by the name you gave it or by its id as Traefik's dashboard shows it (for example `my-crowdsec@http`), and Middleware Manager serves its definition, and its chain members', even if no resource has it, so Traefik finds it. Without that, only middlewares assigned to a resource were served and Traefik turned off every router on the entry point.
+- **A chain that runs it again gets a notice too.** A chain made here that lists `crowdsec@file`, directly or inside another chain, runs it a second time on every router of that entry point. The chain is shared, so it is still served whole; the status reports `entrypoint_in_chain` and names the chain. Take the member out of the chain, or keep the chain off those routers.
+- **Raw TCP and UDP resources are not covered.** HTTP middlewares, CrowdSec included, run only on HTTP routers. A TCP or UDP resource is not protected by them, on the entry point or here.
+
+### If Traefik turned off your sites after the change
+
+The error is `middleware "crowdsec@file" does not exist`, and every router on `websecure` is disabled. To recover:
+
+1. **Put the file provider back** (step 1 above) and restart Traefik. Nothing else needs to change; your Middleware Manager settings are untouched.
+2. Or, if you cannot right away, **take `crowdsec@file` off the entry point** and restart Traefik. Sites come back without CrowdSec until you restore it; assign **Crowdsec** to the resources that need it meanwhile.
+3. **To roll Middleware Manager out entirely**, point the HTTP provider back at Pangolin (`http://pangolin:3001/api/v1/traefik-config`) and restart Traefik. Keep the file provider either way.
+
+Before you change Traefik's static configuration, copy it, so you can put the old file back and restart Traefik if anything goes wrong.
+
 ## CrowdSec on individual resources
 
 CrowdSec's Traefik plugin can protect only the Pangolin resources you pick, instead of every site behind Traefik. Middleware Manager ships a **Crowdsec** template for the maintained plugin, [crowdsec-bouncer-traefik-plugin](https://plugins.traefik.io/plugins/6335346ca4caa9ddeffda116/crowdsec-bouncer-traefik-plugin), with CrowdSec's web application firewall (AppSec) turned on.
@@ -663,7 +723,8 @@ Things to know before you rely on it:
 
 - **Trusted ranges skip CrowdSec entirely.** The template lists the private ranges and `100.89.137.0/20`, part of Pangolin's default tunnel network, in `clientTrustedIPs`. Requests from those addresses are neither checked against bans nor sent to AppSec, so a test from your home network shows nothing. Change the list to suit your network.
 - **CrowdSec fails closed.** A wrong bouncer key, or an AppSec component Traefik cannot reach, makes the resource answer 403 to every request from outside the trusted ranges. If you do not run AppSec, set `crowdsecAppsecEnabled: false`.
-- **Do not also put CrowdSec on the entry point** if you want it per resource. A middleware listed under an entry point's `http.middlewares` in Traefik's static configuration runs for every router on that entry point.
+- **Do not also put CrowdSec on the entry point** if you want it per resource. A middleware listed under an entry point's `http.middlewares` in Traefik's static configuration runs for every router on that entry point, and with both, every request is checked twice (see [CrowdSec for every resource](#crowdsec-for-every-resource-on-the-entry-point)).
+- **Browser gateways have several routers.** Assign **Crowdsec** with **Apply a middleware to every router** on the gateway, so the session path is covered as well as the page.
 - **gRPC and long-lived streams.** With AppSec on, the plugin blocks gRPC requests by default. The [plugin's documentation](https://github.com/maxlerebourg/crowdsec-bouncer-traefik-plugin) explains `crowdsecAppsecUnreadableBodyBlock` and `crowdsecAppsecExcludedLocations` for those services.
 - **Upgrading keeps your settings.** An existing installation keeps the Crowdsec middleware it already stored, including its key. Only new installations get the template with the key placeholder.
 
@@ -778,6 +839,13 @@ Keeping certificates safe:
   - `standalone_tls_option`: with the Traefik API as the data source, the router Traefik already runs for the host names other TLS options than mutual TLS or hardening needs. Traefik picks a host's TLS options before router priority counts, so different options on the copy would make it fall back to its defaults and ask for no client certificate. Set `tls.options` on that router to `mm-mtls-verify@http` (or `mm-tls-hardened@http`) and the setting applies at the next refresh.
   - `name_in_use`: Pangolin already declares an object with that name.
   - `file_provider_reference`: a chain names a member with `@file` while file output is off.
+  - `entrypoint_duplicate`: every entry point of the router already adds that middleware, as Traefik confirmed, so it is not added to the router a second time.
+  - `entrypoint_partial`: some, not all, of the router's entry points add it, so it stays on the router.
+  - `entrypoint_unconfirmed`: an entry point is said to add it, but Traefik has not confirmed that recently, so it stays on the router.
+  - `entrypoint_same_kind`: the entry point adds a middleware of the same kind, such as a second CrowdSec bouncer, so both run.
+  - `entrypoint_in_chain`: a chain on the router runs a middleware the entry point already adds, so it runs twice. The chain is still served.
+- **Traefik says `middleware "crowdsec@file" does not exist` and sites are down.** The entry point names a file provider middleware and no file provider defines it. See [If Traefik turned off your sites after the change](#if-traefik-turned-off-your-sites-after-the-change). `/api/traefik-config/status` reports it under `entrypoints.problems` as `entrypoint_file_provider_missing` or `entrypoint_middleware_missing`.
+- **Pangolin shows fewer resources than Middleware Manager has routers.** A browser gateway is several routers, shown as one row. Counts on the Resources list and the dashboard are of Pangolin resources; `GET /api/resources` still lists one object per router, with `group_key`, `group_kind` and `group_role` naming its gateway.
 - **Traefik logs a provider error.** Check that Traefik can reach the endpoint in its HTTP provider, and that `/ready` on Middleware Manager answers 200.
 - **A plugin you added by hand is not listed.** The Plugins page says when it cannot find Traefik's static configuration. Mount the file Traefik reads into this container and point `TRAEFIK_STATIC_CONFIG_PATH` at it, or mount Traefik's `plugins-storage` folder and set `TRAEFIK_PLUGINS_STORAGE_PATH`.
 - **A plugin does not load.** Check that `TRAEFIK_STATIC_CONFIG_PATH` is the file Traefik reads, mounted into both containers, then restart Traefik. The plugin's name under `experimental.plugins` must match the first key in the middleware's configuration.

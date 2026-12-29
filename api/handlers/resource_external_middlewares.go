@@ -43,8 +43,8 @@ func (h *ResourceHandler) AssignExternalMiddleware(w http.ResponseWriter, r *htt
 
 	// Verify resource exists and is active
 	var exists int
-	var status string
-	err := h.DB.QueryRow("SELECT 1, status FROM resources WHERE id = ?", resourceID).Scan(&exists, &status)
+	var status, entrypoints string
+	err := h.DB.QueryRow("SELECT 1, status, COALESCE(entrypoints, '') FROM resources WHERE id = ?", resourceID).Scan(&exists, &status, &entrypoints)
 	if errors.Is(err, sql.ErrNoRows) {
 		ResponseWithError(w, r, http.StatusNotFound, "Resource not found")
 		return
@@ -55,6 +55,11 @@ func (h *ResourceHandler) AssignExternalMiddleware(w http.ResponseWriter, r *htt
 
 	if status == "disabled" {
 		ResponseWithError(w, r, http.StatusBadRequest, "Cannot assign middleware to a disabled resource")
+		return
+	}
+
+	if entrypoint, added := h.entrypointAdds(entrypoints, input.MiddlewareName); added {
+		ResponseWithError(w, r, http.StatusConflict, entrypointRepeatMessage(input.MiddlewareName, entrypoint))
 		return
 	}
 

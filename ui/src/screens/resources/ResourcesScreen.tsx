@@ -12,32 +12,49 @@ import { Button } from '@/design-system/components/Button'
 import { Input } from '@/design-system/components/Input'
 import { SegmentedControl } from '@/design-system/components/SegmentedControl'
 import { Toast } from '@/design-system/components/Toast'
-import { matchesQuery, readStatusFilter } from '@/lib/resources'
+import { readStatusFilter } from '@/lib/resources'
+import { dormantGatewayRouters, logicalResources, matchesLogical } from '@/lib/resourceGroups'
 
 import { ResourcesTable } from './ResourcesTable'
 
 const FILTER_LABELS: Record<ResourceStatusFilter, string> = { active: 'Active', disabled: 'Disabled', all: 'All' }
 
-/** Every router Pangolin publishes, with what Middleware Manager adds to each. */
+/**
+ * Every resource Pangolin publishes, with what Middleware Manager adds to it.
+ * A browser gateway is one row that opens to its routers.
+ */
 export function ResourcesScreen() {
   const [params, setParams] = useSearchParams()
   const status = readStatusFilter(params.get('status'))
   const [query, setQuery] = useState('')
   const resources = useQuery({ queryKey: keys.resources.list(status), queryFn: () => resourcesApi.list(status) })
   const disabled = useQuery({ queryKey: keys.resources.list('disabled'), queryFn: () => resourcesApi.list('disabled') })
+  const active = useQuery({ queryKey: keys.resources.list('active'), queryFn: () => resourcesApi.list('active') })
   const client = useQueryClient()
   const toast = Toast.useToast()
 
+  // A gateway in maintenance mode has its usual routers disabled until it
+  // comes back. Those keep their middlewares: deleting disabled resources
+  // leaves them out, and each can still be deleted on its own page.
+  const dormant = dormantGatewayRouters(disabled.data ?? [], active.data ?? [])
+  const gone = (disabled.data ?? []).filter((resource) => !dormant.includes(resource))
   const removeDisabled = useMutation({
-    mutationFn: () => resourcesApi.removeDisabled((disabled.data ?? []).map((resource) => resource.id)),
+    mutationFn: () => resourcesApi.removeDisabled(gone.map((resource) => resource.id)),
     onSuccess: async (result) => {
       await client.invalidateQueries({ queryKey: keys.resources.all })
       const noun = result.deleted === 1 ? 'resource' : 'resources'
-      toast.add({ type: 'success', title: `Deleted ${result.deleted} disabled ${noun}` })
+      const kept = result.kept_dormant?.length ?? 0
+      toast.add({
+        type: 'success',
+        title: `Deleted ${result.deleted} disabled ${noun}`,
+        description: kept > 0 ? `Kept ${kept} ${kept === 1 ? 'router' : 'routers'} of a gateway in maintenance mode.` : undefined,
+      })
     },
   })
 
-  const disabledCount = disabled.data?.length ?? 0
+  const disabledRouters = gone.length
+  const disabledCount = logicalResources(gone).length
+  const dormantCount = dormant.length
   const setStatus = (value: unknown) => {
     const next = readStatusFilter(typeof value === 'string' ? value : null)
     setParams(next === 'active' ? {} : { status: next }, { replace: true })
@@ -55,7 +72,12 @@ export function ResourcesScreen() {
               </Button>
             }
             title={`Delete ${disabledCount} disabled ${disabledCount === 1 ? 'resource' : 'resources'}?`}
-            description="These routers are gone from Pangolin. Deleting them removes the middlewares and settings Middleware Manager kept for them. This cannot be undone."
+            description={
+              `Their ${disabledRouters === 1 ? 'router is' : `${disabledRouters} routers are`} gone from Pangolin. Deleting them removes the middlewares and settings Middleware Manager kept for them. This cannot be undone.` +
+              (dormantCount > 0
+                ? ` ${dormantCount} disabled ${dormantCount === 1 ? 'router belongs' : 'routers belong'} to a browser gateway in maintenance mode and ${dormantCount === 1 ? 'is' : 'are'} kept, because Pangolin brings ${dormantCount === 1 ? 'it' : 'them'} back with ${dormantCount === 1 ? 'its' : 'their'} middlewares.`
+                : '')
+            }
             actionLabel="Delete disabled resources"
             onConfirm={() => removeDisabled.mutateAsync()}
           />
@@ -82,7 +104,7 @@ export function ResourcesScreen() {
       <QueryState query={resources} label="resources" rows={5}>
         {(data) => (
           <ResourcesTable
-            resources={data.filter((resource) => matchesQuery(resource, query))}
+            resources={logicalResources(data).filter((resource) => matchesLogical(resource, query))}
             filtered={query.trim() !== ''}
           />
         )}

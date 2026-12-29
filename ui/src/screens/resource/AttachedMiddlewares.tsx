@@ -25,7 +25,7 @@ export const DEFAULT_PRIORITY = 100
 /** The middlewares this service keeps for a resource, highest priority first, with a way to add one. */
 export function AttachedMiddlewares({ resource }: { resource: Resource }) {
   const attached = parseAttached(resource.middlewares)
-  const invalidate = [keys.resources.all]
+  const invalidate = [keys.resources.all, keys.system.proxyStatus]
   const remove = useChange(
     (middleware: AttachedMiddleware) => resourcesApi.removeMiddleware(resource.id, middleware.id),
     {
@@ -90,7 +90,7 @@ function AddMiddleware({ resource, attachedIds }: { resource: Resource; attached
   const add = useChange(
     (args: { id: string; name: string; priority: number }) =>
       resourcesApi.assignMiddleware(resource.id, args.id, args.priority),
-    { invalidate: [keys.resources.all], success: (args) => `Added ${args.name}` },
+    { invalidate: [keys.resources.all, keys.system.proxyStatus], success: (args) => `Added ${args.name}` },
   )
 
   const available = (middlewares.data ?? []).filter((middleware) => !attachedIds.includes(middleware.id))

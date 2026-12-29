@@ -16,11 +16,14 @@ type fetchIndex struct {
 	// newOnHost counts, per host, the routers in the fetch that no active
 	// resource is stored under yet.
 	newOnHost map[string]int
+	// groups holds the logical resources (models.ClassifyRouter) that have
+	// at least one router in the fetch.
+	groups map[string]bool
 }
 
 // indexFetch builds the fetchIndex for one pass over the data source.
 func (rw *ResourceWatcher) indexFetch(resources []models.Resource) (fetchIndex, error) {
-	index := fetchIndex{present: map[string]bool{}, newOnHost: map[string]int{}}
+	index := fetchIndex{present: map[string]bool{}, newOnHost: map[string]int{}, groups: map[string]bool{}}
 
 	rows, err := rw.db.Query(`SELECT COALESCE(pangolin_router_id, '') FROM resources WHERE status = 'active'`)
 	if err != nil {
@@ -48,6 +51,9 @@ func (rw *ResourceWatcher) indexFetch(resources []models.Resource) (fetchIndex, 
 			continue
 		}
 		index.present[routerID] = true
+		if group, ok := models.ClassifyRouter(resource.SourceType, routerID); ok {
+			index.groups[group.Key] = true
+		}
 		if !stored[routerID] {
 			index.newOnHost[resource.Host]++
 		}
@@ -81,7 +87,7 @@ func (rw *ResourceWatcher) renamedResource(host string, index fetchIndex) (strin
 	}
 
 	rows, err := rw.db.Query(`
-        SELECT r.id, COALESCE(r.pangolin_router_id, ''), (`+storedSecurityPolicy+`)
+        SELECT r.id, COALESCE(r.pangolin_router_id, ''), COALESCE(r.source_type, ''), (`+storedSecurityPolicy+`)
         FROM resources r WHERE r.host = ? AND r.status = 'active'
         ORDER BY r.id`, host)
 	if err != nil {
@@ -91,12 +97,20 @@ func (rw *ResourceWatcher) renamedResource(host string, index fetchIndex) (strin
 
 	var stale []string
 	for rows.Next() {
-		var internalID, routerID string
+		var internalID, routerID, sourceType string
 		var hasPolicy bool
-		if err := rows.Scan(&internalID, &routerID, &hasPolicy); err != nil {
+		if err := rows.Scan(&internalID, &routerID, &sourceType, &hasPolicy); err != nil {
 			return "", fmt.Errorf("failed to scan resource for host %s: %w", host, err)
 		}
 		if !index.present[routerID] {
+			// A browser gateway that changes mode (into or out of
+			// maintenance) swaps its routers on the same host. The routers
+			// still in the fetch carry the gateway's id in their exact
+			// names, so the change is proven: the old router is simply gone,
+			// not renamed, and nothing is rebound to a new router.
+			if group, ok := models.ClassifyRouter(sourceType, routerID); ok && index.groups[group.Key] {
+				continue
+			}
 			if hasPolicy {
 				return "", fmt.Errorf("cannot rebind resource %s: the host does not prove the identity of its protected route", internalID)
 			}

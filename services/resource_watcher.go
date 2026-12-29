@@ -198,6 +198,9 @@ func (rw *ResourceWatcher) checkResources() error {
 			"a resource from the data source could not be stored; the others are processed",
 			"a resource from the data source is stored again",
 			slog.String("router", resource.ID), slog.String("host", resource.Host))
+		if errors.Is(err, errAmbiguousDormant) {
+			continue
+		}
 		if err != nil {
 			if storeErr == nil {
 				storeErr = err
@@ -224,6 +227,40 @@ func (rw *ResourceWatcher) checkResources() error {
 	}
 
 	return nil
+}
+
+// dormantResourceFor returns the disabled resource a returning router takes
+// back, by pickDormant's rule over the resources of the router's own source
+// stored under exactly its id, or "" when there is none. It returns
+// errAmbiguousDormant when several with policies could be meant.
+func (rw *ResourceWatcher) dormantResourceFor(resource models.Resource, pangolinRouterID string) (string, error) {
+	if !revivableSource(resource.SourceType, resource.ID) {
+		return "", nil
+	}
+	rows, err := rw.db.Query(`
+        SELECT r.id, (`+storedSettings+`) FROM resources r
+        WHERE r.pangolin_router_id = ? AND r.status = 'disabled' AND r.source_type = ?
+        ORDER BY r.updated_at DESC, r.id DESC`, pangolinRouterID, resource.SourceType)
+	if err != nil {
+		return "", fmt.Errorf("failed to look up a disabled resource for router %s: %w", pangolinRouterID, err)
+	}
+	defer rows.Close()
+	var candidates []dormantCandidate
+	for rows.Next() {
+		var c dormantCandidate
+		if err := rows.Scan(&c.ID, &c.HasPolicy); err != nil {
+			return "", fmt.Errorf("failed to read a disabled resource for router %s: %w", pangolinRouterID, err)
+		}
+		candidates = append(candidates, c)
+	}
+	if err := rows.Err(); err != nil {
+		return "", fmt.Errorf("failed to read the disabled resources for router %s: %w", pangolinRouterID, err)
+	}
+	id, err := pickDormant(candidates)
+	if err != nil {
+		return "", fmt.Errorf("router %s: %w", pangolinRouterID, err)
+	}
+	return id, nil
 }
 
 // disable marks a stored resource disabled and logs why. A disabled resource
@@ -265,6 +302,26 @@ func (rw *ResourceWatcher) updateOrCreateResource(resource models.Resource, inde
 
 	if !errors.Is(err, sql.ErrNoRows) {
 		return "", fmt.Errorf("failed to look up exact router identity: %w", err)
+	}
+
+	// Step 1b: the same router came back after it was disabled, as a browser
+	// gateway's routers do when Pangolin takes it out of maintenance mode. Its
+	// exact name and source prove its identity, so the stored resource is
+	// made active again with its assignments, rather than a second, empty
+	// one being made. When several stored resources with policies could be
+	// meant, none is taken and no new one is made: the proxy holds the
+	// router back until the person removes the ones that no longer apply.
+	internalID, err = rw.dormantResourceFor(resource, pangolinRouterID)
+	if err != nil {
+		return "", err
+	}
+	if internalID != "" {
+		if err := rw.updateExistingResourceByInternalID(internalID, pangolinRouterID, resource); err != nil {
+			return "", err
+		}
+		slog.Info("a disabled resource is active again; its router is back", slog.String("resource", internalID),
+			slog.String("router", pangolinRouterID), slog.String("host", resource.Host))
+		return internalID, nil
 	}
 
 	// Step 2: the router may have been renamed in Pangolin, so look for its

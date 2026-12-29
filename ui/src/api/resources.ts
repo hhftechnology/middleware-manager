@@ -28,8 +28,62 @@ export const resourceSchema = z.object({
   mtls_external_data: z.string(),
   tls_hardening_enabled: z.boolean(),
   secure_headers_enabled: z.boolean(),
+  /** The Pangolin browser gateway this router belongs to, or empty. An older server sends none. */
+  group_key: z.string().default(''),
+  group_kind: z.string().default(''),
+  group_role: z.string().default(''),
+  /** Middlewares from other providers, as "name:priority:provider,...". */
+  external_middlewares: z.string().default(''),
 })
 export type Resource = z.infer<typeof resourceSchema>
+
+const gatewayRouterSchema = z.object({
+  resource_id: z.string(),
+  router: z.string(),
+  role: z.string(),
+  reason: z.string().optional(),
+})
+export const gatewayChangeSchema = z.object({
+  gateway_id: z.number(),
+  middleware_id: z.string().default(''),
+  middleware_name: z.string().default(''),
+  dry_run: z.boolean(),
+  changed: z.array(gatewayRouterSchema),
+  skipped: z.array(gatewayRouterSchema),
+  /** Fingerprints a preview; sent back with the change, the server refuses it with 409 if the gateway changed. */
+  revision: z.string().default(''),
+})
+export type GatewayChange = z.infer<typeof gatewayChangeSchema>
+
+/** The middleware a gateway change is about: one made here, or one from another provider such as "crowdsec@file". */
+export type GatewayTarget = { kind: 'manager'; id: string } | { kind: 'external'; name: string }
+
+const gatewayPath = (id: number, target: GatewayTarget) =>
+  `/api/browser-gateways/${encodeURIComponent(String(id))}/${target.kind === 'manager' ? 'middlewares' : 'external-middlewares'}`
+
+interface GatewayCallOptions {
+  /** Answer with the change, and its revision, without making it. */
+  dryRun?: boolean
+  /** The revision of the preview the person saw. */
+  revision?: string
+}
+
+/** Every router of one Pangolin browser gateway at once. A dry run changes nothing and says what would change. */
+export const gatewaysApi = {
+  assign: (id: number, target: GatewayTarget, priority: number, options: GatewayCallOptions = {}) =>
+    request('POST', `${gatewayPath(id, target)}${options.dryRun ? '?dry_run=true' : ''}`, gatewayChangeSchema, {
+      body: {
+        ...(target.kind === 'manager' ? { middleware_id: target.id } : { middleware_name: target.name }),
+        priority,
+        ...(options.revision ? { revision: options.revision } : {}),
+      },
+    }),
+  remove: (id: number, target: GatewayTarget, options: GatewayCallOptions = {}) => {
+    const ref = target.kind === 'manager' ? target.id : target.name
+    const query = options.dryRun ? '?dry_run=true' : options.revision ? `?revision=${encodeURIComponent(options.revision)}` : ''
+    return request('DELETE', `${gatewayPath(id, target)}/${encodeURIComponent(ref)}${query}`, gatewayChangeSchema)
+  },
+}
 
 export const externalMiddlewareSchema = z.object({
   middleware_name: z.string(),
@@ -38,7 +92,12 @@ export const externalMiddlewareSchema = z.object({
 })
 export type ExternalMiddleware = z.infer<typeof externalMiddlewareSchema>
 
-const bulkDeleteSchema = z.object({ deleted: z.number(), ids: z.array(z.string()).nullable() })
+const bulkDeleteSchema = z.object({
+  deleted: z.number(),
+  ids: z.array(z.string()).nullable(),
+  /** Routers of gateways in maintenance mode, kept with their middlewares. An older server sends none. */
+  kept_dormant: z.array(z.string()).nullish(),
+})
 
 export type ResourceStatusFilter = 'active' | 'disabled' | 'all'
 

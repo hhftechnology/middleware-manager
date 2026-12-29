@@ -20,6 +20,9 @@ const (
 	warnStandaloneTLS    = "standalone_tls_option"
 	warnNameInUse        = "name_in_use"
 	warnFileReference    = "file_provider_reference"
+	// A router came back from Pangolin and more than one stored resource
+	// with policies could be its own, so it is not served.
+	warnReturningHeld    = "returning_router_held"
 	objectKindMiddleware = "middleware"
 	objectKindService    = "service"
 	objectKindTLSOption  = "TLS option"
@@ -40,6 +43,9 @@ type mergeState struct {
 	// mistake.
 	refused  map[string]struct{}
 	warnings []ProxyWarning
+	// names maps a middleware this merge added to the name a person gave
+	// it, for notices.
+	names map[string]string
 	// pangolinMTLS names the resources whose router uses a TLS option of
 	// Pangolin's that asks for client certificates.
 	pangolinMTLS map[string]struct{}
@@ -52,6 +58,7 @@ func newMergeState(config *ProxiedTraefikConfig) *mergeState {
 		upstream: map[string]map[string]struct{}{},
 		ours:     map[string]struct{}{},
 		refused:  map[string]struct{}{},
+		names:    map[string]string{},
 
 		pangolinMTLS: map[string]struct{}{},
 	}
@@ -107,10 +114,25 @@ func (s *mergeState) add(section map[string]interface{}, kind, name, resourceID 
 	return true
 }
 
+// isOurs reports whether this merge added the middleware name.
+func (s *mergeState) isOurs(name string) bool {
+	_, ours := s.ours[name]
+	return ours
+}
+
 // isRefused reports whether name was left out because the upstream owns it.
 func (s *mergeState) isRefused(name string) bool {
 	_, refused := s.refused[name]
 	return refused
+}
+
+// nameOf returns the name a person gave a middleware this merge added, in
+// quotes, or the object's own name when it has none.
+func (s *mergeState) nameOf(object string) string {
+	if name := s.names[object]; name != "" {
+		return fmt.Sprintf("%q", name)
+	}
+	return object
 }
 
 func (s *mergeState) warn(w ProxyWarning) {

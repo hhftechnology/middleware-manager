@@ -6,8 +6,13 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
+	"strings"
+	"time"
 
 	"github.com/hhftechnology/middleware-manager/internal/httpjson"
+	"github.com/hhftechnology/middleware-manager/services"
+	"github.com/hhftechnology/middleware-manager/util"
 )
 
 // AssignMiddleware assigns a middleware to a resource
@@ -34,8 +39,8 @@ func (h *ResourceHandler) AssignMiddleware(w http.ResponseWriter, r *http.Reques
 
 	// Verify resource exists
 	var exists int
-	var status string
-	err := h.DB.QueryRow("SELECT 1, status FROM resources WHERE id = ?", resourceID).Scan(&exists, &status)
+	var status, entrypoints string
+	err := h.DB.QueryRow("SELECT 1, status, COALESCE(entrypoints, '') FROM resources WHERE id = ?", resourceID).Scan(&exists, &status, &entrypoints)
 	if errors.Is(err, sql.ErrNoRows) {
 		ResponseWithError(w, r, http.StatusNotFound, "Resource not found")
 		return
@@ -57,6 +62,11 @@ func (h *ResourceHandler) AssignMiddleware(w http.ResponseWriter, r *http.Reques
 		return
 	} else if err != nil {
 		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("checking middleware existence: %w", err))
+		return
+	}
+
+	if entrypoint, added := h.entrypointAdds(entrypoints, util.TraefikObjectName(input.MiddlewareID)); added {
+		ResponseWithError(w, r, http.StatusConflict, entrypointRepeatMessage(input.MiddlewareID+"@http", entrypoint))
 		return
 	}
 
@@ -127,8 +137,8 @@ func (h *ResourceHandler) AssignMultipleMiddlewares(w http.ResponseWriter, r *ht
 
 	// Verify resource exists and is active
 	var exists int
-	var status string
-	err := h.DB.QueryRow("SELECT 1, status FROM resources WHERE id = ?", resourceID).Scan(&exists, &status)
+	var status, entrypoints string
+	err := h.DB.QueryRow("SELECT 1, status, COALESCE(entrypoints, '') FROM resources WHERE id = ?", resourceID).Scan(&exists, &status, &entrypoints)
 	if errors.Is(err, sql.ErrNoRows) {
 		ResponseWithError(w, r, http.StatusNotFound, "Resource not found")
 		return
@@ -141,6 +151,13 @@ func (h *ResourceHandler) AssignMultipleMiddlewares(w http.ResponseWriter, r *ht
 	if status == "disabled" {
 		ResponseWithError(w, r, http.StatusBadRequest, "Cannot assign middlewares to a disabled resource")
 		return
+	}
+
+	for _, mw := range input.Middlewares {
+		if entrypoint, added := h.entrypointAdds(entrypoints, util.TraefikObjectName(mw.MiddlewareID)); added {
+			ResponseWithError(w, r, http.StatusConflict, entrypointRepeatMessage(mw.MiddlewareID+"@http", entrypoint))
+			return
+		}
 	}
 
 	// Start a transaction
@@ -272,4 +289,37 @@ func (h *ResourceHandler) RemoveMiddleware(w http.ResponseWriter, r *http.Reques
 
 	slog.Info("middleware removed from resource", "middleware_id", middlewareID, "resource_id", resourceID)
 	httpjson.Write(w, http.StatusOK, map[string]interface{}{"message": "Middleware removed from resource successfully"})
+}
+
+// entrypointAdds reports whether every one of a resource's entry points
+// already adds the middleware a router would name as ref, as Traefik confirmed
+// in a recent read, and names those entry points. Traefik runs an entry
+// point's middlewares on every router of it and does not drop a router's own
+// copy, so the same reference would run twice. Anything less (another entry
+// point that does not add it, only the static file saying so, an old read, a
+// middleware Traefik reports as not working) is not a repeat: refusing it
+// could leave a router without the protection.
+func (h *ResourceHandler) entrypointAdds(entrypoints, ref string) (string, bool) {
+	if h.Entrypoints == nil || ref == "" {
+		return "", false
+	}
+	names := strings.Split(entrypoints, ",")
+	if h.Entrypoints().Coverage(names, services.QualifyRef(ref, "http"), time.Now()) != services.CoverageFull {
+		return "", false
+	}
+	var trimmed []string
+	for _, name := range names {
+		if name = strings.TrimSpace(name); name != "" && !slices.Contains(trimmed, name) {
+			trimmed = append(trimmed, name)
+		}
+	}
+	return strings.Join(trimmed, " and "), true
+}
+
+func entrypointRepeatMessage(ref, entrypoint string) string {
+	which := fmt.Sprintf("Traefik's %s entry point already adds %s to every router on it", entrypoint, services.QualifyRef(ref, "http"))
+	if strings.Contains(entrypoint, " and ") {
+		which = fmt.Sprintf("Traefik's %s entry points already add %s to every router on them", entrypoint, services.QualifyRef(ref, "http"))
+	}
+	return which + ", so adding it here would run it twice. It is already in effect for this resource."
 }

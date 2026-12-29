@@ -37,6 +37,7 @@ type Server struct {
 	proxyHandler            *handlers.ProxyHandler
 	configManager           *services.ConfigManager
 	configProxy             *services.ConfigProxy
+	entrypoints             *services.EntrypointReader
 	traefikStaticConfigPath string
 	// auth checks the admin token on every management route.
 	auth *adminAuth
@@ -177,6 +178,15 @@ func NewServer(dbWrapper *database.DB, config ServerConfig, configManager *servi
 
 	proxyHandler := handlers.NewProxyHandler(configProxy)
 
+	// What Traefik's entry points already add, read in the background from
+	// Traefik's API and the static configuration, so the served
+	// configuration does not add it again and the UI can show it.
+	entrypoints := services.NewEntrypointReader(traefikHandler.Fetcher, pluginHandler.ReadStaticConfigForEntrypoints,
+		configProxy.InvalidateCache)
+	configProxy.SetEntrypointSource(entrypoints.Snapshot)
+	proxyHandler.Entrypoints = entrypoints.Snapshot
+	resourceHandler.Entrypoints = entrypoints.Snapshot
+
 	// Setup server with all handlers
 	server := &Server{
 		db:                      db,
@@ -194,6 +204,7 @@ func NewServer(dbWrapper *database.DB, config ServerConfig, configManager *servi
 		proxyHandler:            proxyHandler,
 		configManager:           configManager,
 		configProxy:             configProxy,
+		entrypoints:             entrypoints,
 		traefikStaticConfigPath: traefikStaticConfigPath,
 		auth:                    newAdminAuthBehind(config.AdminToken, trustedOrigins(config), config.TrustedProxies),
 		srv: &http.Server{
@@ -254,6 +265,12 @@ func (s *Server) setupRoutes(uiPath, providerToken string) {
 	s.handle(http.MethodPost, "/api/resources/{id}/middlewares", s.resourceHandler.AssignMiddleware)
 	s.handle(http.MethodPost, "/api/resources/{id}/middlewares/bulk", s.resourceHandler.AssignMultipleMiddlewares)
 	s.handle(http.MethodDelete, "/api/resources/{id}/middlewares/{middlewareId}", s.resourceHandler.RemoveMiddleware)
+
+	// Every router of one Pangolin browser gateway at once
+	s.handle(http.MethodPost, "/api/browser-gateways/{gatewayId}/middlewares", s.resourceHandler.AssignGatewayMiddleware)
+	s.handle(http.MethodDelete, "/api/browser-gateways/{gatewayId}/middlewares/{middlewareId}", s.resourceHandler.RemoveGatewayMiddleware)
+	s.handle(http.MethodPost, "/api/browser-gateways/{gatewayId}/external-middlewares", s.resourceHandler.AssignGatewayExternalMiddleware)
+	s.handle(http.MethodDelete, "/api/browser-gateways/{gatewayId}/external-middlewares/{name}", s.resourceHandler.RemoveGatewayExternalMiddleware)
 
 	// External (Traefik-native) middleware assignments
 	s.handle(http.MethodGet, "/api/resources/{id}/external-middlewares", s.resourceHandler.GetExternalMiddlewares)
@@ -404,10 +421,23 @@ func isAPIPath(p string) bool {
 // whatever else ended it. The caller opens the listener: app.Run from the
 // configured port, a test on a port of its own. It does not watch for
 // signals; the process has one owner of its shutdown, and that is app.Run.
+// entrypointInterval is how often the entry points' middlewares are read again.
+const entrypointInterval = 30 * time.Second
+
+// entrypointFirstRead bounds the read made before the server answers, so a
+// Traefik that does not answer delays the start by no more than this.
+const entrypointFirstRead = 3 * time.Second
+
 func (s *Server) Serve(listener net.Listener) error {
 	// The CA's upkeep runs while the server does: it signs the CRL again
 	// before it expires and ends a rollover's overlap on time.
 	s.mtlsHandler.CertGenerator.StartMaintenance()
+	// The first read is made before the server answers, so Traefik's first
+	// poll is built with it and a later read does not end a build under way.
+	ctx, cancel := context.WithTimeout(context.Background(), entrypointFirstRead)
+	s.entrypoints.Refresh(ctx)
+	cancel()
+	go s.entrypoints.Start(entrypointInterval)
 	slog.Info("api server listening", slog.String("address", listener.Addr().String()))
 
 	if err := s.srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -423,6 +453,7 @@ func (s *Server) Stop(ctx context.Context) error {
 	// Upkeep stops on every way out, after the requests have drained, so the
 	// caller can close the database once Stop returns.
 	defer s.mtlsHandler.CertGenerator.StopMaintenance()
+	defer s.entrypoints.Stop()
 	if err := s.srv.Shutdown(ctx); err != nil {
 		if closeErr := s.srv.Close(); closeErr != nil {
 			return fmt.Errorf("the server would not shut down: %w, and would not close: %w", err, closeErr)

@@ -189,6 +189,9 @@ func (f *TraefikFetcher) fetchAllEndpointsConcurrently(ctx context.Context, base
 		if name == "http_routers" {
 			continue
 		}
+		if failed[name] != nil {
+			response.Unread = append(response.Unread, name)
+		}
 		logOutcome(ctx, &traefikEndpointFailures, baseURL+" "+name, failed[name],
 			"part of the Traefik API could not be read; the rest is still used",
 			"that part of the Traefik API is read again",

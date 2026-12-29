@@ -6,6 +6,20 @@ import { findTitle, renderApp } from '@/test/render'
 
 const gone = makeResource({ id: 'old-router', host: 'old.example.test', status: 'disabled' })
 
+/** A router of browser gateway 17, as the resource list reports it. */
+function gatewayRow(role: string, status: string) {
+  return makeResource({
+    id: `gw17-${role}`,
+    pangolin_router_id: `bg-r17-${role}-router-auth`,
+    host: 'gw17.example.test',
+    status,
+    group_key: 'pangolin:browser-gateway:17',
+    group_kind: 'browser_gateway',
+    group_role: role,
+    middlewares: role === 'ui' ? 'crowdsec:Crowdsec:200' : '',
+  })
+}
+
 describe('Resources', () => {
   it('lists the active resources with what protects them', async () => {
     renderApp('/resources')
@@ -86,5 +100,37 @@ describe('Resources', () => {
     const dialog = await screen.findByRole('alertdialog', { name: 'Delete 2 disabled resources?' })
     await user.click(within(dialog).getByRole('button', { name: 'Delete disabled resources' }))
     expect(await within(dialog).findByText('Database is locked')).toBeInTheDocument()
+  })
+
+  // Review finding 9: a gateway in maintenance mode has its usual routers
+  // disabled until Pangolin brings them back. Deleting disabled resources
+  // leaves those, and their middlewares, alone and says so.
+  it('keeps the routers of a gateway in maintenance mode out of the delete', async () => {
+    const maintenance = gatewayRow('maintenance', 'active')
+    const dormant = [gatewayRow('ui', 'disabled'), gatewayRow('ssh', 'disabled')]
+    const { user, server } = renderApp('/resources', {
+      'GET /api/resources?status=active': { body: [makeResource({ id: 'app1-router', host: 'app1.example.test' }), maintenance] },
+      'GET /api/resources?status=disabled': { body: [gone, ...dormant] },
+      'POST /api/resources/bulk-delete-disabled': { body: { deleted: 1, ids: ['old-router'], kept_dormant: [] } },
+    })
+    await user.click(await screen.findByRole('button', { name: 'Delete disabled' }))
+    const dialog = await screen.findByRole('alertdialog', { name: 'Delete 1 disabled resource?' })
+    expect(
+      within(dialog).getByText(/2 disabled routers belong to a browser gateway in maintenance mode and are kept/),
+    ).toBeInTheDocument()
+    await user.click(within(dialog).getByRole('button', { name: 'Delete disabled resources' }))
+    expect(await screen.findByText('Deleted 1 disabled resource')).toBeInTheDocument()
+    expect(server.writes()).toEqual([
+      { method: 'POST', path: '/api/resources/bulk-delete-disabled', body: { ids: ['old-router'] } },
+    ])
+  })
+
+  it('offers no bulk delete when the only disabled routers are a gateway in maintenance mode', async () => {
+    renderApp('/resources', {
+      'GET /api/resources?status=active': { body: [gatewayRow('maintenance', 'active')] },
+      'GET /api/resources?status=disabled': { body: [gatewayRow('ui', 'disabled')] },
+    })
+    await screen.findByRole('table', { name: 'Resources' })
+    expect(screen.queryByRole('button', { name: 'Delete disabled' })).not.toBeInTheDocument()
   })
 })
