@@ -31,10 +31,6 @@ const (
 	CoverageFull
 )
 
-func (c EntrypointCoverage) String() string {
-	return [...]string{"none", "unconfirmed", "partial", "full"}[c]
-}
-
 // Coverage reports how far the given entry points add ref. Only CoverageFull
 // is reason enough to leave a router's own copy out.
 func (s *EntrypointSnapshot) Coverage(entrypoints []string, ref string, now time.Time) EntrypointCoverage {
