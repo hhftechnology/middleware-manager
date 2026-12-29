@@ -340,6 +340,9 @@ func (cp *ConfigProxy) dropEntrypointDuplicates(config *ProxiedTraefikConfig, st
 			if definition, ok := config.HTTP.Middlewares[entry.Name].(map[string]interface{}); ok {
 				kind = MiddlewareKind(definition)
 			}
+			if members := chainMembers(config.HTTP.Middlewares, snapshot, entry.Name); len(members) > 0 {
+				warnAboutEntrypointMiddlewaresInChain(state, resource.ID, routerKey, ref, members, added)
+			}
 		}
 		duplicate := false
 		for _, mw := range added {

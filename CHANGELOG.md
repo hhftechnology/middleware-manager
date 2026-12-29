@@ -34,7 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- A middleware a resource's entry point already adds is not added to its router again, because Traefik runs it twice; assigning it is refused with 409 and the status warns with `entrypoint_duplicate`. A middleware of the same kind, such as a second CrowdSec, is still added, with `entrypoint_same_kind`.
+- A middleware a resource's entry point already adds is not added to its router again, because Traefik runs it twice; assigning it is refused with 409 and the status warns with `entrypoint_duplicate`. A middleware of the same kind, such as a second CrowdSec, is still added, with `entrypoint_same_kind`. A chain that runs the entry point's middleware, directly or through another chain, is still served and warns with `entrypoint_in_chain`.
 - Client certificates record their serial number; those issued before this release get it from their stored certificate when the database is upgraded, and ones already revoked are added to the revocation list then.
 - Deleting a client certificate that has not expired revokes it first.
 - The plugin catalogue pages through every plugin, 24 to a page by default, instead of showing the 25 most starred and asking for a search to reach the rest. The catalogue is fetched at most once an hour and shared by the cards and the update check, and the last one fetched is used while the catalogue is out of reach.

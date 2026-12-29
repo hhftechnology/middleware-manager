@@ -677,6 +677,7 @@ What changes when both global and per-resource CrowdSec are set:
 
 - **The same middleware is not added twice.** Traefik runs an entry point's middlewares and then the router's own, and does not drop a repeat: checked on Traefik v3.8.2, the same middleware on both ran twice. Middleware Manager therefore refuses to assign `crowdsec@file` to a resource whose entry point already adds it, the gateway's apply-to-every-router skips such routers, and an assignment made before this check is left out of what Traefik is served, with `entrypoint_duplicate` in `/api/traefik-config/status`.
 - **A second CrowdSec is allowed, with a notice.** Middleware Manager's own **Crowdsec** template on a resource is a different middleware (`crowdsec@http`), so Traefik runs both: two checks against CrowdSec, and two AppSec inspections, for every request. The status reports `entrypoint_same_kind` and the resource shows it. Keep one of them unless you mean to run both.
+- **A chain that runs it again gets a notice too.** A chain made here that lists `crowdsec@file`, directly or inside another chain, runs it a second time on every router of that entry point. The chain is shared, so it is still served whole; the status reports `entrypoint_in_chain` and names the chain. Take the member out of the chain, or keep the chain off those routers.
 - **Raw TCP and UDP resources are not covered.** HTTP middlewares, CrowdSec included, run only on HTTP routers. A TCP or UDP resource is not protected by them, on the entry point or here.
 
 ### If Traefik turned off your sites after the change
@@ -839,6 +840,7 @@ Keeping certificates safe:
   - `file_provider_reference`: a chain names a member with `@file` while file output is off.
   - `entrypoint_duplicate`: the resource's entry point already adds that middleware, so it is not added to the router a second time.
   - `entrypoint_same_kind`: the entry point adds a middleware of the same kind, such as a second CrowdSec bouncer, so both run.
+  - `entrypoint_in_chain`: a chain on the router runs a middleware the entry point already adds, so it runs twice. The chain is still served.
 - **Traefik says `middleware "crowdsec@file" does not exist` and sites are down.** The entry point names a file provider middleware and no file provider defines it. See [If Traefik turned off your sites after the change](#if-traefik-turned-off-your-sites-after-the-change). `/api/traefik-config/status` reports it under `entrypoints.problems` as `entrypoint_file_provider_missing` or `entrypoint_middleware_missing`.
 - **Pangolin shows fewer resources than Middleware Manager has routers.** A browser gateway is several routers, shown as one row. Counts on the Resources list and the dashboard are of Pangolin resources; `GET /api/resources` still lists one object per router, with `group_key`, `group_kind` and `group_role` naming its gateway.
 - **Traefik logs a provider error.** Check that Traefik can reach the endpoint in its HTTP provider, and that `/ready` on Middleware Manager answers 200.

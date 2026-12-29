@@ -169,6 +169,7 @@ func (cp *ConfigProxy) applyMiddlewares(config *ProxiedTraefikConfig, state *mer
 		if !state.add(config.HTTP.Middlewares, objectKindMiddleware, rec.ObjectName, "", middlewareEntryFor(rec, index)) {
 			continue
 		}
+		state.names[rec.ObjectName] = rec.Name
 		if !cp.fileConfig {
 			warnFileReferences(state, rec, index)
 		}

@@ -40,6 +40,9 @@ type mergeState struct {
 	// mistake.
 	refused  map[string]struct{}
 	warnings []ProxyWarning
+	// names maps a middleware this merge added to the name a person gave
+	// it, for notices.
+	names map[string]string
 	// pangolinMTLS names the resources whose router uses a TLS option of
 	// Pangolin's that asks for client certificates.
 	pangolinMTLS map[string]struct{}
@@ -52,6 +55,7 @@ func newMergeState(config *ProxiedTraefikConfig) *mergeState {
 		upstream: map[string]map[string]struct{}{},
 		ours:     map[string]struct{}{},
 		refused:  map[string]struct{}{},
+		names:    map[string]string{},
 
 		pangolinMTLS: map[string]struct{}{},
 	}
@@ -111,6 +115,15 @@ func (s *mergeState) add(section map[string]interface{}, kind, name, resourceID 
 func (s *mergeState) isRefused(name string) bool {
 	_, refused := s.refused[name]
 	return refused
+}
+
+// nameOf returns the name a person gave a middleware this merge added, in
+// quotes, or the object's own name when it has none.
+func (s *mergeState) nameOf(object string) string {
+	if name := s.names[object]; name != "" {
+		return fmt.Sprintf("%q", name)
+	}
+	return object
 }
 
 func (s *mergeState) warn(w ProxyWarning) {

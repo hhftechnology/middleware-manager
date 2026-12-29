@@ -101,3 +101,48 @@ func TestRouterEntrypoints(t *testing.T) {
 		}
 	}
 }
+
+// A chain that runs the entry point's middleware, directly or through another
+// chain, runs it a second time on every router it is on. The chain is shared,
+// so it is still served whole, with a notice that names the chain and the
+// member; a member of the same kind gets the same-kind notice.
+func TestConfigProxyWarnsAboutAnEntrypointMiddlewareInAChain(t *testing.T) {
+	db, server := externalProxySetup(t)
+	for _, statement := range []string{
+		`INSERT INTO middlewares (id, name, type, config) VALUES ('edge', 'Edge', 'chain', '{"middlewares":["inner"]}')`,
+		`INSERT INTO middlewares (id, name, type, config) VALUES ('inner', 'Inner', 'chain', '{"middlewares":["crowdsec@file","allow-list","bouncer","edge"]}')`,
+		`INSERT INTO middlewares (id, name, type, config) VALUES ('bouncer', 'Bouncer', 'plugin', '{"crowdsec":{"enabled":true}}')`,
+		`INSERT INTO resource_middlewares (resource_id, middleware_id, priority) VALUES ('res-2', 'edge', 100)`,
+	} {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatalf("%s: %v", statement, err)
+		}
+	}
+	cp := newProxyAt(t, db, newTestConfigManager(t), server.URL)
+	cp.httpClient = server.Client()
+	cp.SetEntrypointSource(entrypointSnapshot)
+
+	config, err := cp.GetMergedConfig(context.Background())
+	if err != nil {
+		t.Fatalf("GetMergedConfig() error = %v", err)
+	}
+	if got, want := serveConfig(t, config).routerMiddlewares(t, "router-2"), []string{"edge", "only-other@file"}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("router-2 middlewares = %v, want %v", got, want)
+	}
+
+	var got []string
+	for _, w := range cp.Warnings() {
+		if w.ResourceID == "res-2" && strings.HasPrefix(w.Code, "entrypoint_") {
+			got = append(got, w.Code+" "+w.Middleware+": "+w.Message)
+		}
+	}
+	want := []string{
+		"entrypoint_in_chain edge@http: The entry point already adds crowdsec@file, and the chain \"Edge\" runs it too (through \"Inner\"), " +
+			"so it runs twice on this router. Take crowdsec@file out of the chain, or leave the chain off routers on this entry point.",
+		"entrypoint_same_kind edge@http: The entry point already adds crowdsec@file, and the chain \"Edge\" runs \"Bouncer\", of the same kind " +
+			"(through \"Inner\"), so both run on this router. Remove one unless running both is what you want.",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("warnings =\n%v\nwant\n%v", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}

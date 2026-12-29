@@ -54,6 +54,9 @@ const (
 	// A resource's middleware is of the same kind as one its entry point
 	// already adds (two CrowdSec bouncers, say), so both run.
 	EntrypointSameKind = "entrypoint_same_kind"
+	// A chain on a resource runs a middleware its entry point already adds,
+	// so it runs twice. The chain is still served, since others share it.
+	EntrypointInChain = "entrypoint_in_chain"
 )
 
 // EntrypointMiddleware is one middleware an entry point adds.
