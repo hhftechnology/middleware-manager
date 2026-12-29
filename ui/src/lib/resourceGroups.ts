@@ -165,6 +165,22 @@ export function gatewayMiddlewares(routers: readonly Resource[]): GatewayMiddlew
   return [...byKey.values()].toSorted((a, b) => a.name.localeCompare(b.name))
 }
 
+/**
+ * The disabled routers of browser gateways that Pangolin still serves: their
+ * gateway has an active router (its maintenance routers, say) and no active
+ * resource holds their router name. They are disabled only while the gateway
+ * is in maintenance mode and come back with their middlewares, so deleting
+ * them with the routers that are gone for good would lose those.
+ */
+export function dormantGatewayRouters(disabled: readonly Resource[], active: readonly Resource[]): Resource[] {
+  const liveGateways = new Set(active.filter((resource) => resource.group_kind === GATEWAY_KIND).map((resource) => resource.group_key))
+  const liveRouters = new Set(active.map((resource) => resource.pangolin_router_id))
+  return disabled.filter(
+    (resource) =>
+      resource.group_kind === GATEWAY_KIND && liveGateways.has(resource.group_key) && !liveRouters.has(resource.pangolin_router_id),
+  )
+}
+
 /** Whether a gateway's routers run different middlewares, so part of it is not covered. */
 export function gatewayCoverageDiffers(routers: readonly Resource[]): boolean {
   return gatewayMiddlewares(routers).some((entry) => entry.missing.length > 0)

@@ -92,7 +92,12 @@ export const externalMiddlewareSchema = z.object({
 })
 export type ExternalMiddleware = z.infer<typeof externalMiddlewareSchema>
 
-const bulkDeleteSchema = z.object({ deleted: z.number(), ids: z.array(z.string()).nullable() })
+const bulkDeleteSchema = z.object({
+  deleted: z.number(),
+  ids: z.array(z.string()).nullable(),
+  /** Routers of gateways in maintenance mode, kept with their middlewares. An older server sends none. */
+  kept_dormant: z.array(z.string()).nullish(),
+})
 
 export type ResourceStatusFilter = 'active' | 'disabled' | 'all'
 
