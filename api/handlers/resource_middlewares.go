@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/hhftechnology/middleware-manager/internal/httpjson"
 	"github.com/hhftechnology/middleware-manager/services"
@@ -289,27 +291,35 @@ func (h *ResourceHandler) RemoveMiddleware(w http.ResponseWriter, r *http.Reques
 	httpjson.Write(w, http.StatusOK, map[string]interface{}{"message": "Middleware removed from resource successfully"})
 }
 
-// entrypointAdds reports whether one of a resource's entry points already adds
-// the middleware a router would name as ref, and which entry point. Traefik
-// runs an entry point's middlewares on every router of it and does not drop a
-// router's own copy, so the same reference would run twice.
+// entrypointAdds reports whether every one of a resource's entry points
+// already adds the middleware a router would name as ref, as Traefik confirmed
+// in a recent read, and names those entry points. Traefik runs an entry
+// point's middlewares on every router of it and does not drop a router's own
+// copy, so the same reference would run twice. Anything less (another entry
+// point that does not add it, only the static file saying so, an old read, a
+// middleware Traefik reports as not working) is not a repeat: refusing it
+// could leave a router without the protection.
 func (h *ResourceHandler) entrypointAdds(entrypoints, ref string) (string, bool) {
 	if h.Entrypoints == nil || ref == "" {
 		return "", false
 	}
-	snapshot := h.Entrypoints()
-	qualified := services.QualifyRef(ref, "http")
-	for _, name := range strings.Split(entrypoints, ",") {
-		for _, mw := range snapshot.Middlewares([]string{name}) {
-			if mw.Ref == qualified {
-				return strings.TrimSpace(name), true
-			}
+	names := strings.Split(entrypoints, ",")
+	if h.Entrypoints().Coverage(names, services.QualifyRef(ref, "http"), time.Now()) != services.CoverageFull {
+		return "", false
+	}
+	var trimmed []string
+	for _, name := range names {
+		if name = strings.TrimSpace(name); name != "" && !slices.Contains(trimmed, name) {
+			trimmed = append(trimmed, name)
 		}
 	}
-	return "", false
+	return strings.Join(trimmed, " and "), true
 }
 
 func entrypointRepeatMessage(ref, entrypoint string) string {
-	return fmt.Sprintf("Traefik's %s entry point already adds %s to every router on it, so adding it here would run it twice. "+
-		"It is already in effect for this resource.", entrypoint, services.QualifyRef(ref, "http"))
+	which := fmt.Sprintf("Traefik's %s entry point already adds %s to every router on it", entrypoint, services.QualifyRef(ref, "http"))
+	if strings.Contains(entrypoint, " and ") {
+		which = fmt.Sprintf("Traefik's %s entry points already add %s to every router on them", entrypoint, services.QualifyRef(ref, "http"))
+	}
+	return which + ", so adding it here would run it twice. It is already in effect for this resource."
 }

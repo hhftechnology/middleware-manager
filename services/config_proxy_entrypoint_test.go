@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 // entrypointSnapshot is a snapshot of an entry point that adds crowdsec@file,
@@ -12,6 +13,7 @@ import (
 func entrypointSnapshot() *EntrypointSnapshot {
 	return &EntrypointSnapshot{
 		Source: EntrypointSourceTraefikAPI,
+		ReadAt: time.Now(),
 		Entrypoints: []EntrypointInfo{{Name: "websecure", Middlewares: []EntrypointMiddleware{
 			{Ref: "crowdsec@file", Kind: "crowdsec", Status: "enabled"},
 		}}},

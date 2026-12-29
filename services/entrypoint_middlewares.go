@@ -57,6 +57,12 @@ const (
 	// A chain on a resource runs a middleware its entry point already adds,
 	// so it runs twice. The chain is still served, since others share it.
 	EntrypointInChain = "entrypoint_in_chain"
+	// A resource's middleware is one some, not all, of its router's entry
+	// points add. It stays on the router.
+	EntrypointPartial = "entrypoint_partial"
+	// A resource's middleware is one an entry point is said to add, but
+	// Traefik has not confirmed it recently. It stays on the router.
+	EntrypointUnconfirmed = "entrypoint_unconfirmed"
 )
 
 // EntrypointMiddleware is one middleware an entry point adds.
@@ -116,6 +122,18 @@ func (s *EntrypointSnapshot) Middlewares(entrypoints []string) []EntrypointMiddl
 				}
 			}
 		}
+	}
+	return out
+}
+
+// names returns the entry points the snapshot knows.
+func (s *EntrypointSnapshot) names() []string {
+	if s == nil {
+		return nil
+	}
+	out := make([]string, 0, len(s.Entrypoints))
+	for _, ep := range s.Entrypoints {
+		out = append(out, ep.Name)
 	}
 	return out
 }

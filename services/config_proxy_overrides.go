@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/hhftechnology/middleware-manager/internal/logging"
 	"github.com/hhftechnology/middleware-manager/util"
@@ -318,20 +319,29 @@ func sortAssigned(list []assignedMiddleware) {
 	})
 }
 
-// dropEntrypointDuplicates leaves out a middleware the router's entry point
-// already adds, because Traefik would run it twice, and warns about one of the
-// same kind, which runs as well. Nothing is left out when it is not known what
-// the entry points add.
+// dropEntrypointDuplicates leaves out a middleware the router's entry points
+// already add, because Traefik would run it twice. It does so only when
+// Traefik itself confirmed, in a recent read, that every entry point of the
+// router adds it and that it works: Traefik attaches entry point middlewares
+// per entry point, so leaving it out on a router that is also on another
+// entry point, or on what the static file alone says, would remove a
+// protection. Anything short of that keeps the middleware and warns. One of
+// the same kind is kept with a notice.
 func (cp *ConfigProxy) dropEntrypointDuplicates(config *ProxiedTraefikConfig, state *mergeState, resource *resourceData,
 	routerKey string, router map[string]interface{}, assigned []assignedMiddleware) []assignedMiddleware {
 	if cp.entrypoints == nil {
 		return assigned
 	}
 	snapshot := cp.entrypoints()
-	added := snapshot.Middlewares(routerEntrypoints(router))
+	entrypoints := routerEntrypoints(router)
+	added := snapshot.Middlewares(entrypoints)
+	if len(entrypoints) == 0 {
+		added = snapshot.Middlewares(snapshot.names())
+	}
 	if len(added) == 0 {
 		return assigned
 	}
+	now := time.Now()
 	kept := assigned[:0:0]
 	for _, entry := range assigned {
 		ref := QualifyRef(entry.Name, "http")
@@ -344,22 +354,27 @@ func (cp *ConfigProxy) dropEntrypointDuplicates(config *ProxiedTraefikConfig, st
 				warnAboutEntrypointMiddlewaresInChain(state, resource.ID, routerKey, ref, members, added)
 			}
 		}
-		duplicate := false
+		warn := func(code, message string) {
+			state.warn(ProxyWarning{ResourceID: resource.ID, Router: routerKey, Middleware: ref, Code: code, Message: message})
+		}
+		switch snapshot.Coverage(entrypoints, ref, now) {
+		case CoverageFull:
+			warn(EntrypointDuplicate, fmt.Sprintf("Every entry point of this router already adds %s, so it is not added to this router a second time.", ref))
+			continue
+		case CoveragePartial:
+			warn(EntrypointPartial, fmt.Sprintf("Only some entry points of this router add %s, so it stays on the router, "+
+				"where it also runs on the others. On the entry points that add it, it runs twice.", ref))
+		case CoverageUnconfirmed:
+			warn(EntrypointUnconfirmed, fmt.Sprintf("An entry point of this router is said to add %s, but Traefik has not confirmed "+
+				"just now that it does and that it works, so it stays on the router. If the entry point does add it, it runs twice.", ref))
+		}
 		for _, mw := range added {
-			switch {
-			case mw.Ref == ref:
-				duplicate = true
-				state.warn(ProxyWarning{ResourceID: resource.ID, Router: routerKey, Middleware: ref, Code: EntrypointDuplicate,
-					Message: fmt.Sprintf("The entry point already adds %s to every router on it, so it is not added to this router a second time.", ref)})
-			case kind != "" && mw.Kind == kind:
-				state.warn(ProxyWarning{ResourceID: resource.ID, Router: routerKey, Middleware: ref, Code: EntrypointSameKind,
-					Message: fmt.Sprintf("The entry point already adds %s, of the same kind as %s, so both run on this router. "+
-						"Remove one unless running both is what you want.", mw.Ref, ref)})
+			if mw.Ref != ref && kind != "" && mw.Kind == kind {
+				warn(EntrypointSameKind, fmt.Sprintf("The entry point already adds %s, of the same kind as %s, so both run on this router. "+
+					"Remove one unless running both is what you want.", mw.Ref, ref))
 			}
 		}
-		if !duplicate {
-			kept = append(kept, entry)
-		}
+		kept = append(kept, entry)
 	}
 	return kept
 }

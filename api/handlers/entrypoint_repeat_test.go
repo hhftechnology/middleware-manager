@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hhftechnology/middleware-manager/internal/testutil"
 	"github.com/hhftechnology/middleware-manager/services"
@@ -15,6 +16,7 @@ import (
 func crowdsecOnWebsecure() *services.EntrypointSnapshot {
 	return &services.EntrypointSnapshot{
 		Source: services.EntrypointSourceTraefikAPI,
+		ReadAt: time.Now(),
 		Entrypoints: []services.EntrypointInfo{
 			{Name: "websecure", Middlewares: []services.EntrypointMiddleware{{Ref: "crowdsec@file", Kind: "crowdsec", Status: "enabled"}}},
 			{Name: "web", Middlewares: []services.EntrypointMiddleware{{Ref: "mm-only@http", Status: "enabled"}}},
@@ -93,8 +95,8 @@ func TestGatewayApplySkipsRoutersWhoseEntrypointAddsIt(t *testing.T) {
 	testutil.MustExec(t, db, `UPDATE resources SET entrypoints = 'web' WHERE id = 'gw-ssh'`)
 	h := NewResourceHandler(db.DB)
 	h.Entrypoints = func() *services.EntrypointSnapshot {
-		return &services.EntrypointSnapshot{Entrypoints: []services.EntrypointInfo{
-			{Name: "websecure", Middlewares: []services.EntrypointMiddleware{{Ref: "crowdsec@http"}}},
+		return &services.EntrypointSnapshot{Source: services.EntrypointSourceTraefikAPI, ReadAt: time.Now(), Entrypoints: []services.EntrypointInfo{
+			{Name: "websecure", Middlewares: []services.EntrypointMiddleware{{Ref: "crowdsec@http", Status: "enabled"}}},
 		}}
 	}
 	req, rec := testutil.NewRequest(t, http.MethodPost, "/x", strings.NewReader(`{"middleware_id":"crowdsec"}`))
@@ -122,5 +124,56 @@ func TestEntrypointStatusIsAlwaysLists(t *testing.T) {
 	full := entrypointStatus(crowdsecOnWebsecure)
 	if got := full["entrypoints"].([]services.EntrypointInfo); len(got) != 2 {
 		t.Fatalf("entrypoints = %v", got)
+	}
+}
+
+// Assigning is refused only when Traefik confirmed, recently, that every entry
+// point of the resource adds the middleware. A resource also on another entry
+// point, a snapshot from the static file, an old read or a middleware Traefik
+// reports as not working all let the assignment through.
+func TestAssignRefusesOnlyWhatEveryEntrypointConfirmedAdds(t *testing.T) {
+	db := testutil.NewTempDB(t)
+	testutil.MustExec(t, db, `INSERT INTO resources (id, pangolin_router_id, host, service_id, org_id, site_id, status, entrypoints)
+		VALUES ('both', 'r1', 'a.example.test', 's', 'o', 'x', 'active', 'web,websecure'),
+		       ('secure', 'r2', 'b.example.test', 's', 'o', 'x', 'active', 'websecure')`)
+	h := NewResourceHandler(db.DB)
+	assign := func(resource string) int {
+		req, rec := testutil.NewRequest(t, http.MethodPost, "/x", strings.NewReader(`{"middleware_name":"crowdsec@file"}`))
+		req.SetPathValue("id", resource)
+		h.AssignExternalMiddleware(rec, req)
+		testutil.MustExec(t, db, `DELETE FROM resource_external_middlewares`)
+		return rec.Code
+	}
+
+	h.Entrypoints = crowdsecOnWebsecure
+	if code := assign("both"); code != http.StatusOK {
+		t.Errorf("resource on web and websecure, only websecure adds it: %d, want 200", code)
+	}
+	for name, snapshot := range map[string]func() *services.EntrypointSnapshot{
+		"static file": func() *services.EntrypointSnapshot {
+			s := crowdsecOnWebsecure()
+			s.Source = services.EntrypointSourceStaticFile
+			s.Entrypoints[0].Middlewares[0].Status = "unknown"
+			return s
+		},
+		"old read": func() *services.EntrypointSnapshot {
+			s := crowdsecOnWebsecure()
+			s.ReadAt = time.Now().Add(-time.Hour)
+			return s
+		},
+		"not working": func() *services.EntrypointSnapshot {
+			s := crowdsecOnWebsecure()
+			s.Entrypoints[0].Middlewares[0].Status = "missing"
+			return s
+		},
+	} {
+		h.Entrypoints = snapshot
+		if code := assign("secure"); code != http.StatusOK {
+			t.Errorf("%s: %d, want 200", name, code)
+		}
+	}
+	h.Entrypoints = crowdsecOnWebsecure
+	if code := assign("secure"); code != http.StatusConflict {
+		t.Errorf("confirmed on its only entry point: %d, want 409", code)
 	}
 }

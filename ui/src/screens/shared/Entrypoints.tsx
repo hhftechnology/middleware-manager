@@ -40,7 +40,8 @@ const STATUS: Record<string, { label: string; color: 'green' | 'red' | 'neutral'
 
 const SOURCE: Record<string, string> = {
   traefik_api: "Read from Traefik's API.",
-  static_file: "Read from Traefik's static configuration file, because Traefik's API did not answer.",
+  static_file:
+    "Read from Traefik's static configuration file, because Traefik's API did not answer. Nothing assigned here is left off on what the file says alone.",
 }
 
 /**
@@ -81,7 +82,8 @@ export function EntrypointMiddlewares({ entrypoints }: { entrypoints: string }) 
       <ContentBlock.Content>
         <Text size="sm" color="subtle">
           Traefik runs these first on every router of the entry point, this one included. They are set in Traefik&apos;s
-          static configuration, not here, and the same middleware assigned below is not added a second time.{' '}
+          static configuration, not here. The same middleware assigned below is left off only when Traefik confirms that
+          every entry point of this router adds it and that it works; otherwise it stays, so no entry point loses it.{' '}
           {SOURCE[status.data?.entrypoints.source ?? ''] ?? ''}
         </Text>
         <Table label="Middlewares the entry point adds" idKey="ref" columns={columns} data={added} />
