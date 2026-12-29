@@ -1,9 +1,10 @@
 import { useMutation, useQueryClient, type QueryKey } from '@tanstack/react-query'
 
+import { keys } from '@/api/keys'
 import { Toast } from '@/design-system/components/Toast'
 
 export interface ChangeOptions<TArgs, TResult> {
-  /** The caches the change makes stale. Each is refreshed before the toast. */
+  /** The caches the change makes stale. Each is refreshed before the toast, except the proxy status, which is refreshed alongside it. */
   invalidate: readonly QueryKey[]
   /**
    * Caches the change ends, such as a deleted middleware's own entry. They are
@@ -32,14 +33,16 @@ export function useChange<TArgs, TResult>(
   const client = useQueryClient()
   const toast = Toast.useToast()
   const ended = options.forget ?? []
+  const refresh = (queryKey: QueryKey) =>
+    client.invalidateQueries({ queryKey, predicate: (query) => !within(query.queryKey, ended) })
   return useMutation({
     mutationFn: fn,
     onSuccess: async (result, args) => {
-      await Promise.all(
-        options.invalidate.map((queryKey) =>
-          client.invalidateQueries({ queryKey, predicate: (query) => !within(query.queryKey, ended) }),
-        ),
-      )
+      // The status can wait on Traefik or Pangolin, so it is refreshed
+      // without holding the change: the write has gone through either way.
+      const later = options.invalidate.filter((queryKey) => within(queryKey, [keys.system.proxyStatus]))
+      for (const queryKey of later) void refresh(queryKey)
+      await Promise.all(options.invalidate.filter((queryKey) => !later.includes(queryKey)).map(refresh))
       const title = typeof options.success === 'string' ? options.success : options.success(args, result)
       toast.add({ type: 'success', title })
     },

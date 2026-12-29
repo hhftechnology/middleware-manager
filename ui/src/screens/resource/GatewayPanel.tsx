@@ -136,7 +136,9 @@ function GatewayCoverage({ gatewayId, routers, active }: { gatewayId: number; ro
   // gives the routers the table names, and is sent with that answer's
   // revision so the server refuses it if anything moves in between.
   const stale = async () => {
-    await Promise.all(invalidate.map((queryKey) => client.invalidateQueries({ queryKey })))
+    // The status is refreshed without waiting, as after a change.
+    void client.invalidateQueries({ queryKey: keys.system.proxyStatus })
+    await client.invalidateQueries({ queryKey: keys.resources.all })
     throw new Error(GATEWAY_CHANGED)
   }
   const fill = useChange(
