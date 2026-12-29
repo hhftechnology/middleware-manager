@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/hhftechnology/middleware-manager/models"
 )
@@ -226,5 +227,31 @@ func TestChainWarningIsConditionalWhenCoverageIsUnconfirmed(t *testing.T) {
 		if !strings.Contains(msg, tc.want) || strings.Contains(msg, tc.not) {
 			t.Fatalf("confirmed=%v: message %q, want it to say %q", tc.confirmed, msg, tc.want)
 		}
+	}
+}
+
+// CodeRabbit on PR 145: a router the source lists without entry points was
+// stored as on websecure, so the API could refuse, as already added by
+// websecure, a middleware the proxy keeps because the router's real entry
+// points are unknown. Unknown entry points are now stored as unknown.
+func TestResourceWatcherStoresUnknownEntrypointsAsUnknown(t *testing.T) {
+	db := newTestDB(t)
+	app := models.Resource{ID: "5-app-router", Host: "app.example.test", ServiceID: "svc", SourceType: "pangolin"}
+	rw := &ResourceWatcher{db: db, fetcher: fixedResources{app}}
+	if err := rw.checkResources(); err != nil {
+		t.Fatal(err)
+	}
+	var entrypoints string
+	if err := db.QueryRow(`SELECT COALESCE(entrypoints, '') FROM resources WHERE status = 'active'`).Scan(&entrypoints); err != nil {
+		t.Fatal(err)
+	}
+	if entrypoints != "" {
+		t.Fatalf("entrypoints = %q, want none stored for a router listed without any", entrypoints)
+	}
+	snapshot := &EntrypointSnapshot{Source: EntrypointSourceTraefikAPI, ReadAt: time.Now(), Entrypoints: []EntrypointInfo{
+		{Name: "websecure", Middlewares: []EntrypointMiddleware{{Ref: "crowdsec@file", Status: "enabled"}}},
+	}}
+	if got := snapshot.Coverage(strings.Split(entrypoints, ","), "crowdsec@file", time.Now()); got == CoverageFull {
+		t.Fatal("unknown entry points count as confirmed coverage")
 	}
 }

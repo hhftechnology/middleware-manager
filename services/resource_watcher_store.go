@@ -97,11 +97,10 @@ func (rw *ResourceWatcher) createNewResourceWithUUID(resource models.Resource, p
 	// Generate a new UUID for internal tracking
 	internalID := uuid.New().String()
 
-	// Set default values for new resources
+	// Set default values for new resources. Entry points the source does not
+	// give are stored as unknown, not guessed: a guess would count as Traefik
+	// adding a middleware on an entry point the router may not be on.
 	entrypoints := resource.Entrypoints
-	if entrypoints == "" {
-		entrypoints = "websecure"
-	}
 
 	orgID := resource.OrgID
 	if orgID == "" {
