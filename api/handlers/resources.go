@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/hhftechnology/middleware-manager/internal/httpjson"
+	"github.com/hhftechnology/middleware-manager/models"
 )
 
 // ResourceHandler handles resource-related requests
@@ -154,6 +155,7 @@ func (h *ResourceHandler) GetResources(w http.ResponseWriter, r *http.Request) {
 			"tls_hardening_enabled":  tlsHardeningEnabled > 0,
 			"secure_headers_enabled": secureHeadersEnabled > 0,
 		}
+		addResourceGroup(resource, sourceType, pangolinRouterID)
 
 		if mtlsRules.Valid {
 			resource["mtls_rules"] = mtlsRules.String
@@ -300,6 +302,7 @@ func (h *ResourceHandler) GetResource(w http.ResponseWriter, r *http.Request) {
 		"tls_hardening_enabled":  tlsHardeningEnabled > 0,
 		"secure_headers_enabled": secureHeadersEnabled > 0,
 	}
+	addResourceGroup(resource, sourceType, pangolinRouterID)
 
 	if mtlsRules.Valid {
 		resource["mtls_rules"] = mtlsRules.String
@@ -353,4 +356,15 @@ func (h *ResourceHandler) GetResource(w http.ResponseWriter, r *http.Request) {
 	}
 
 	httpjson.Write(w, http.StatusOK, resource)
+}
+
+// addResourceGroup names the logical resource a stored router belongs to, so
+// a list can show a Pangolin browser gateway's routers as one resource. The
+// three fields are always present and empty for a router that stands alone;
+// they describe the row and change nothing about it.
+func addResourceGroup(resource map[string]interface{}, sourceType, routerID string) {
+	group, _ := models.ClassifyRouter(sourceType, routerID)
+	resource["group_key"] = group.Key
+	resource["group_kind"] = group.Kind
+	resource["group_role"] = group.Role
 }
