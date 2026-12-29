@@ -114,13 +114,15 @@ func traefikAPI(t *testing.T, entrypoints, middlewares any) *TraefikFetcher {
 		}
 	}))
 	t.Cleanup(server.Close)
-	return newTraefikFetcherForTest(t, server.URL)
+	return newTraefikFetcherForTest(t, server)
 }
 
-func newTraefikFetcherForTest(t *testing.T, url string) *TraefikFetcher {
+// newTraefikFetcherForTest reads the test server through its own client,
+// which reaches the loopback address the fetcher's guarded client refuses.
+func newTraefikFetcherForTest(t *testing.T, server *httptest.Server) *TraefikFetcher {
 	t.Helper()
-	f := NewTraefikFetcher(models.DataSourceConfig{Type: models.TraefikAPI, URL: url})
-	f.httpClient = http.DefaultClient
+	f := NewTraefikFetcher(models.DataSourceConfig{Type: models.TraefikAPI, URL: server.URL})
+	f.httpClient = server.Client()
 	return f
 }
 
@@ -183,7 +185,7 @@ func TestEntrypointReaderFallsBackWhenTraefikDoesNotAnswer(t *testing.T) {
 		http.Error(w, "down", http.StatusBadGateway)
 	}))
 	t.Cleanup(server.Close)
-	fetcher := newTraefikFetcherForTest(t, server.URL)
+	fetcher := newTraefikFetcherForTest(t, server)
 	r := NewEntrypointReader(func() *TraefikFetcher { return fetcher }, staticReader(reporterStatic(true), nil), nil)
 	r.Refresh(context.Background())
 	if s := r.Snapshot(); s.Source != EntrypointSourceStaticFile || len(s.Entrypoints) != 1 {
