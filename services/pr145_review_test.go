@@ -261,6 +261,12 @@ func TestResourceWatcherStoresUnknownEntrypointsAsUnknown(t *testing.T) {
 // crowdsec@file, from an upstream that can be made to fail.
 func omissionSetup(t *testing.T, fail *atomic.Bool) *ConfigProxy {
 	t.Helper()
+	return countedOmissionSetup(t, fail, &atomic.Int32{})
+}
+
+// countedOmissionSetup is omissionSetup, counting Pangolin's requests in hits.
+func countedOmissionSetup(t *testing.T, fail *atomic.Bool, hits *atomic.Int32) *ConfigProxy {
+	t.Helper()
 	db := newTestDB(t)
 	for _, statement := range []string{
 		`INSERT INTO resources (id, pangolin_router_id, host, service_id, org_id, site_id, status, entrypoints)
@@ -272,6 +278,7 @@ func omissionSetup(t *testing.T, fail *atomic.Bool) *ConfigProxy {
 		}
 	}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
 		if fail.Load() {
 			http.Error(w, "down", http.StatusBadGateway)
 			return

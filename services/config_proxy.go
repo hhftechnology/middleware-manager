@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"reflect"
@@ -185,7 +186,43 @@ func (cp *ConfigProxy) GetMergedConfig(ctx context.Context) (*ProxiedTraefikConf
 // a new one otherwise. When the upstream cannot be fetched it returns the last
 // configuration built, if there is one, with stale set and the error.
 func (cp *ConfigProxy) mergedConfig(ctx context.Context) (config *ProxiedTraefikConfig, stale bool, err error) {
-	return cp.buildConfig(ctx, false)
+	return cp.buildConfig(ctx, nil)
+}
+
+// baseCopy is a build's base configuration as it was before the merge, kept
+// so the build can be made again from it without asking the upstream twice.
+type baseCopy struct {
+	raw      []byte
+	pangolin bool
+	owned    map[string]string
+}
+
+// copyBase keeps the base configuration of a build. Pangolin's own bytes are
+// already kept with it; a standalone base is encoded, with which router each
+// resource owns.
+func copyBase(config *ProxiedTraefikConfig, owned map[string]string) *baseCopy {
+	if owned == nil && len(config.upstream) > 0 {
+		return &baseCopy{raw: config.upstream, pangolin: true}
+	}
+	raw, err := json.Marshal(config)
+	if err != nil {
+		return nil
+	}
+	return &baseCopy{raw: raw, owned: maps.Clone(owned)}
+}
+
+// restoreBase decodes a kept base configuration afresh.
+func (cp *ConfigProxy) restoreBase(base *baseCopy) (*ProxiedTraefikConfig, map[string]string, error) {
+	if base.pangolin {
+		config, err := cp.decodePangolinConfig(base.raw)
+		return config, nil, err
+	}
+	var config ProxiedTraefikConfig
+	if err := json.Unmarshal(base.raw, &config); err != nil {
+		return nil, nil, fmt.Errorf("failed to decode the kept base configuration: %w", err)
+	}
+	cp.initializeConfigMaps(&config)
+	return &config, maps.Clone(base.owned), nil
 }
 
 // clock is the time the proxy goes by.
@@ -200,10 +237,12 @@ func (cp *ConfigProxy) clock() time.Time {
 // is published, where the time a Traefik read counts for can run out.
 var afterMerge func()
 
-// buildConfig is mergedConfig. retried says this is the build made again
-// because the one before it left a middleware out on a Traefik read that
-// stopped counting before it could be published.
-func (cp *ConfigProxy) buildConfig(ctx context.Context, retried bool) (config *ProxiedTraefikConfig, stale bool, err error) {
+// buildConfig is mergedConfig. reuse, when set, is the base of the build
+// before this one, which left a middleware out on a Traefik read that stopped
+// counting before it could be published: this build is made again from that
+// base, without asking the upstream a second time.
+func (cp *ConfigProxy) buildConfig(ctx context.Context, reuse *baseCopy) (config *ProxiedTraefikConfig, stale bool, err error) {
+	retried := reuse != nil
 	// Try to use cached config
 	cp.cacheMutex.RLock()
 	if cp.cache != nil && cp.clock().Before(cp.cacheExpiry) {
@@ -218,7 +257,12 @@ func (cp *ConfigProxy) buildConfig(ctx context.Context, retried bool) (config *P
 	cp.cacheMutex.Unlock()
 
 	// Build the base config OUTSIDE the lock to avoid blocking readers
-	config, owned, err := cp.baseConfig(ctx)
+	var owned map[string]string
+	if retried {
+		config, owned, err = cp.restoreBase(reuse)
+	} else {
+		config, owned, err = cp.baseConfig(ctx)
+	}
 	var baseErr error
 	if err != nil {
 		baseErr = fmt.Errorf("failed to build the base configuration: %w", err)
@@ -240,6 +284,13 @@ func (cp *ConfigProxy) buildConfig(ctx context.Context, retried bool) (config *P
 			return lastGood, lastGood != nil, baseErr
 		}
 		config, owned = rebuilt, nil
+	}
+
+	// Keep the base as it is before the merge changes it, in case the build
+	// has to be made again.
+	var base *baseCopy
+	if !retried && baseErr == nil {
+		base = copyBase(config, owned)
 	}
 
 	// Merge MW-manager additions (no lock needed, operates on local config)
@@ -276,9 +327,9 @@ func (cp *ConfigProxy) buildConfig(ctx context.Context, retried bool) (config *P
 	// A middleware this build left out rests on a Traefik read that has
 	// stopped counting while it was built: build it once more, so the answer
 	// does not leave it out on a read that no longer counts.
-	if !retried && baseErr == nil && config.omissionsExpired(cp.clock()) {
+	if base != nil && config.omissionsExpired(cp.clock()) {
 		cp.notices.EndPass()
-		return cp.buildConfig(ctx, true)
+		return cp.buildConfig(ctx, base)
 	}
 
 	// A response is itself a publication: Traefik can apply it even if we
