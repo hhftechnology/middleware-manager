@@ -255,6 +255,10 @@ func (s *Server) setupRoutes(uiPath, providerToken string) {
 	s.handle(http.MethodPost, "/api/resources/{id}/middlewares/bulk", s.resourceHandler.AssignMultipleMiddlewares)
 	s.handle(http.MethodDelete, "/api/resources/{id}/middlewares/{middlewareId}", s.resourceHandler.RemoveMiddleware)
 
+	// Every router of one Pangolin browser gateway at once
+	s.handle(http.MethodPost, "/api/browser-gateways/{gatewayId}/middlewares", s.resourceHandler.AssignGatewayMiddleware)
+	s.handle(http.MethodDelete, "/api/browser-gateways/{gatewayId}/middlewares/{middlewareId}", s.resourceHandler.RemoveGatewayMiddleware)
+
 	// External (Traefik-native) middleware assignments
 	s.handle(http.MethodGet, "/api/resources/{id}/external-middlewares", s.resourceHandler.GetExternalMiddlewares)
 	s.handle(http.MethodPost, "/api/resources/{id}/external-middlewares", s.resourceHandler.AssignExternalMiddleware)

@@ -47,6 +47,37 @@
         "entryPoints": ["websecure"],
         "middlewares": ["5-vault-mtls-headers", "badger"],
         "tls": {"certResolver": "letsencrypt", "options": "5-vault-mtls"}
+      },
+      "bg-r9-ui-router": {
+        "rule": "Host(`ssh.example.com`)",
+        "service": "bg-r9-ui-service",
+        "entryPoints": ["websecure"],
+        "middlewares": ["badger", "bg-ratelimit", "bg-r9-ui-rewrite", "bg-r9-ui-headers"],
+        "priority": 100,
+        "tls": {"certResolver": "letsencrypt"}
+      },
+      "bg-r9-assets-router": {
+        "rule": "Host(`ssh.example.com`) && (PathPrefix(`/_next`) || PathRegexp(`^/__nextjs*`) || Path(`/favicon.ico`))",
+        "service": "bg-r9-ui-service",
+        "entryPoints": ["websecure"],
+        "middlewares": ["badger", "bg-ratelimit", "bg-r9-ui-headers"],
+        "priority": 101,
+        "tls": {"certResolver": "letsencrypt"}
+      },
+      "bg-r9-ssh-router": {
+        "rule": "Host(`ssh.example.com`) && PathPrefix(`/gateway/ssh`)",
+        "service": "bg-r9-ssh-service",
+        "entryPoints": ["websecure"],
+        "middlewares": ["badger", "bg-ratelimit"],
+        "priority": 110,
+        "tls": {"certResolver": "letsencrypt"}
+      },
+      "bg-r9-redirect": {
+        "rule": "Host(`ssh.example.com`)",
+        "service": "bg-r9-ui-service",
+        "entryPoints": ["web"],
+        "middlewares": ["redirect-to-https"],
+        "priority": 100
       }
     },
     "services": {
@@ -54,12 +85,17 @@
       "2-grafana-service": {"loadBalancer": {"servers": [{"url": "http://10.0.0.12:3000"}, {"url": "http://10.0.0.13:3000"}]}},
       "3-docs-service": {"loadBalancer": {"servers": [{"url": "http://10.0.0.14:80"}]}},
       "3-docs-api-service": {"loadBalancer": {"servers": [{"url": "http://10.0.0.15:9000"}]}},
-      "5-vault-service": {"loadBalancer": {"servers": [{"url": "http://10.0.0.17:8200"}]}}
+      "5-vault-service": {"loadBalancer": {"servers": [{"url": "http://10.0.0.17:8200"}]}},
+      "bg-r9-ui-service": {"loadBalancer": {"servers": [{"url": "http://pangolin:3002"}]}},
+      "bg-r9-ssh-service": {"loadBalancer": {"servers": [{"url": "http://100.89.128.5:39999"}]}}
     },
     "middlewares": {
       "redirect-to-https": {"redirectScheme": {"scheme": "https", "permanent": true}},
       "badger": {"plugin": {"badger": {"apiBaseUrl": "http://pangolin:3001/api/v1", "resourceSessionRequestParam": "p_session_request"}}},
-      "5-vault-mtls-headers": {"passTLSClientCert": {"pem": false, "info": {"subject": {"commonName": true}}}}
+      "5-vault-mtls-headers": {"passTLSClientCert": {"pem": false, "info": {"subject": {"commonName": true}}}},
+      "bg-ratelimit": {"rateLimit": {"average": 100, "burst": 50}},
+      "bg-r9-ui-rewrite": {"replacePathRegex": {"regex": "^/(.*)", "replacement": "/ssh"}},
+      "bg-r9-ui-headers": {"headers": {"customRequestHeaders": {"Host": "app.pangolin.net", "p-host": "ssh.example.com", "X-Pangolin-Browser-Gateway-Auth": "not-a-real-gateway-token"}}}
     },
     "serversTransports": {}
   },

@@ -1,0 +1,217 @@
+package handlers
+
+import (
+	"database/sql"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"strconv"
+
+	"github.com/hhftechnology/middleware-manager/internal/httpjson"
+	"github.com/hhftechnology/middleware-manager/models"
+)
+
+// A Pangolin browser gateway is served as several routers (see
+// models.ClassifyRouter), each stored as its own resource with its own
+// middlewares. These two routes act on every active router of one gateway in
+// a single transaction, so a person can protect the whole gateway at once.
+// Per-router assignment through /api/resources/{id}/middlewares is unchanged.
+//
+// Both are explicit about scope: the answer lists every router changed and
+// every router left alone with the reason, and ?dry_run=true answers the same
+// without changing anything, so the interface can show the list before the
+// change is made.
+
+// gatewayRouter is one active router of a browser gateway.
+type gatewayRouter struct {
+	ResourceID string `json:"resource_id"`
+	Router     string `json:"router"`
+	Role       string `json:"role"`
+	// Reason is set on a router that was left alone.
+	Reason string `json:"reason,omitempty"`
+}
+
+// Reasons a gateway router is left alone.
+const (
+	gatewaySkipAlreadyAssigned = "already_assigned"
+	gatewaySkipNotAssigned     = "not_assigned"
+)
+
+// gatewayChange is the answer of both routes.
+type gatewayChange struct {
+	GatewayID    int             `json:"gateway_id"`
+	MiddlewareID string          `json:"middleware_id"`
+	Priority     int             `json:"priority,omitempty"`
+	DryRun       bool            `json:"dry_run"`
+	Changed      []gatewayRouter `json:"changed"`
+	Skipped      []gatewayRouter `json:"skipped"`
+}
+
+// gatewayID reads the {gatewayId} path parameter: Pangolin's resource id.
+func gatewayID(w http.ResponseWriter, r *http.Request) (int, bool) {
+	raw, ok := validParam(w, r, "gatewayId", "The gateway id")
+	if !ok {
+		return 0, false
+	}
+	id, err := strconv.Atoi(raw)
+	if err != nil || id <= 0 || strconv.Itoa(id) != raw {
+		ResponseWithError(w, r, http.StatusBadRequest, "The gateway id must be Pangolin's resource id, a positive number.")
+		return 0, false
+	}
+	return id, true
+}
+
+// gatewayRouters returns the active routers of browser gateway id, in a
+// stable order. Only rows from the Pangolin data source whose exact router
+// name belongs to this gateway are returned.
+func gatewayRouters(q interface {
+	Query(string, ...any) (*sql.Rows, error)
+}, id int) ([]gatewayRouter, error) {
+	rows, err := q.Query(`
+		SELECT id, COALESCE(pangolin_router_id, ''), COALESCE(source_type, '')
+		FROM resources
+		WHERE status = 'active' AND source_type = ? AND pangolin_router_id LIKE ? ESCAPE '\'
+		ORDER BY pangolin_router_id, id`,
+		string(models.PangolinAPI), "bg-r"+strconv.Itoa(id)+`-%`)
+	if err != nil {
+		return nil, fmt.Errorf("listing the gateway's routers: %w", err)
+	}
+	defer rows.Close()
+	var routers []gatewayRouter
+	for rows.Next() {
+		var resourceID, router, source string
+		if err := rows.Scan(&resourceID, &router, &source); err != nil {
+			return nil, fmt.Errorf("reading a gateway router: %w", err)
+		}
+		group, ok := models.ClassifyRouter(source, router)
+		if !ok || group.PangolinResourceID != id {
+			continue
+		}
+		routers = append(routers, gatewayRouter{ResourceID: resourceID, Router: router, Role: group.Role})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("reading the gateway's routers: %w", err)
+	}
+	return routers, nil
+}
+
+// AssignGatewayMiddleware adds a middleware to every active router of one
+// browser gateway that does not have it yet. A router that already has it
+// keeps its own priority; nothing is reordered or added twice.
+func (h *ResourceHandler) AssignGatewayMiddleware(w http.ResponseWriter, r *http.Request) {
+	id, ok := gatewayID(w, r)
+	if !ok {
+		return
+	}
+	var input struct {
+		MiddlewareID string `json:"middleware_id"`
+		Priority     int    `json:"priority"`
+	}
+	if err := httpjson.Decode(r, &input); err != nil {
+		ResponseWithErrorFor(w, r, http.StatusBadRequest, "The request body is not valid.", err)
+		return
+	}
+	if input.MiddlewareID == "" {
+		ResponseWithError(w, r, http.StatusBadRequest, "middleware_id is required.")
+		return
+	}
+	if input.Priority <= 0 {
+		input.Priority = 200
+	}
+	h.changeGateway(w, r, id, input.MiddlewareID, input.Priority, true)
+}
+
+// RemoveGatewayMiddleware takes a middleware off every active router of one
+// browser gateway that has it.
+func (h *ResourceHandler) RemoveGatewayMiddleware(w http.ResponseWriter, r *http.Request) {
+	id, ok := gatewayID(w, r)
+	if !ok {
+		return
+	}
+	middlewareID, ok := validParam(w, r, "middlewareId", "The middleware id")
+	if !ok {
+		return
+	}
+	h.changeGateway(w, r, id, middlewareID, 0, false)
+}
+
+func (h *ResourceHandler) changeGateway(w http.ResponseWriter, r *http.Request, id int, middlewareID string, priority int, assign bool) {
+	dryRun := r.URL.Query().Get("dry_run") == "true"
+
+	var exists int
+	err := h.DB.QueryRow("SELECT 1 FROM middlewares WHERE id = ?", middlewareID).Scan(&exists)
+	if errors.Is(err, sql.ErrNoRows) {
+		ResponseWithError(w, r, http.StatusNotFound, "Middleware not found")
+		return
+	} else if err != nil {
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("checking middleware existence: %w", err))
+		return
+	}
+
+	tx, err := h.DB.BeginTx(r.Context(), nil)
+	if err != nil {
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("beginning transaction: %w", err))
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	routers, err := gatewayRouters(tx, id)
+	if err != nil {
+		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", err)
+		return
+	}
+	if len(routers) == 0 {
+		ResponseWithError(w, r, http.StatusNotFound, fmt.Sprintf("No active router of browser gateway %d.", id))
+		return
+	}
+
+	answer := gatewayChange{GatewayID: id, MiddlewareID: middlewareID, Priority: priority, DryRun: dryRun,
+		Changed: []gatewayRouter{}, Skipped: []gatewayRouter{}}
+	for _, router := range routers {
+		var has int
+		if err := tx.QueryRow(`SELECT COUNT(*) FROM resource_middlewares WHERE resource_id = ? AND middleware_id = ?`,
+			router.ResourceID, middlewareID).Scan(&has); err != nil {
+			ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", fmt.Errorf("reading an assignment: %w", err))
+			return
+		}
+		switch {
+		case assign && has > 0:
+			router.Reason = gatewaySkipAlreadyAssigned
+			answer.Skipped = append(answer.Skipped, router)
+			continue
+		case !assign && has == 0:
+			router.Reason = gatewaySkipNotAssigned
+			answer.Skipped = append(answer.Skipped, router)
+			continue
+		}
+		if assign {
+			_, err = tx.Exec("INSERT INTO resource_middlewares (resource_id, middleware_id, priority) VALUES (?, ?, ?)",
+				router.ResourceID, middlewareID, priority)
+		} else {
+			_, err = tx.Exec("DELETE FROM resource_middlewares WHERE resource_id = ? AND middleware_id = ?",
+				router.ResourceID, middlewareID)
+		}
+		if err != nil {
+			ResponseWithErrorFor(w, r, http.StatusInternalServerError, "The gateway was not changed; no router was changed.",
+				fmt.Errorf("changing router %s: %w", router.Router, err))
+			return
+		}
+		answer.Changed = append(answer.Changed, router)
+	}
+
+	if !dryRun {
+		if err := tx.Commit(); err != nil {
+			ResponseWithErrorFor(w, r, http.StatusInternalServerError, "The gateway was not changed; no router was changed.",
+				fmt.Errorf("committing the gateway change: %w", err))
+			return
+		}
+		verb := "middleware assigned to a browser gateway"
+		if !assign {
+			verb = "middleware removed from a browser gateway"
+		}
+		slog.Info(verb, "gateway", id, "middleware_id", middlewareID,
+			"routers_changed", len(answer.Changed), "routers_skipped", len(answer.Skipped))
+	}
+	httpjson.Write(w, http.StatusOK, answer)
+}
