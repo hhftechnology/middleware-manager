@@ -12,13 +12,17 @@ import { Button } from '@/design-system/components/Button'
 import { Input } from '@/design-system/components/Input'
 import { SegmentedControl } from '@/design-system/components/SegmentedControl'
 import { Toast } from '@/design-system/components/Toast'
-import { matchesQuery, readStatusFilter } from '@/lib/resources'
+import { readStatusFilter } from '@/lib/resources'
+import { logicalResources, matchesLogical } from '@/lib/resourceGroups'
 
 import { ResourcesTable } from './ResourcesTable'
 
 const FILTER_LABELS: Record<ResourceStatusFilter, string> = { active: 'Active', disabled: 'Disabled', all: 'All' }
 
-/** Every router Pangolin publishes, with what Middleware Manager adds to each. */
+/**
+ * Every resource Pangolin publishes, with what Middleware Manager adds to it.
+ * A browser gateway is one row that opens to its routers.
+ */
 export function ResourcesScreen() {
   const [params, setParams] = useSearchParams()
   const status = readStatusFilter(params.get('status'))
@@ -37,7 +41,8 @@ export function ResourcesScreen() {
     },
   })
 
-  const disabledCount = disabled.data?.length ?? 0
+  const disabledRouters = disabled.data?.length ?? 0
+  const disabledCount = logicalResources(disabled.data ?? []).length
   const setStatus = (value: unknown) => {
     const next = readStatusFilter(typeof value === 'string' ? value : null)
     setParams(next === 'active' ? {} : { status: next }, { replace: true })
@@ -55,7 +60,7 @@ export function ResourcesScreen() {
               </Button>
             }
             title={`Delete ${disabledCount} disabled ${disabledCount === 1 ? 'resource' : 'resources'}?`}
-            description="These routers are gone from Pangolin. Deleting them removes the middlewares and settings Middleware Manager kept for them. This cannot be undone."
+            description={`Their ${disabledRouters === 1 ? 'router is' : `${disabledRouters} routers are`} gone from Pangolin. Deleting them removes the middlewares and settings Middleware Manager kept for them. This cannot be undone.`}
             actionLabel="Delete disabled resources"
             onConfirm={() => removeDisabled.mutateAsync()}
           />
@@ -82,7 +87,7 @@ export function ResourcesScreen() {
       <QueryState query={resources} label="resources" rows={5}>
         {(data) => (
           <ResourcesTable
-            resources={data.filter((resource) => matchesQuery(resource, query))}
+            resources={logicalResources(data).filter((resource) => matchesLogical(resource, query))}
             filtered={query.trim() !== ''}
           />
         )}

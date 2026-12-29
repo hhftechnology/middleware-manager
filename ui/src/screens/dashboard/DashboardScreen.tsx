@@ -5,6 +5,7 @@ import { keys } from '@/api/keys'
 import { middlewaresApi } from '@/api/middlewares'
 import { pluginsApi } from '@/api/plugins'
 import { resourcesApi } from '@/api/resources'
+import { logicalResources } from '@/lib/resourceGroups'
 import { servicesApi } from '@/api/services'
 import { traefikApi } from '@/api/traefik'
 import { Screen } from '@/components/Screen'
@@ -38,7 +39,7 @@ export function DashboardScreen() {
     <Screen title="Dashboard">
       <ProxyWarnings />
       <MetricGrid columns={4}>
-        <MetricCard label="Active resources" value={count(resources.data?.length)} />
+        <MetricCard label="Active resources" value={count(resources.data ? logicalResources(resources.data).length : undefined)} />
         <MetricCard label="Middlewares" value={count(middlewares.data?.length)} />
         <MetricCard label="Services" value={count(services.data?.length)} />
         <MetricCard label="Plugins installed" value={count(installed)} />

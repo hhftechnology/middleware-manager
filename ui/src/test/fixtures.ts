@@ -31,6 +31,9 @@ export function makeResource(overrides: Partial<Resource> = {}): Resource {
     mtls_external_data: '',
     tls_hardening_enabled: false,
     secure_headers_enabled: false,
+    group_key: '',
+    group_kind: '',
+    group_role: '',
     ...overrides,
   }
 }

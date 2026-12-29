@@ -1,0 +1,268 @@
+import { useState } from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { MonitorSmartphone } from 'lucide-react'
+
+import { keys } from '@/api/keys'
+import { middlewaresApi } from '@/api/middlewares'
+import { gatewaysApi, resourcesApi, type GatewayChange, type Resource } from '@/api/resources'
+import { resourcePath } from '@/app/routes'
+import { ChangeError } from '@/components/ChangeError'
+import { ConfirmAction } from '@/components/ConfirmAction'
+import { FieldRow } from '@/components/FieldRow'
+import { AppLink } from '@/components/RouterLinks'
+import { Button } from '@/design-system/components/Button'
+import { ContentBlock } from '@/design-system/components/ContentBlock'
+import { Field } from '@/design-system/components/Field'
+import { Form } from '@/design-system/components/Form'
+import { NumberInput } from '@/design-system/components/NumberInput'
+import { Select } from '@/design-system/components/Select'
+import { Table, type TableColumn } from '@/design-system/components/Table'
+import { Text } from '@/design-system/components/Text'
+import { middlewareCount } from '@/lib/resources'
+import {
+  GATEWAY_KIND,
+  gatewayIdOf,
+  gatewayMiddlewares,
+  gatewayRoleLabel,
+  logicalResources,
+  type GatewayMiddleware,
+} from '@/lib/resourceGroups'
+
+import { useChange } from '../shared/useChange'
+import { DEFAULT_PRIORITY } from './AttachedMiddlewares'
+
+/** "Gateway page and SSH connection", for the routers a change names. */
+export function routerList(routers: readonly { role: string }[]): string {
+  const names = routers.map((router) => gatewayRoleLabel(router.role) || 'another router')
+  if (names.length <= 1) return names.join('')
+  return `${names.slice(0, -1).join(', ')} and ${names.at(-1)}`
+}
+
+/** What a change did, for its toast. */
+function summary(verb: 'Added' | 'Removed', name: string, change: GatewayChange): string {
+  const count = change.changed.length
+  return `${verb} ${name} ${verb === 'Added' ? 'to' : 'from'} ${count} ${count === 1 ? 'router' : 'routers'}`
+}
+
+/**
+ * Shown on a router of a Pangolin browser gateway. Pangolin serves one gateway
+ * as several routers, and a middleware on one of them does not cover the
+ * others, so this lists them, says which middlewares are not on all of them,
+ * and lets a person apply or remove one on every router at once. Assignment on
+ * this router alone, further down, is unchanged.
+ */
+export function GatewayPanel({ resource }: { resource: Resource }) {
+  const all = useQuery({ queryKey: keys.resources.list('all'), queryFn: () => resourcesApi.list('all') })
+  const gatewayId = gatewayIdOf(resource.group_key)
+  if (resource.group_kind !== GATEWAY_KIND || gatewayId === 0) return null
+
+  const gateway = logicalResources(all.data ?? [resource]).find(
+    (item) => item.gatewayId === gatewayId && item.status === resource.status,
+  )
+  const routers = gateway?.routers ?? [resource]
+  const active = resource.status === 'active'
+
+  const columns: TableColumn<Resource>[] = [
+    {
+      key: 'group_role',
+      header: 'Router',
+      renderCell: (router) =>
+        router.id === resource.id ? (
+          <span>
+            {gatewayRoleLabel(router.group_role) || router.pangolin_router_id} <Text render={<span />} size="sm" color="subtle">(this router)</Text>
+          </span>
+        ) : (
+          <AppLink to={resourcePath(router.id)}>{gatewayRoleLabel(router.group_role) || router.pangolin_router_id}</AppLink>
+        ),
+    },
+    {
+      key: 'pangolin_router_id',
+      header: 'Router name',
+      renderCell: (router) => (
+        <Text size="sm" mono>
+          {router.pangolin_router_id}
+        </Text>
+      ),
+    },
+    { key: 'middlewares', header: 'Middlewares', numeric: true, renderCell: middlewareCount },
+  ]
+
+  return (
+    <ContentBlock headingLevel={2}>
+      <ContentBlock.Header icon={MonitorSmartphone}>Browser gateway</ContentBlock.Header>
+      <ContentBlock.Content>
+        <Text size="sm" color="subtle">
+          Pangolin serves this gateway as {routers.length} {routers.length === 1 ? 'router' : 'routers'}. A middleware
+          added further down runs on this router only. To cover the whole gateway, including its connection path, apply
+          it to every router.
+        </Text>
+        <Table<Resource> label="Routers of this gateway" idKey="id" columns={columns} data={routers} />
+        <GatewayCoverage gatewayId={gatewayId} routers={routers} active={active} />
+        {active ? <ApplyToEveryRouter gatewayId={gatewayId} /> : null}
+      </ContentBlock.Content>
+    </ContentBlock>
+  )
+}
+
+function GatewayCoverage({ gatewayId, routers, active }: { gatewayId: number; routers: Resource[]; active: boolean }) {
+  const coverage = gatewayMiddlewares(routers)
+  const invalidate = [keys.resources.all]
+  const fill = useChange(
+    (entry: GatewayMiddleware) =>
+      gatewaysApi.assignMiddleware(gatewayId, entry.id, highestPriority(entry)),
+    { invalidate, success: (entry, change) => summary('Added', entry.name, change) },
+  )
+  const removeAll = useChange((entry: GatewayMiddleware) => gatewaysApi.removeMiddleware(gatewayId, entry.id), {
+    invalidate,
+    success: (entry, change) => summary('Removed', entry.name, change),
+  })
+
+  const columns: TableColumn<GatewayMiddleware>[] = [
+    { key: 'name', header: 'Middleware' },
+    {
+      key: 'on',
+      header: 'Runs on',
+      sortable: false,
+      renderCell: (entry) =>
+        entry.missing.length === 0
+          ? `Every router (${entry.on.length})`
+          : `${entry.on.length} of ${routers.length}: not on ${routerList(entry.missing.map((router) => ({ role: router.group_role })))}`,
+    },
+  ]
+  if (active) {
+    columns.push({
+      key: 'actions',
+      header: <span className="sr-only">Actions</span>,
+      align: 'right',
+      sortable: false,
+      renderCell: (entry) => (
+        <span className="inline-flex flex-wrap justify-end gap-2">
+          {entry.missing.length > 0 ? (
+            <Button
+              appearance="secondary"
+              size="small"
+              disabled={fill.isPending}
+              aria-label={`Add ${entry.name} to ${routerList(entry.missing.map((router) => ({ role: router.group_role })))}`}
+              onClick={() => fill.mutate(entry)}
+            >
+              Add to the other routers
+            </Button>
+          ) : null}
+          <ConfirmAction
+            trigger={
+              <Button appearance="ghost" size="small" aria-label={`Remove ${entry.name} from every router`}>
+                Remove from every router
+              </Button>
+            }
+            title={`Remove ${entry.name} from this gateway?`}
+            description={`It comes off ${routerList(entry.on.map((router) => ({ role: router.group_role })))}. Each router keeps its other middlewares.`}
+            actionLabel={`Remove from ${entry.on.length} ${entry.on.length === 1 ? 'router' : 'routers'}`}
+            onConfirm={() => removeAll.mutateAsync(entry)}
+          />
+        </span>
+      ),
+    })
+  }
+
+  if (coverage.length === 0) return null
+  return (
+    <>
+      <ChangeError error={fill.error} />
+      <Table<GatewayMiddleware>
+        label="Middlewares across this gateway"
+        caption={
+          <Text size="sm" weight="semibold">
+            Middlewares across this gateway
+          </Text>
+        }
+        idKey="id"
+        columns={columns}
+        data={coverage}
+      />
+    </>
+  )
+}
+
+/** The priority a middleware already runs at on this gateway, so filling the gaps keeps its order. */
+function highestPriority(entry: GatewayMiddleware): number {
+  let best = 0
+  for (const router of entry.on) {
+    for (const part of router.middlewares.split(',')) {
+      if (part.startsWith(`${entry.id}:`)) best = Math.max(best, Number(part.slice(part.lastIndexOf(':') + 1)) || 0)
+    }
+  }
+  return best || DEFAULT_PRIORITY
+}
+
+function ApplyToEveryRouter({ gatewayId }: { gatewayId: number }) {
+  const client = useQueryClient()
+  const middlewares = useQuery({ queryKey: keys.middlewares.all, queryFn: middlewaresApi.list })
+  const [choice, setChoice] = useState<string | null>(null)
+  const [priority, setPriority] = useState<number | null>(DEFAULT_PRIORITY)
+  const effectivePriority = priority ?? DEFAULT_PRIORITY
+  const preview = useQuery({
+    queryKey: ['gateway-preview', gatewayId, choice, effectivePriority],
+    // Outside the resources key, so a change does not ask for a preview again.
+    queryFn: () => gatewaysApi.assignMiddleware(gatewayId, choice ?? '', effectivePriority, true),
+    enabled: choice !== null,
+  })
+  const apply = useChange(
+    (args: { id: string; name: string; priority: number }) => gatewaysApi.assignMiddleware(gatewayId, args.id, args.priority),
+    { invalidate: [keys.resources.all], success: (args, change) => summary('Added', args.name, change) },
+  )
+  const picked = (middlewares.data ?? []).find((middleware) => middleware.id === choice)
+  const changes = preview.data?.changed ?? []
+  const already = (preview.data?.skipped ?? []).filter((router) => router.reason === 'already_assigned')
+
+  return (
+    <Form
+      aria-label="Apply a middleware to every router of this gateway"
+      onSubmit={(event) => {
+        event.preventDefault()
+        if (!picked) return
+        apply.mutate(
+          { id: picked.id, name: picked.name, priority: effectivePriority },
+          {
+            onSuccess: () => {
+              setChoice(null)
+              // A preview is only true until something changes.
+              client.removeQueries({ queryKey: ['gateway-preview', gatewayId] })
+            },
+          },
+        )
+      }}
+    >
+      <ChangeError error={apply.error ?? preview.error} />
+      <FieldRow>
+        <Field name="gateway-middleware" label="Middleware for every router" nativeLabel={false}>
+          <Select
+            placeholder="Choose a middleware"
+            value={choice}
+            onValueChange={(value) => setChoice(typeof value === 'string' ? value : null)}
+            required
+          >
+            {(middlewares.data ?? []).map((middleware) => (
+              <Select.Item key={middleware.id} value={middleware.id}>
+                {middleware.name}
+              </Select.Item>
+            ))}
+          </Select>
+        </Field>
+        <Field name="gateway-priority" label="Priority" description="Higher runs first.">
+          <NumberInput min={1} max={1000} value={priority} onValueChange={(value) => setPriority(value)} />
+        </Field>
+      </FieldRow>
+      {picked && preview.data ? (
+        <Text size="sm" color="subtle" aria-live="polite">
+          {changes.length > 0 ? `Adds ${picked.name} to ${routerList(changes)}.` : `${picked.name} is already on every router.`}
+          {changes.length > 0 && already.length > 0 ? ` Already on ${routerList(already)}, which keeps its priority.` : ''}
+        </Text>
+      ) : null}
+      <Form.Actions>
+        <Button type="submit" disabled={apply.isPending || !picked || !preview.data || changes.length === 0}>
+          {changes.length > 0 ? `Apply to ${changes.length} ${changes.length === 1 ? 'router' : 'routers'}` : 'Apply to every router'}
+        </Button>
+      </Form.Actions>
+    </Form>
+  )
+}

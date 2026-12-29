@@ -28,8 +28,39 @@ export const resourceSchema = z.object({
   mtls_external_data: z.string(),
   tls_hardening_enabled: z.boolean(),
   secure_headers_enabled: z.boolean(),
+  /** The Pangolin browser gateway this router belongs to, or empty. A server before 5.1.1 sends none. */
+  group_key: z.string().default(''),
+  group_kind: z.string().default(''),
+  group_role: z.string().default(''),
 })
 export type Resource = z.infer<typeof resourceSchema>
+
+const gatewayRouterSchema = z.object({
+  resource_id: z.string(),
+  router: z.string(),
+  role: z.string(),
+  reason: z.string().optional(),
+})
+export const gatewayChangeSchema = z.object({
+  gateway_id: z.number(),
+  middleware_id: z.string(),
+  dry_run: z.boolean(),
+  changed: z.array(gatewayRouterSchema),
+  skipped: z.array(gatewayRouterSchema),
+})
+export type GatewayChange = z.infer<typeof gatewayChangeSchema>
+
+const gateway = (id: number) => `/api/browser-gateways/${encodeURIComponent(String(id))}/middlewares`
+
+/** Every router of one Pangolin browser gateway at once. A dry run changes nothing and says what would change. */
+export const gatewaysApi = {
+  assignMiddleware: (id: number, middlewareId: string, priority: number, dryRun = false) =>
+    request('POST', `${gateway(id)}${dryRun ? '?dry_run=true' : ''}`, gatewayChangeSchema, {
+      body: { middleware_id: middlewareId, priority },
+    }),
+  removeMiddleware: (id: number, middlewareId: string, dryRun = false) =>
+    request('DELETE', `${gateway(id)}/${encodeURIComponent(middlewareId)}${dryRun ? '?dry_run=true' : ''}`, gatewayChangeSchema),
+}
 
 export const externalMiddlewareSchema = z.object({
   middleware_name: z.string(),

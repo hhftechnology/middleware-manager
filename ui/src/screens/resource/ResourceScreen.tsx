@@ -16,6 +16,7 @@ import { Breadcrumbs } from '@/design-system/components/Breadcrumbs'
 import { Button } from '@/design-system/components/Button'
 import { Text } from '@/design-system/components/Text'
 import { resourceName } from '@/lib/resources'
+import { GATEWAY_KIND, gatewayRoleLabel } from '@/lib/resourceGroups'
 import { readTab, type TabName } from '@/lib/tabs'
 
 import { ProxyWarnings } from '../shared/ProxyWarnings'
@@ -70,6 +71,9 @@ function ResourceBody({ resource, tab }: { resource: Resource; tab: ResourceTab 
         <Badge color={resource.status === 'active' ? 'green' : 'neutral'}>
           {resource.status === 'active' ? 'Active' : 'Disabled'}
         </Badge>
+        {resource.group_kind === GATEWAY_KIND ? (
+          <Badge color="sky">Browser gateway: {gatewayRoleLabel(resource.group_role) || 'router'}</Badge>
+        ) : null}
         <Text size="sm" color="subtle" mono>
           {resource.pangolin_router_id}
         </Text>
