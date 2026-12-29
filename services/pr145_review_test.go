@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/hhftechnology/middleware-manager/models"
@@ -184,5 +185,46 @@ func TestFetchFullDataReadsEveryPageOfTheMiddlewareList(t *testing.T) {
 	}
 	if !slices.ContainsFunc(data.HTTPMiddlewares, func(mw models.TraefikMiddleware) bool { return mw.Name == "crowdsec@file" }) {
 		t.Fatal("the middleware on page 2 was not read")
+	}
+}
+
+// CodeRabbit on PR 145: a static file found next to the configured path can
+// be an old copy. When Traefik itself reports the entry point's file
+// middleware as working, it is not reported missing for want of a file
+// provider in that file.
+func TestNoMissingFileProviderWhenTraefikSaysTheMiddlewareWorks(t *testing.T) {
+	entrypoints := []map[string]any{{"name": "websecure", "http": map[string]any{"middlewares": []string{"crowdsec@file"}}}}
+	middlewares := []map[string]any{{"name": "crowdsec@file", "provider": "file", "type": "crowdsec", "status": "enabled"}}
+	fetcher := traefikAPI(t, entrypoints, middlewares)
+	r := NewEntrypointReader(func() *TraefikFetcher { return fetcher }, staticReader(reporterStatic(false), nil), nil)
+	r.Refresh(t.Context())
+	if got := problemCodes(r.Snapshot()); len(got) != 0 {
+		t.Fatalf("problems = %v, want none: Traefik reports crowdsec@file enabled", got)
+	}
+}
+
+// CodeRabbit on PR 145: when Traefik has not confirmed the entry point adds
+// a chain's member, the warning says it may run twice, not that it does.
+func TestChainWarningIsConditionalWhenCoverageIsUnconfirmed(t *testing.T) {
+	members := []chainMember{{Ref: "crowdsec@file"}}
+	added := []EntrypointMiddleware{{Ref: "crowdsec@file", Status: "unknown"}}
+	for _, tc := range []struct {
+		confirmed bool
+		want      string
+		not       string
+	}{
+		{true, "so it runs twice", "may run twice"},
+		{false, "may run twice", "so it runs twice"},
+	} {
+		state := &mergeState{names: map[string]string{}}
+		warnAboutEntrypointMiddlewaresInChain(state, "r1", "router", "edge@http", members, added,
+			func(string) bool { return tc.confirmed })
+		if len(state.warnings) != 1 {
+			t.Fatalf("confirmed=%v: %d warnings", tc.confirmed, len(state.warnings))
+		}
+		msg := state.warnings[0].Message
+		if !strings.Contains(msg, tc.want) || strings.Contains(msg, tc.not) {
+			t.Fatalf("confirmed=%v: message %q, want it to say %q", tc.confirmed, msg, tc.want)
+		}
 	}
 }

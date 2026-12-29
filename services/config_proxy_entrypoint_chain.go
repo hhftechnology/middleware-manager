@@ -55,8 +55,10 @@ func chainMembers(middlewares map[string]interface{}, snapshot *EntrypointSnapsh
 // router's entry point adds that the chain runs again, or that the chain
 // runs one of the same kind as. The chain is shared with other routers, so it
 // is served whole: leaving a member out would change it everywhere.
+// confirmed reports whether Traefik confirmed that every entry point of the
+// router adds a middleware; otherwise the warning says it may run twice.
 func warnAboutEntrypointMiddlewaresInChain(state *mergeState, resourceID, routerKey, chainRef string,
-	members []chainMember, added []EntrypointMiddleware) {
+	members []chainMember, added []EntrypointMiddleware, confirmed func(ref string) bool) {
 	warned := map[string]bool{}
 	for _, mw := range added {
 		for _, member := range members {
@@ -85,11 +87,22 @@ func warnAboutEntrypointMiddlewaresInChain(state *mergeState, resourceID, router
 			if local, own := strings.CutSuffix(member.Ref, "@http"); own {
 				name = state.nameOf(local)
 			}
-			message := fmt.Sprintf("The entry point already adds %s, and the chain %s runs it too%s, so it runs twice on this router. "+
-				"Take %s out of the chain, or leave the chain off routers on this entry point.", mw.Ref, chain, through, mw.Ref)
-			if code == EntrypointSameKind {
+			var message string
+			switch {
+			case code == EntrypointSameKind && confirmed(mw.Ref):
 				message = fmt.Sprintf("The entry point already adds %s, and the chain %s runs %s, of the same kind%s, so both run on this router. "+
 					"Remove one unless running both is what you want.", mw.Ref, chain, name, through)
+			case code == EntrypointSameKind:
+				message = fmt.Sprintf("An entry point of this router is said to add %s, and the chain %s runs %s, of the same kind%s. "+
+					"Traefik has not confirmed just now that the entry point adds it and that it works; if it does, both may run on this router.",
+					mw.Ref, chain, name, through)
+			case confirmed(mw.Ref):
+				message = fmt.Sprintf("The entry point already adds %s, and the chain %s runs it too%s, so it runs twice on this router. "+
+					"Take %s out of the chain, or leave the chain off routers on this entry point.", mw.Ref, chain, through, mw.Ref)
+			default:
+				message = fmt.Sprintf("An entry point of this router is said to add %s, and the chain %s runs it too%s. "+
+					"Traefik has not confirmed just now that the entry point adds it and that it works; if it does, it may run twice on this router.",
+					mw.Ref, chain, through)
 			}
 			state.warn(ProxyWarning{ResourceID: resourceID, Router: routerKey, Middleware: chainRef, Code: code, Message: message})
 		}

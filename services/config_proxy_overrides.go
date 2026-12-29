@@ -360,7 +360,9 @@ func (cp *ConfigProxy) dropEntrypointDuplicates(config *ProxiedTraefikConfig, st
 				kind = MiddlewareKind(definition)
 			}
 			if members := chainMembers(config.HTTP.Middlewares, snapshot, entry.Name); len(members) > 0 {
-				warnAboutEntrypointMiddlewaresInChain(state, resource.ID, routerKey, ref, members, added)
+				warnAboutEntrypointMiddlewaresInChain(state, resource.ID, routerKey, ref, members, added, func(member string) bool {
+					return snapshot.Coverage(entrypoints, member, now) == CoverageFull
+				})
 			}
 		}
 		warn := func(code, message string) {
