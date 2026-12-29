@@ -1,6 +1,6 @@
-import type { Resource } from '@/api/resources'
+import type { GatewayTarget, Resource } from '@/api/resources'
 
-import { parseAttached } from './chain'
+import { parseAttached, parseExternalAttached } from './chain'
 
 /**
  * Pangolin serves one browser gateway (an SSH, VNC or RDP resource used from
@@ -127,28 +127,42 @@ export function matchesLogical(resource: LogicalResource, query: string): boolea
 
 /** One middleware across a gateway's routers. */
 export interface GatewayMiddleware {
-  id: string
+  /** Unique in the list: made here and from other providers apart. */
+  key: string
+  target: GatewayTarget
   name: string
+  /** The highest priority it runs at on this gateway, so filling the gaps keeps its order. */
+  priority: number
   /** The routers that have it. */
   on: Resource[]
   /** The routers that do not. */
   missing: Resource[]
 }
 
-/** Every middleware on any router of a gateway, with where it is and is not, by name. */
+/**
+ * Every middleware on any router of a gateway, made here or from another
+ * provider (such as crowdsec@file), with where it is and is not, by name.
+ */
 export function gatewayMiddlewares(routers: readonly Resource[]): GatewayMiddleware[] {
-  const byId = new Map<string, GatewayMiddleware>()
+  const byKey = new Map<string, GatewayMiddleware>()
+  const add = (key: string, target: GatewayTarget, name: string, priority: number, router: Resource) => {
+    const entry = byKey.get(key) ?? { key, target, name, priority, on: [], missing: [] }
+    if (!entry.on.includes(router)) entry.on.push(router)
+    entry.priority = Math.max(entry.priority, priority)
+    byKey.set(key, entry)
+  }
   for (const router of routers) {
     for (const attached of parseAttached(router.middlewares)) {
-      const entry = byId.get(attached.id) ?? { id: attached.id, name: attached.name, on: [], missing: [] }
-      entry.on.push(router)
-      byId.set(attached.id, entry)
+      add(`manager:${attached.id}`, { kind: 'manager', id: attached.id }, attached.name, attached.priority, router)
+    }
+    for (const attached of parseExternalAttached(router.external_middlewares)) {
+      add(`external:${attached.name}`, { kind: 'external', name: attached.name }, attached.name, attached.priority, router)
     }
   }
-  for (const entry of byId.values()) {
+  for (const entry of byKey.values()) {
     entry.missing = routers.filter((router) => !entry.on.includes(router))
   }
-  return [...byId.values()].toSorted((a, b) => a.name.localeCompare(b.name))
+  return [...byKey.values()].toSorted((a, b) => a.name.localeCompare(b.name))
 }
 
 /** Whether a gateway's routers run different middlewares, so part of it is not covered. */

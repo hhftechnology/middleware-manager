@@ -57,3 +57,24 @@ test('apply a middleware to every router of the gateway, then remove it from eve
   for (const router of ROUTERS) await expect.poll(() => routerMiddlewares(page, router)).not.toContain(middleware)
   await page.request.delete(`/api/middlewares/${middleware}`)
 })
+
+test('apply crowdsec@file from Traefik to every router of the gateway, then remove it', async ({ page }) => {
+  const id = await resourceId(page, HOST)
+  await open(page, `/resources/${id}/middlewares`, HOST)
+
+  const form = page.getByRole('form', { name: 'Apply a middleware to every router of this gateway' })
+  await choose(form, page, 'Middleware for every router', 'crowdsec@file')
+  await expect(form.getByText('Adds crowdsec@file to Gateway page, SSH connection and Page assets.')).toBeVisible()
+  await form.getByRole('button', { name: 'Apply to 3 routers' }).click()
+  await confirmed(page, 'Added crowdsec@file to 3 routers')
+  // The session path and the assets are covered, not only the page.
+  for (const router of ROUTERS) await expect.poll(() => routerMiddlewares(page, router)).toContain('crowdsec@file')
+
+  const coverage = page.getByRole('table', { name: 'Middlewares across this gateway' })
+  await expect(coverage.getByRole('row', { name: /crowdsec@file/ }).getByText('Every router (3)')).toBeVisible()
+  await page.getByRole('button', { name: 'Remove crowdsec@file from every router' }).click()
+  const dialog = page.getByRole('alertdialog', { name: 'Remove crowdsec@file from this gateway?' })
+  await dialog.getByRole('button', { name: 'Remove from 3 routers' }).click()
+  await confirmed(page, 'Removed crowdsec@file from 3 routers')
+  for (const router of ROUTERS) await expect.poll(() => routerMiddlewares(page, router)).not.toContain('crowdsec@file')
+})

@@ -72,12 +72,31 @@ describe('browser gateways in the resource list', () => {
   })
 })
 
+const fillPreview = {
+  gateway_id: 17,
+  middleware_id: 'crowdsec',
+  dry_run: true,
+  changed: [
+    { resource_id: 'gw17-assets', router: 'bg-r17-assets-router-auth', role: 'assets' },
+    { resource_id: 'gw17-ssh', router: 'bg-r17-ssh-router-auth', role: 'ssh' },
+  ],
+  skipped: [{ resource_id: 'gw17-ui', router: 'bg-r17-ui-router-auth', role: 'ui', reason: 'already_assigned' }],
+  revision: 'rev-fill',
+}
+
 describe('the gateway panel on a gateway router', () => {
   const routes = {
     'GET /api/resources?status=active': { body: list },
     'GET /api/resources?status=all': { body: list },
     'GET /api/resources/gw17-ssh': { body: ssh[2] },
     'GET /api/resources/gw17-ssh/external-middlewares': { body: [] },
+    'GET /api/traefik/middlewares': {
+      body: [
+        { name: 'crowdsec@file', provider: 'file', type: 'plugin', status: 'enabled' },
+        { name: 'crowdsec@http', provider: 'http', type: 'plugin', status: 'enabled' },
+        { name: 'chain-redirect@internal', provider: 'internal', type: 'chain', status: 'enabled' },
+      ],
+    },
     'GET /api/middlewares': {
       body: [
         { id: 'crowdsec', name: 'Crowdsec', type: 'plugin', config: {} },
@@ -105,6 +124,7 @@ describe('the gateway panel on a gateway router', () => {
         { resource_id: 'gw17-ssh', router: 'bg-r17-ssh-router-auth', role: 'ssh' },
       ],
       skipped: [{ resource_id: 'gw17-assets', router: 'bg-r17-assets-router-auth', role: 'assets', reason: 'already_assigned' }],
+      revision: 'rev-1',
     }
     const { user, server } = renderApp('/resources/gw17-ssh/middlewares', {
       ...routes,
@@ -123,22 +143,22 @@ describe('the gateway panel on a gateway router', () => {
     expect(await screen.findByText('Added Rate Limit to 2 routers')).toBeInTheDocument()
     expect(server.writes()).toEqual([
       { method: 'POST', path: '/api/browser-gateways/17/middlewares?dry_run=true', body: { middleware_id: 'rate-limit', priority: 100 } },
-      { method: 'POST', path: '/api/browser-gateways/17/middlewares', body: { middleware_id: 'rate-limit', priority: 100 } },
+      { method: 'POST', path: '/api/browser-gateways/17/middlewares', body: { middleware_id: 'rate-limit', priority: 100, revision: 'rev-1' } },
     ])
   })
 
-  it('removes a middleware from every router only after asking', async () => {
+  it('removes a middleware from every router only after asking, bound to what it showed', async () => {
+    const removal = {
+      gateway_id: 17,
+      middleware_id: 'crowdsec',
+      changed: [{ resource_id: 'gw17-ui', router: 'bg-r17-ui-router-auth', role: 'ui' }],
+      skipped: [],
+      revision: 'rev-rm',
+    }
     const { user, server } = renderApp('/resources/gw17-ssh/middlewares', {
       ...routes,
-      'DELETE /api/browser-gateways/17/middlewares/crowdsec': {
-        body: {
-          gateway_id: 17,
-          middleware_id: 'crowdsec',
-          dry_run: false,
-          changed: [{ resource_id: 'gw17-ui', router: 'bg-r17-ui-router-auth', role: 'ui' }],
-          skipped: [],
-        },
-      },
+      'DELETE /api/browser-gateways/17/middlewares/crowdsec?dry_run=true': { body: { ...removal, dry_run: true } },
+      'DELETE /api/browser-gateways/17/middlewares/crowdsec?revision=rev-rm': { body: { ...removal, dry_run: false } },
     })
     await user.click(await screen.findByRole('button', { name: 'Remove Crowdsec from every router' }))
     const dialog = await screen.findByRole('alertdialog', { name: 'Remove Crowdsec from this gateway?' })
@@ -147,21 +167,106 @@ describe('the gateway panel on a gateway router', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Remove from 1 router' }))
     expect(await screen.findByText('Removed Crowdsec from 1 router')).toBeInTheDocument()
     expect(server.writes().map((call) => `${call.method} ${call.path}`)).toEqual([
-      'DELETE /api/browser-gateways/17/middlewares/crowdsec',
+      'DELETE /api/browser-gateways/17/middlewares/crowdsec?dry_run=true',
+      'DELETE /api/browser-gateways/17/middlewares/crowdsec?revision=rev-rm',
     ])
   })
 
   it('fills the routers a middleware is missing from at its current priority', async () => {
     const { user, server } = renderApp('/resources/gw17-ssh/middlewares', {
       ...routes,
-      'POST /api/browser-gateways/17/middlewares': {
-        body: { gateway_id: 17, middleware_id: 'crowdsec', dry_run: false, changed: [], skipped: [] },
+      'POST /api/browser-gateways/17/middlewares?dry_run=true': { body: fillPreview },
+      'POST /api/browser-gateways/17/middlewares': { body: { ...fillPreview, dry_run: false } },
+    })
+    await user.click(await screen.findByRole('button', { name: 'Add Crowdsec to SSH connection and Page assets' }))
+    expect(await screen.findByText('Added Crowdsec to 2 routers')).toBeInTheDocument()
+    expect(server.writes()).toEqual([
+      { method: 'POST', path: '/api/browser-gateways/17/middlewares?dry_run=true', body: { middleware_id: 'crowdsec', priority: 200 } },
+      { method: 'POST', path: '/api/browser-gateways/17/middlewares', body: { middleware_id: 'crowdsec', priority: 200, revision: 'rev-fill' } },
+    ])
+  })
+
+  // Review finding 5: the table is what the person saw. If the server no
+  // longer names the same routers, nothing is changed and they are told.
+  it('changes nothing when the gateway is no longer what the table showed', async () => {
+    const { user, server } = renderApp('/resources/gw17-ssh/middlewares', {
+      ...routes,
+      'POST /api/browser-gateways/17/middlewares?dry_run=true': {
+        body: { ...fillPreview, changed: [fillPreview.changed[0]] },
       },
     })
     await user.click(await screen.findByRole('button', { name: 'Add Crowdsec to SSH connection and Page assets' }))
-    expect(server.writes()).toEqual([
-      { method: 'POST', path: '/api/browser-gateways/17/middlewares', body: { middleware_id: 'crowdsec', priority: 200 } },
-    ])
+    expect(await screen.findByText(/This gateway changed since it was shown here, so nothing was changed/)).toBeInTheDocument()
+    expect(server.writes().map((call) => `${call.method} ${call.path}`)).toEqual(['POST /api/browser-gateways/17/middlewares?dry_run=true'])
+  })
+
+  it('shows the refusal when the gateway changed between the preview and the apply', async () => {
+    const preview = {
+      gateway_id: 17,
+      middleware_id: 'rate-limit',
+      dry_run: true,
+      changed: [{ resource_id: 'gw17-ui', router: 'bg-r17-ui-router-auth', role: 'ui' }],
+      skipped: [],
+      revision: 'rev-old',
+    }
+    const { user } = renderApp('/resources/gw17-ssh/middlewares', {
+      ...routes,
+      'POST /api/browser-gateways/17/middlewares?dry_run=true': { body: preview },
+      'POST /api/browser-gateways/17/middlewares': {
+        status: 409,
+        body: { code: 'conflict', status: 409, message: 'The gateway changed since the preview.' },
+      },
+    })
+    const form = await screen.findByRole('form', { name: 'Apply a middleware to every router of this gateway' })
+    await user.click(within(form).getByRole('combobox'))
+    await user.click(await screen.findByRole('option', { name: 'Rate Limit' }))
+    await user.click(await within(form).findByRole('button', { name: 'Apply to 1 router' }))
+    expect(await screen.findByText('The gateway changed since the preview.')).toBeInTheDocument()
+  })
+
+  // Review finding 7: a middleware from another provider is part of the
+  // gateway's coverage and can be applied to every router.
+  it('counts and applies a middleware from another provider, such as crowdsec@file', async () => {
+    const withExternal = [
+      router(17, 'ui', { external_middlewares: 'crowdsec@file:150:file' }),
+      router(17, 'assets'),
+      router(17, 'ssh'),
+    ]
+    const preview = {
+      gateway_id: 17,
+      middleware_name: 'crowdsec@file',
+      dry_run: true,
+      changed: [
+        { resource_id: 'gw17-assets', router: 'bg-r17-assets-router-auth', role: 'assets' },
+        { resource_id: 'gw17-ssh', router: 'bg-r17-ssh-router-auth', role: 'ssh' },
+      ],
+      skipped: [{ resource_id: 'gw17-ui', router: 'bg-r17-ui-router-auth', role: 'ui', reason: 'already_assigned' }],
+      revision: 'rev-ext',
+    }
+    const { user, server } = renderApp('/resources/gw17-ssh/middlewares', {
+      ...routes,
+      'GET /api/resources?status=all': { body: [app, ...withExternal] },
+      'GET /api/resources/gw17-ssh': { body: withExternal[2] },
+      'POST /api/browser-gateways/17/external-middlewares?dry_run=true': { body: preview },
+      'POST /api/browser-gateways/17/external-middlewares': { body: { ...preview, dry_run: false } },
+    })
+    const coverage = await screen.findByRole('table', { name: 'Middlewares across this gateway' })
+    expect(within(coverage).getByText('crowdsec@file')).toBeInTheDocument()
+    expect(within(coverage).getByText('1 of 3: not on SSH connection and Page assets')).toBeInTheDocument()
+
+    const form = screen.getByRole('form', { name: 'Apply a middleware to every router of this gateway' })
+    await user.click(within(form).getByRole('combobox'))
+    expect(screen.queryByRole('option', { name: 'crowdsec@http' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: 'chain-redirect@internal' })).not.toBeInTheDocument()
+    await user.click(await screen.findByRole('option', { name: 'crowdsec@file' }))
+    expect(await within(form).findByText(/Adds crowdsec@file to SSH connection and Page assets\./)).toBeInTheDocument()
+    await user.click(within(form).getByRole('button', { name: 'Apply to 2 routers' }))
+    expect(await screen.findByText('Added crowdsec@file to 2 routers')).toBeInTheDocument()
+    expect(server.writes().at(-1)).toEqual({
+      method: 'POST',
+      path: '/api/browser-gateways/17/external-middlewares',
+      body: { middleware_name: 'crowdsec@file', priority: 100, revision: 'rev-ext' },
+    })
   })
 
   it('is not shown on an ordinary resource', async () => {

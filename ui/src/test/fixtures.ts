@@ -34,6 +34,7 @@ export function makeResource(overrides: Partial<Resource> = {}): Resource {
     group_key: '',
     group_kind: '',
     group_role: '',
+    external_middlewares: '',
     ...overrides,
   }
 }

@@ -32,6 +32,8 @@ export const resourceSchema = z.object({
   group_key: z.string().default(''),
   group_kind: z.string().default(''),
   group_role: z.string().default(''),
+  /** Middlewares from other providers, as "name:priority:provider,...". */
+  external_middlewares: z.string().default(''),
 })
 export type Resource = z.infer<typeof resourceSchema>
 
@@ -43,23 +45,44 @@ const gatewayRouterSchema = z.object({
 })
 export const gatewayChangeSchema = z.object({
   gateway_id: z.number(),
-  middleware_id: z.string(),
+  middleware_id: z.string().default(''),
+  middleware_name: z.string().default(''),
   dry_run: z.boolean(),
   changed: z.array(gatewayRouterSchema),
   skipped: z.array(gatewayRouterSchema),
+  /** Fingerprints a preview; sent back with the change, the server refuses it with 409 if the gateway changed. */
+  revision: z.string().default(''),
 })
 export type GatewayChange = z.infer<typeof gatewayChangeSchema>
 
-const gateway = (id: number) => `/api/browser-gateways/${encodeURIComponent(String(id))}/middlewares`
+/** The middleware a gateway change is about: one made here, or one from another provider such as "crowdsec@file". */
+export type GatewayTarget = { kind: 'manager'; id: string } | { kind: 'external'; name: string }
+
+const gatewayPath = (id: number, target: GatewayTarget) =>
+  `/api/browser-gateways/${encodeURIComponent(String(id))}/${target.kind === 'manager' ? 'middlewares' : 'external-middlewares'}`
+
+interface GatewayCallOptions {
+  /** Answer with the change, and its revision, without making it. */
+  dryRun?: boolean
+  /** The revision of the preview the person saw. */
+  revision?: string
+}
 
 /** Every router of one Pangolin browser gateway at once. A dry run changes nothing and says what would change. */
 export const gatewaysApi = {
-  assignMiddleware: (id: number, middlewareId: string, priority: number, dryRun = false) =>
-    request('POST', `${gateway(id)}${dryRun ? '?dry_run=true' : ''}`, gatewayChangeSchema, {
-      body: { middleware_id: middlewareId, priority },
+  assign: (id: number, target: GatewayTarget, priority: number, options: GatewayCallOptions = {}) =>
+    request('POST', `${gatewayPath(id, target)}${options.dryRun ? '?dry_run=true' : ''}`, gatewayChangeSchema, {
+      body: {
+        ...(target.kind === 'manager' ? { middleware_id: target.id } : { middleware_name: target.name }),
+        priority,
+        ...(options.revision ? { revision: options.revision } : {}),
+      },
     }),
-  removeMiddleware: (id: number, middlewareId: string, dryRun = false) =>
-    request('DELETE', `${gateway(id)}/${encodeURIComponent(middlewareId)}${dryRun ? '?dry_run=true' : ''}`, gatewayChangeSchema),
+  remove: (id: number, target: GatewayTarget, options: GatewayCallOptions = {}) => {
+    const ref = target.kind === 'manager' ? target.id : target.name
+    const query = options.dryRun ? '?dry_run=true' : options.revision ? `?revision=${encodeURIComponent(options.revision)}` : ''
+    return request('DELETE', `${gatewayPath(id, target)}/${encodeURIComponent(ref)}${query}`, gatewayChangeSchema)
+  },
 }
 
 export const externalMiddlewareSchema = z.object({

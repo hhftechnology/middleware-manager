@@ -4,7 +4,8 @@ import { MonitorSmartphone } from 'lucide-react'
 
 import { keys } from '@/api/keys'
 import { middlewaresApi } from '@/api/middlewares'
-import { gatewaysApi, resourcesApi, type GatewayChange, type Resource } from '@/api/resources'
+import { gatewaysApi, resourcesApi, type GatewayChange, type GatewayTarget, type Resource } from '@/api/resources'
+import { traefikApi } from '@/api/traefik'
 import { resourcePath } from '@/app/routes'
 import { ChangeError } from '@/components/ChangeError'
 import { ConfirmAction } from '@/components/ConfirmAction'
@@ -107,18 +108,44 @@ export function GatewayPanel({ resource }: { resource: Resource }) {
   )
 }
 
+/** Said when the gateway is no longer what the person was shown, so nothing was changed. */
+export const GATEWAY_CHANGED =
+  'This gateway changed since it was shown here, so nothing was changed. The list is up to date again; look at it and try once more.'
+
+/** Whether a preview names exactly these routers. */
+function sameRouters(changed: GatewayChange['changed'], routers: readonly Resource[]): boolean {
+  const want = routers.map((router) => router.id).toSorted()
+  const got = changed.map((router) => router.resource_id).toSorted()
+  return want.length === got.length && want.every((id, index) => id === got[index])
+}
+
 function GatewayCoverage({ gatewayId, routers, active }: { gatewayId: number; routers: Resource[]; active: boolean }) {
+  const client = useQueryClient()
   const coverage = gatewayMiddlewares(routers)
   const invalidate = [keys.resources.all, keys.system.proxyStatus]
+  // The table is the preview: the change is made only if the server still
+  // gives the routers the table names, and is sent with that answer's
+  // revision so the server refuses it if anything moves in between.
+  const stale = async () => {
+    await Promise.all(invalidate.map((queryKey) => client.invalidateQueries({ queryKey })))
+    throw new Error(GATEWAY_CHANGED)
+  }
   const fill = useChange(
-    (entry: GatewayMiddleware) =>
-      gatewaysApi.assignMiddleware(gatewayId, entry.id, highestPriority(entry)),
+    async (entry: GatewayMiddleware) => {
+      const preview = await gatewaysApi.assign(gatewayId, entry.target, entry.priority, { dryRun: true })
+      if (!sameRouters(preview.changed, entry.missing)) return stale()
+      return gatewaysApi.assign(gatewayId, entry.target, entry.priority, { revision: preview.revision })
+    },
     { invalidate, success: (entry, change) => summary('Added', entry.name, change) },
   )
-  const removeAll = useChange((entry: GatewayMiddleware) => gatewaysApi.removeMiddleware(gatewayId, entry.id), {
-    invalidate,
-    success: (entry, change) => summary('Removed', entry.name, change),
-  })
+  const removeAll = useChange(
+    async (entry: GatewayMiddleware) => {
+      const preview = await gatewaysApi.remove(gatewayId, entry.target, { dryRun: true })
+      if (!sameRouters(preview.changed, entry.on)) return stale()
+      return gatewaysApi.remove(gatewayId, entry.target, { revision: preview.revision })
+    },
+    { invalidate, success: (entry, change) => summary('Removed', entry.name, change) },
+  )
 
   const columns: TableColumn<GatewayMiddleware>[] = [
     { key: 'name', header: 'Middleware' },
@@ -170,7 +197,7 @@ function GatewayCoverage({ gatewayId, routers, active }: { gatewayId: number; ro
   if (coverage.length === 0) return null
   return (
     <>
-      <ChangeError error={fill.error} />
+      <ChangeError error={fill.error ?? removeAll.error} />
       <Table<GatewayMiddleware>
         label="Middlewares across this gateway"
         caption={
@@ -178,7 +205,7 @@ function GatewayCoverage({ gatewayId, routers, active }: { gatewayId: number; ro
             Middlewares across this gateway
           </Text>
         }
-        idKey="id"
+        idKey="key"
         columns={columns}
         data={coverage}
       />
@@ -186,45 +213,66 @@ function GatewayCoverage({ gatewayId, routers, active }: { gatewayId: number; ro
   )
 }
 
-/** The priority a middleware already runs at on this gateway, so filling the gaps keeps its order. */
-function highestPriority(entry: GatewayMiddleware): number {
-  let best = 0
-  for (const router of entry.on) {
-    for (const part of router.middlewares.split(',')) {
-      if (part.startsWith(`${entry.id}:`)) best = Math.max(best, Number(part.slice(part.lastIndexOf(':') + 1)) || 0)
-    }
-  }
-  return best || DEFAULT_PRIORITY
+/** A choice in the apply form: a middleware made here, or one Traefik has from another provider. */
+interface ApplyChoice {
+  value: string
+  label: string
+  target: GatewayTarget
 }
 
 function ApplyToEveryRouter({ gatewayId }: { gatewayId: number }) {
   const client = useQueryClient()
   const middlewares = useQuery({ queryKey: keys.middlewares.all, queryFn: middlewaresApi.list })
+  const traefik = useQuery({ queryKey: keys.traefik.part('middlewares'), queryFn: traefikApi.middlewares })
   const [choice, setChoice] = useState<string | null>(null)
   const [priority, setPriority] = useState<number | null>(DEFAULT_PRIORITY)
   const effectivePriority = priority ?? DEFAULT_PRIORITY
+  const choices: ApplyChoice[] = [
+    ...(middlewares.data ?? []).map((middleware) => ({
+      value: `manager:${middleware.id}`,
+      label: middleware.name,
+      target: { kind: 'manager', id: middleware.id } as const,
+    })),
+    // Another provider's middlewares as Traefik has them loaded, such as
+    // crowdsec@file. This service's own (@http) are listed above by name.
+    ...(traefik.data ?? [])
+      .filter((middleware) => middleware.provider !== 'internal' && middleware.provider !== 'http')
+      .map((middleware) => middleware.name)
+      .toSorted((a, b) => a.localeCompare(b))
+      .map((name) => ({ value: `external:${name}`, label: name, target: { kind: 'external', name } as const })),
+  ]
+  const picked = choices.find((item) => item.value === choice)
+  const previewKey = ['gateway-preview', gatewayId, choice, effectivePriority]
   const preview = useQuery({
-    queryKey: ['gateway-preview', gatewayId, choice, effectivePriority],
+    queryKey: previewKey,
     // Outside the resources key, so a change does not ask for a preview again.
-    queryFn: () => gatewaysApi.assignMiddleware(gatewayId, choice ?? '', effectivePriority, true),
-    enabled: choice !== null,
+    queryFn: () => gatewaysApi.assign(gatewayId, picked?.target ?? { kind: 'manager', id: '' }, effectivePriority, { dryRun: true }),
+    enabled: picked !== undefined,
   })
   const apply = useChange(
-    (args: { id: string; name: string; priority: number }) => gatewaysApi.assignMiddleware(gatewayId, args.id, args.priority),
+    async (args: { target: GatewayTarget; name: string; priority: number; revision: string }) => {
+      try {
+        return await gatewaysApi.assign(gatewayId, args.target, args.priority, { revision: args.revision })
+      } catch (error) {
+        // A refused change leaves the preview stale: show the gateway as it is now.
+        await client.invalidateQueries({ queryKey: ['gateway-preview', gatewayId] })
+        throw error
+      }
+    },
     { invalidate: [keys.resources.all, keys.system.proxyStatus], success: (args, change) => summary('Added', args.name, change) },
   )
-  const picked = (middlewares.data ?? []).find((middleware) => middleware.id === choice)
   const changes = preview.data?.changed ?? []
   const already = (preview.data?.skipped ?? []).filter((router) => router.reason === 'already_assigned')
+  const onEntrypoint = (preview.data?.skipped ?? []).filter((router) => router.reason === 'entrypoint')
 
   return (
     <Form
       aria-label="Apply a middleware to every router of this gateway"
       onSubmit={(event) => {
         event.preventDefault()
-        if (!picked) return
+        if (!picked || !preview.data) return
         apply.mutate(
-          { id: picked.id, name: picked.name, priority: effectivePriority },
+          { target: picked.target, name: picked.label, priority: effectivePriority, revision: preview.data.revision },
           {
             onSuccess: () => {
               setChoice(null)
@@ -237,16 +285,21 @@ function ApplyToEveryRouter({ gatewayId }: { gatewayId: number }) {
     >
       <ChangeError error={apply.error ?? preview.error} />
       <FieldRow>
-        <Field name="gateway-middleware" label="Middleware for every router" nativeLabel={false}>
+        <Field
+          name="gateway-middleware"
+          label="Middleware for every router"
+          description="Made here, or loaded in Traefik from another provider, such as crowdsec@file."
+          nativeLabel={false}
+        >
           <Select
             placeholder="Choose a middleware"
             value={choice}
             onValueChange={(value) => setChoice(typeof value === 'string' ? value : null)}
             required
           >
-            {(middlewares.data ?? []).map((middleware) => (
-              <Select.Item key={middleware.id} value={middleware.id}>
-                {middleware.name}
+            {choices.map((item) => (
+              <Select.Item key={item.value} value={item.value}>
+                {item.label}
               </Select.Item>
             ))}
           </Select>
@@ -257,8 +310,9 @@ function ApplyToEveryRouter({ gatewayId }: { gatewayId: number }) {
       </FieldRow>
       {picked && preview.data ? (
         <Text size="sm" color="subtle" aria-live="polite">
-          {changes.length > 0 ? `Adds ${picked.name} to ${routerList(changes)}.` : `${picked.name} is already on every router.`}
+          {changes.length > 0 ? `Adds ${picked.label} to ${routerList(changes)}.` : `${picked.label} is already on every router.`}
           {changes.length > 0 && already.length > 0 ? ` Already on ${routerList(already)}, which keeps its priority.` : ''}
+          {onEntrypoint.length > 0 ? ` Left off ${routerList(onEntrypoint)}, whose entry points already add it.` : ''}
         </Text>
       ) : null}
       <Form.Actions>

@@ -137,4 +137,20 @@ describe('gateway helpers', () => {
     expect(gatewayCoverageDiffers(routers)).toBe(true)
     expect(gatewayCoverageDiffers(routers.map((router) => ({ ...router, middlewares: '' })))).toBe(false)
   })
+
+  // Review finding 7: a middleware from another provider counts too, so a
+  // gateway with crowdsec@file on its page only is shown as not covered.
+  it('counts middlewares from other providers apart from those made here', () => {
+    const routers = [
+      gatewayRouter(9, 'ui', { middlewares: 'crowdsec:Crowdsec:200', external_middlewares: 'crowdsec@file:150:file' }),
+      gatewayRouter(9, 'ssh', { external_middlewares: 'crowdsec@file:300:file' }),
+      gatewayRouter(9, 'assets'),
+    ]
+    const coverage = gatewayMiddlewares(routers)
+    expect(coverage.map((entry) => [entry.key, entry.target, entry.priority, entry.missing.map((router) => router.group_role)])).toEqual([
+      ['manager:crowdsec', { kind: 'manager', id: 'crowdsec' }, 200, ['ssh', 'assets']],
+      ['external:crowdsec@file', { kind: 'external', name: 'crowdsec@file' }, 300, ['assets']],
+    ])
+    expect(gatewayCoverageDiffers(routers.map((router) => ({ ...router, middlewares: '' })))).toBe(true)
+  })
 })
