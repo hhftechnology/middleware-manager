@@ -62,7 +62,7 @@ func (cp *ConfigProxy) returningResources(config *ProxiedTraefikConfig, state *m
 			delete(config.HTTP.Routers, key)
 			state.warn(ProxyWarning{Router: key, Code: warnReturningHeld, Message: fmt.Sprintf(
 				"Pangolin serves %s again, and more than one stored resource with middlewares or TLS settings has its id, "+
-					"so it is not served until one is chosen. Delete the ones that no longer apply under Resources, disabled.", key)})
+					"so it is not served until one is chosen. Open each under Resources, Disabled, and delete the ones that no longer apply.", key)})
 			continue
 		}
 		if id == "" {

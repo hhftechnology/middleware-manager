@@ -150,10 +150,22 @@ func TestResourceWatcherRevivesOnlyAnUnambiguousResourceOfTheSameSource(t *testi
 			dormantSetup(t, "kept", "pangolin", true)
 			dormantSetup(t, "shell", "pangolin", false)
 		}, []string{"kept pangolin 1"}, false},
+		// Copies that carry nothing are interchangeable: one comes back and
+		// no new row is made, or every maintenance cycle would add one.
 		{"two empty", func() {
 			dormantSetup(t, "a", "pangolin", false)
 			dormantSetup(t, "b", "pangolin", false)
-		}, nil, true},
+		}, []string{"b pangolin 0"}, false},
+		{"one with a service, one empty", func() {
+			dormantSetup(t, "served", "pangolin", false)
+			dormantSetup(t, "zz-empty", "pangolin", false)
+			if _, err := dormantDB.Exec(`INSERT INTO services (id, name, type, config) VALUES ('svc-1', 'One', 'loadBalancer', '{}')`); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := dormantDB.Exec(`INSERT INTO resource_services (resource_id, service_id) VALUES ('served', 'svc-1')`); err != nil {
+				t.Fatal(err)
+			}
+		}, []string{"served pangolin 0"}, false},
 		{"two with policies", func() {
 			dormantSetup(t, "a", "pangolin", true)
 			dormantSetup(t, "b", "pangolin", true)
@@ -235,5 +247,44 @@ func TestConfigProxyHoldsBackARouterWhoseStoredPoliciesAreAmbiguous(t *testing.T
 	}
 	if !held {
 		t.Fatalf("no warning says why: %+v", cp.Warnings())
+	}
+}
+
+// Found in the lab: refusing to choose between empty copies made a new row on
+// every maintenance cycle. Entering and leaving maintenance again and again
+// keeps the number of stored rows the same.
+func TestGatewayMaintenanceCyclesDoNotPileUpRows(t *testing.T) {
+	db := newTestDB(t)
+	_, normal := pangolinFixture(t, "pangolin-1.28.3-20-resources.json")
+	_, maintenance := pangolinFixture(t, "pangolin-1.28.3-gateway17-maintenance.json")
+	rw := &ResourceWatcher{db: db, fetcher: normal}
+	if err := rw.checkResources(); err != nil {
+		t.Fatal(err)
+	}
+	// Two empty copies of the SSH router, as an older version left them.
+	if _, err := db.Exec(`INSERT INTO resources (id, pangolin_router_id, host, service_id, org_id, site_id, status, source_type)
+		VALUES ('old-copy', 'bg-r17-ssh-router-auth', 'gw17.lab.test', 'svc', 'org', 'site', 'disabled', 'pangolin')`); err != nil {
+		t.Fatal(err)
+	}
+	count := func() int {
+		var n int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM resources`).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	var first int
+	for cycle := range 4 {
+		for _, fetcher := range []fixedResources{maintenance, normal} {
+			rw.fetcher = fetcher
+			if err := rw.checkResources(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if cycle == 0 {
+			first = count()
+		} else if n := count(); n != first {
+			t.Fatalf("cycle %d: %d rows, after the first cycle %d", cycle+1, n, first)
+		}
 	}
 }

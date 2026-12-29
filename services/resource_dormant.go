@@ -16,16 +16,17 @@ import (
 // dormantCandidate is a disabled resource stored under a returning router's id.
 type dormantCandidate struct {
 	ID string
-	// HasPolicy is true when the resource carries anything that protects
-	// its router: assigned middlewares, mutual TLS, hardened TLS or secure
-	// headers (storedSecurityPolicy).
+	// HasPolicy is true when the resource carries anything set here for its
+	// router: assigned middlewares, mutual TLS, hardened TLS, secure headers
+	// (storedSecurityPolicy), custom headers, a priority set by hand or a
+	// custom service (storedSettings).
 	HasPolicy bool
 }
 
 // errAmbiguousDormant means more than one stored resource with policies
 // could be meant for a returning router, so none is taken.
 var errAmbiguousDormant = errors.New("more than one stored resource with policies has this router's id; " +
-	"delete the ones that no longer apply under Resources, disabled, so its policies can come back")
+	"open each under Resources, Disabled, and delete the ones that no longer apply, so its settings can come back")
 
 // revivableSource reports whether a router from this source, under this id
 // as the source names it, can take back a stored resource. Only Pangolin
@@ -37,15 +38,14 @@ func revivableSource(sourceType, rawRouterID string) bool {
 }
 
 // pickDormant returns the stored resource a returning router takes back from
-// the candidates of its source: the only one, or the only one with policies
-// when the others are empty shells. Several empty ones are none (a new,
-// empty resource loses nothing). Several with policies are ambiguous.
+// the candidates of its source, given most recently changed first: the only
+// one, or the only one that carries settings. Copies that carry nothing are
+// interchangeable, so the most recent comes back; making a new row instead
+// would add one more copy on every maintenance cycle. Several that carry
+// settings are ambiguous: none is taken.
 func pickDormant(candidates []dormantCandidate) (string, error) {
-	switch len(candidates) {
-	case 0:
+	if len(candidates) == 0 {
 		return "", nil
-	case 1:
-		return candidates[0].ID, nil
 	}
 	var withPolicy []string
 	for _, c := range candidates {
@@ -55,7 +55,7 @@ func pickDormant(candidates []dormantCandidate) (string, error) {
 	}
 	switch len(withPolicy) {
 	case 0:
-		return "", nil
+		return candidates[0].ID, nil
 	case 1:
 		return withPolicy[0], nil
 	default:
@@ -63,8 +63,18 @@ func pickDormant(candidates []dormantCandidate) (string, error) {
 	}
 }
 
-// hasPolicy is storedSecurityPolicy for a resource the proxy loaded.
+// storedSettings extends storedSecurityPolicy with the other settings a
+// resource can carry for its router.
+const storedSettings = storedSecurityPolicy + ` OR
+	COALESCE(r.custom_headers, '') NOT IN ('', '{}', 'null') OR
+	COALESCE(r.router_priority_manual, 0) != 0 OR
+	EXISTS (SELECT 1 FROM resource_services s WHERE s.resource_id = r.id)`
+
+// hasPolicy is storedSettings for a resource the proxy loaded.
 func (r *resourceData) hasPolicy() bool {
+	headers := strings.TrimSpace(r.CustomHeaders)
 	return r.MTLSEnabled || r.TLSHardeningEnabled || r.SecureHeadersEnabled ||
-		len(r.Middlewares) > 0 || len(r.ExternalMiddlewares) > 0
+		len(r.Middlewares) > 0 || len(r.ExternalMiddlewares) > 0 ||
+		(headers != "" && headers != "{}" && headers != "null") || r.RouterPriorityManual ||
+		r.CustomServiceID.Valid && r.CustomServiceID.String != ""
 }

@@ -238,9 +238,9 @@ func (rw *ResourceWatcher) dormantResourceFor(resource models.Resource, pangolin
 		return "", nil
 	}
 	rows, err := rw.db.Query(`
-        SELECT r.id, (`+storedSecurityPolicy+`) FROM resources r
+        SELECT r.id, (`+storedSettings+`) FROM resources r
         WHERE r.pangolin_router_id = ? AND r.status = 'disabled' AND r.source_type = ?
-        ORDER BY r.id`, pangolinRouterID, resource.SourceType)
+        ORDER BY r.updated_at DESC, r.id DESC`, pangolinRouterID, resource.SourceType)
 	if err != nil {
 		return "", fmt.Errorf("failed to look up a disabled resource for router %s: %w", pangolinRouterID, err)
 	}
