@@ -226,6 +226,24 @@ func (rw *ResourceWatcher) checkResources() error {
 	return nil
 }
 
+// disabledResourceFor returns the most recently changed disabled resource
+// stored under exactly this router id, or "" when there is none.
+func (rw *ResourceWatcher) disabledResourceFor(pangolinRouterID string) (string, error) {
+	var internalID string
+	err := rw.db.QueryRow(`
+        SELECT id FROM resources
+        WHERE pangolin_router_id = ? AND status = 'disabled'
+        ORDER BY updated_at DESC, id LIMIT 1
+    `, pangolinRouterID).Scan(&internalID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("failed to look up a disabled resource for router %s: %w", pangolinRouterID, err)
+	}
+	return internalID, nil
+}
+
 // disable marks a stored resource disabled and logs why. A disabled resource
 // keeps its settings and comes back if the data source lists it again.
 func (rw *ResourceWatcher) disable(resourceID, reason string) {
@@ -265,6 +283,23 @@ func (rw *ResourceWatcher) updateOrCreateResource(resource models.Resource, inde
 
 	if !errors.Is(err, sql.ErrNoRows) {
 		return "", fmt.Errorf("failed to look up exact router identity: %w", err)
+	}
+
+	// Step 1b: the same router came back after it was disabled, as a browser
+	// gateway's routers do when Pangolin takes it out of maintenance mode. Its
+	// exact name proves its identity, so the stored resource is made active
+	// again with its assignments, rather than a second, empty one being made.
+	internalID, err = rw.disabledResourceFor(pangolinRouterID)
+	if err != nil {
+		return "", err
+	}
+	if internalID != "" {
+		if err := rw.updateExistingResourceByInternalID(internalID, pangolinRouterID, resource); err != nil {
+			return "", err
+		}
+		slog.Info("a disabled resource is active again; its router is back", slog.String("resource", internalID),
+			slog.String("router", pangolinRouterID), slog.String("host", resource.Host))
+		return internalID, nil
 	}
 
 	// Step 2: the router may have been renamed in Pangolin, so look for its

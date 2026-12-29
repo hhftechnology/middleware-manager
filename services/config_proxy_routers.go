@@ -6,6 +6,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/hhftechnology/middleware-manager/models"
 )
 
 // findRouterByPangolinID finds a router by its Pangolin router ID (direct name match).
@@ -80,6 +82,13 @@ func (cp *ConfigProxy) validateProtectedRouterBindings(routers map[string]interf
 			}
 		}
 	}
+	// The browser gateways that still have a router in this snapshot.
+	gateways := make(map[string]bool)
+	for name := range routers {
+		if group, ok := models.ClassifyRouter(string(models.PangolinAPI), name); ok {
+			gateways[group.Key] = true
+		}
+	}
 	for _, resource := range resources {
 		if !resource.MTLSEnabled && !resource.TLSHardeningEnabled && !resource.SecureHeadersEnabled &&
 			len(resource.Middlewares) == 0 && len(resource.ExternalMiddlewares) == 0 {
@@ -92,6 +101,12 @@ func (cp *ConfigProxy) validateProtectedRouterBindings(routers map[string]interf
 				continue
 			}
 			return fmt.Errorf("router %q no longer matches the stored host for protected resource %q", key, resource.ID)
+		}
+		// A gateway router that is gone while its gateway is still served
+		// under its own id (Pangolin's maintenance mode) has nothing to
+		// protect here: the gateway's other routers are named, not guessed.
+		if group, ok := models.ClassifyRouter(resource.SourceType, resource.PangolinRouterID); ok && gateways[group.Key] {
+			continue
 		}
 		if _, present := activeHosts[resource.Host]; present {
 			return fmt.Errorf("no verified router for protected resource %q; review its assignment", resource.ID)

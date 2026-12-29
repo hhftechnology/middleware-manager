@@ -299,3 +299,111 @@ func TestGatewayChildAssignmentStaysOnThatRouter(t *testing.T) {
 		}
 	}
 }
+
+// servedRouters reads the routers the manager serves to Traefik.
+func (m *gatewayManager) servedRouters(t *testing.T) map[string]struct {
+	Middlewares []string `json:"middlewares"`
+} {
+	t.Helper()
+	got := do(t, http.MethodGet, m.base+"/api/v1/traefik-config", "")
+	if got.status != http.StatusOK {
+		t.Fatalf("GET /api/v1/traefik-config = %d: %s", got.status, got.data)
+	}
+	var served struct {
+		HTTP struct {
+			Routers map[string]struct {
+				Middlewares []string `json:"middlewares"`
+			} `json:"routers"`
+		} `json:"http"`
+	}
+	if err := json.Unmarshal(got.data, &served); err != nil {
+		t.Fatal(err)
+	}
+	return served.HTTP.Routers
+}
+
+// waitServed polls the served routers until ok accepts them.
+func (m *gatewayManager) waitServed(t *testing.T, what string, ok func(map[string]struct {
+	Middlewares []string `json:"middlewares"`
+}) bool) {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for time.Now().Before(deadline) {
+		if ok(m.servedRouters(t)) {
+			return
+		}
+		do(t, http.MethodPost, m.base+"/api/traefik-config/invalidate", "")
+		time.Sleep(250 * time.Millisecond)
+	}
+	t.Fatalf("timed out waiting for the served configuration to show %s", what)
+}
+
+// A gateway with a middleware on one of its routers enters and leaves
+// Pangolin's maintenance mode. While in maintenance Pangolin replaces the
+// page, assets and protocol routers with two maintenance routers on the same
+// host. The maintenance page must reach Traefik, the protected router's
+// assignment must be kept, and it must apply again once the gateway is back.
+func TestGatewayMaintenanceKeepsAssignmentsAndServesPangolin(t *testing.T) {
+	m := startGatewayManager(t, pangolin20Resources)
+	list := m.waitFor(t, "the first import", func(l []listedResource) bool { return len(l) == 28 })
+	var uiID string
+	for _, r := range list {
+		if r.PangolinRouterID == "bg-r17-ui-router-auth" {
+			uiID = r.ID
+		}
+	}
+	if got := do(t, http.MethodPost, m.base+"/api/resources/"+uiID+"/middlewares",
+		`{"middleware_id":"rate-limit","priority":100}`); got.status >= 300 {
+		t.Fatalf("assign = %d: %s", got.status, got.data)
+	}
+	m.waitServed(t, "the assignment", func(r map[string]struct {
+		Middlewares []string `json:"middlewares"`
+	}) bool {
+		return slices.Contains(r["bg-r17-ui-router"].Middlewares, "rate-limit")
+	})
+
+	m.serve(t, pangolinMaintenance)
+	m.waitServed(t, "Pangolin's maintenance routers", func(r map[string]struct {
+		Middlewares []string `json:"middlewares"`
+	}) bool {
+		_, maintenance := r["bg-r17-maintenance-router"]
+		_, ui := r["bg-r17-ui-router"]
+		return maintenance && !ui
+	})
+	active := m.waitFor(t, "the maintenance routers", func(l []listedResource) bool {
+		roles := map[string]bool{}
+		for _, r := range l {
+			if r.GroupKey == "pangolin:browser-gateway:17" {
+				roles[r.GroupRole] = true
+			}
+		}
+		return reflect.DeepEqual(roles, map[string]bool{"maintenance": true, "maintenance_assets": true})
+	})
+	if n := len(active); n != 27 {
+		t.Errorf("active rows in maintenance = %d, want 27 (25 untouched + 2 maintenance)", n)
+	}
+	var kept bool
+	for _, r := range m.resources(t, "disabled") {
+		if r.ID == uiID && r.Middlewares != "" {
+			kept = true
+		}
+	}
+	if !kept {
+		t.Error("the gateway page router's assignment was not kept while it is in maintenance")
+	}
+
+	m.serve(t, pangolin20Resources)
+	m.waitFor(t, "the gateway back from maintenance", func(l []listedResource) bool {
+		for _, r := range l {
+			if r.ID == uiID {
+				return len(l) == 28
+			}
+		}
+		return false
+	})
+	m.waitServed(t, "the assignment back on the gateway page", func(r map[string]struct {
+		Middlewares []string `json:"middlewares"`
+	}) bool {
+		return slices.Contains(r["bg-r17-ui-router"].Middlewares, "rate-limit")
+	})
+}
