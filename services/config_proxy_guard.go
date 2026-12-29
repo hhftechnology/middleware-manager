@@ -20,6 +20,9 @@ const (
 	warnStandaloneTLS    = "standalone_tls_option"
 	warnNameInUse        = "name_in_use"
 	warnFileReference    = "file_provider_reference"
+	// A router came back from Pangolin and more than one stored resource
+	// with policies could be its own, so it is not served.
+	warnReturningHeld    = "returning_router_held"
 	objectKindMiddleware = "middleware"
 	objectKindService    = "service"
 	objectKindTLSOption  = "TLS option"

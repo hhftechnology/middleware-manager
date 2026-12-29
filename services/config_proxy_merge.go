@@ -47,6 +47,11 @@ func (cp *ConfigProxy) mergeMiddlewareManagerConfig(config *ProxiedTraefikConfig
 		if err := cp.validateProtectedRouterBindings(config.HTTP.Routers, resources); err != nil {
 			return nil, nil, err
 		}
+		returning, err := cp.returningResources(config, state, resources)
+		if err != nil {
+			return nil, nil, err
+		}
+		resources = append(resources, returning...)
 	}
 
 	// Load global security config

@@ -70,6 +70,12 @@ type securityConfigData struct {
 
 // fetchResourceData loads active resources and their middleware assignments
 func (cp *ConfigProxy) fetchResourceData() ([]*resourceData, error) {
+	return cp.fetchResourcesWithStatus("active")
+}
+
+// fetchResourcesWithStatus loads the resources with this status and their
+// middleware assignments.
+func (cp *ConfigProxy) fetchResourcesWithStatus(status string) ([]*resourceData, error) {
 	query := `
 		SELECT r.id, COALESCE(r.pangolin_router_id, r.id), r.host, r.service_id, r.entrypoints, r.tls_domains,
 		       r.custom_headers, r.router_priority, COALESCE(r.router_priority_manual, 0), r.source_type, r.mtls_enabled,
@@ -82,10 +88,10 @@ func (cp *ConfigProxy) fetchResourceData() ([]*resourceData, error) {
 		LEFT JOIN resource_middlewares rm ON r.id = rm.resource_id
 		LEFT JOIN middlewares m ON rm.middleware_id = m.id
 		LEFT JOIN resource_services rs ON r.id = rs.resource_id
-		WHERE r.status = 'active'
+		WHERE r.status = ?
 		ORDER BY r.id, rm.priority DESC
 	`
-	rows, err := cp.db.Query(query)
+	rows, err := cp.db.Query(query, status)
 	if err != nil {
 		return nil, err
 	}
