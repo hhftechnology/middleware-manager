@@ -12,6 +12,7 @@ export interface Fact {
 const COLUMNS = {
   2: 'grid grid-cols-1 gap-3 sm:grid-cols-2',
   3: 'grid grid-cols-1 gap-3 sm:grid-cols-3',
+  4: 'grid grid-cols-2 gap-3 sm:grid-cols-4',
 } as const
 
 /**

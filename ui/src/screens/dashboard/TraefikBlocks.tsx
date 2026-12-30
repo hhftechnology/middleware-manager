@@ -1,19 +1,17 @@
 import type { UseQueryResult } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
-import { Boxes, DoorOpen, Network, ToggleRight } from 'lucide-react'
+import { Activity, Boxes, DoorOpen, Network, ToggleRight } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 
 import type { TraefikEntrypoint, TraefikOverview } from '@/api/traefik'
+import { FactList } from '@/components/FactList'
 import { QueryState } from '@/components/QueryState'
 import { AppLink } from '@/components/RouterLinks'
-import { Card } from '@/design-system/components/Card'
+import { Badge } from '@/design-system/components/Badge'
 import { ContentBlock } from '@/design-system/components/ContentBlock'
+import { Table, type TableColumn } from '@/design-system/components/Table'
 import { Text } from '@/design-system/components/Text'
-import { cn } from '@/design-system/lib/cn'
-
-import { StatusCard } from './StatusCard'
-
-const GRID = 'grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3'
+import { Token } from '@/design-system/components/Token'
 
 /** A block of the dashboard, already holding what it shows. */
 function Block({
@@ -62,20 +60,6 @@ function Section<T>({
   )
 }
 
-/** A small card holding one name and what goes with it. */
-function NamedCard({ name, value, mono }: { name: string; value: string; mono?: boolean }) {
-  return (
-    <Card>
-      <Text size="sm" color="subtle">
-        {name}
-      </Text>
-      <Text weight="semibold" mono={mono}>
-        {value}
-      </Text>
-    </Card>
-  )
-}
-
 /** Where Traefik listens: each entry point with its address. */
 export function EntrypointsBlock({ entrypoints }: { entrypoints: UseQueryResult<TraefikEntrypoint[]> }) {
   return (
@@ -90,11 +74,10 @@ export function EntrypointsBlock({ entrypoints }: { entrypoints: UseQueryResult<
         data.length === 0 ? (
           <Text color="subtle">Traefik reports no entry points.</Text>
         ) : (
-          <div className={cn(GRID, 'lg:grid-cols-4')}>
-            {data.map((entrypoint) => (
-              <NamedCard key={entrypoint.name} name={entrypoint.name} value={entrypoint.address} mono />
-            ))}
-          </div>
+          <FactList
+            columns={4}
+            facts={data.map((entrypoint) => ({ term: entrypoint.name, value: entrypoint.address, mono: true }))}
+          />
         )
       }
     </Section>
@@ -102,34 +85,67 @@ export function EntrypointsBlock({ entrypoints }: { entrypoints: UseQueryResult<
 }
 
 type Protocol = 'http' | 'tcp' | 'udp'
+type Kind = 'routers' | 'services' | 'middlewares'
 
 const PROTOCOL_NAME: Record<Protocol, string> = { http: 'HTTP', tcp: 'TCP', udp: 'UDP' }
 
-/** UDP has no middlewares in Traefik, so its block has two cards. */
-const KINDS: Record<Protocol, ('routers' | 'services' | 'middlewares')[]> = {
+/** UDP has no middlewares in Traefik, so it has two rows. */
+const KINDS: Record<Protocol, Kind[]> = {
   http: ['routers', 'services', 'middlewares'],
   tcp: ['routers', 'services', 'middlewares'],
   udp: ['routers', 'services'],
 }
 
-const KIND_TITLE = { routers: 'Routers', services: 'Services', middlewares: 'Middlewares' }
+interface HealthRow {
+  id: string
+  name: string
+  to: string
+  total: number
+  warnings: number
+  errors: number
+}
 
-/** How Traefik's routers, services and middlewares for one protocol stand. */
-function ProtocolBlock({ protocol, data }: { protocol: Protocol; data: TraefikOverview }) {
-  const name = PROTOCOL_NAME[protocol]
+/** How a row stands, in words, with the colour that repeats them. */
+function standing(row: HealthRow): { label: string; color: 'green' | 'amber' | 'red' | 'neutral' } {
+  if (row.errors > 0) return { label: row.errors === 1 ? '1 with an error' : `${row.errors} with errors`, color: 'red' }
+  if (row.warnings > 0) {
+    return { label: row.warnings === 1 ? '1 with a warning' : `${row.warnings} with warnings`, color: 'amber' }
+  }
+  return row.total === 0 ? { label: 'None', color: 'neutral' } : { label: 'All fine', color: 'green' }
+}
+
+const HEALTH_COLUMNS: TableColumn<HealthRow>[] = [
+  { key: 'name', header: 'In Traefik', renderCell: (row) => <AppLink to={row.to}>{row.name}</AppLink> },
+  { key: 'total', header: 'Total', numeric: true },
+  { key: 'warnings', header: 'Warnings', numeric: true },
+  { key: 'errors', header: 'Errors', numeric: true },
+  {
+    key: 'standing',
+    header: 'Status',
+    renderCell: (row) => {
+      const { label, color } = standing(row)
+      return <Badge color={color}>{label}</Badge>
+    },
+  },
+]
+
+/**
+ * How Traefik's routers, services and middlewares stand, one row for each
+ * kind of each protocol, as its own dashboard counts them. Each row opens the
+ * live view that lists them.
+ */
+function HealthBlock({ data }: { data: TraefikOverview }) {
+  const rows: HealthRow[] = (Object.keys(KINDS) as Protocol[]).flatMap((protocol) =>
+    KINDS[protocol].map((kind) => ({
+      id: `${protocol}-${kind}`,
+      name: `${PROTOCOL_NAME[protocol]} ${kind}`,
+      to: `/traefik/${kind}`,
+      ...data[protocol][kind],
+    })),
+  )
   return (
-    <Block title={name} icon={Network}>
-      <div className={GRID}>
-        {KINDS[protocol].map((kind) => (
-          <StatusCard
-            key={kind}
-            title={KIND_TITLE[kind]}
-            noun={`${name} ${kind}`}
-            counts={data[protocol][kind]}
-            to={`/traefik/${kind}`}
-          />
-        ))}
-      </div>
+    <Block title="Traefik health" icon={Activity}>
+      <Table<HealthRow> label="Traefik health" idKey="id" columns={HEALTH_COLUMNS} data={rows} />
     </Block>
   )
 }
@@ -139,44 +155,41 @@ function feature(value: string | undefined): string {
   return value ? value.charAt(0).toUpperCase() + value.slice(1) : 'Off'
 }
 
-/** Which of Traefik's optional features are on, as its own dashboard lists them. */
-function FeaturesBlock({ data }: { data: TraefikOverview }) {
+/** Which of Traefik's optional features are on, and where it reads its configuration from. */
+function SetupBlocks({ data }: { data: TraefikOverview }) {
   return (
-    <Block title="Features" icon={ToggleRight}>
-      <div className={GRID}>
-        <NamedCard name="Tracing" value={feature(data.features?.tracing)} />
-        <NamedCard name="Metrics" value={feature(data.features?.metrics)} />
-        <NamedCard name="Access log" value={data.features?.accessLog ? 'On' : 'Off'} />
-      </div>
-    </Block>
-  )
-}
-
-/** Where Traefik reads its configuration from. */
-function ProvidersBlock({ data }: { data: TraefikOverview }) {
-  return (
-    <Block title="Providers" icon={Boxes}>
-      {data.providers?.length ? (
-        <ul aria-label="Providers" className={GRID}>
-          {data.providers.map((provider) => (
-            <li key={provider}>
-              <Card>
-                <Text weight="semibold">{provider}</Text>
-              </Card>
-            </li>
-          ))}
-        </ul>
-      ) : (
-        <Text color="subtle">Traefik reports no providers.</Text>
-      )}
-    </Block>
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+      <Block title="Features" icon={ToggleRight}>
+        <FactList
+          columns={3}
+          facts={[
+            { term: 'Tracing', value: feature(data.features?.tracing) },
+            { term: 'Metrics', value: feature(data.features?.metrics) },
+            { term: 'Access log', value: data.features?.accessLog ? 'On' : 'Off' },
+          ]}
+        />
+      </Block>
+      <Block title="Providers" icon={Boxes}>
+        {data.providers?.length ? (
+          <ul aria-label="Providers" className="flex flex-wrap gap-2">
+            {data.providers.map((provider) => (
+              <li key={provider}>
+                <Token>{provider}</Token>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <Text color="subtle">Traefik reports no providers.</Text>
+        )}
+      </Block>
+    </div>
   )
 }
 
 /**
- * Traefik's overview as its own dashboard lays it out: a block per protocol,
- * then its features and providers. Until the overview arrives, or when it
- * cannot be read, one Traefik block says so, rather than five saying the same.
+ * Traefik's overview: one table of how its routers, services and middlewares
+ * stand, then its features and providers. Until the overview arrives, or when
+ * it cannot be read, one Traefik block says so.
  */
 export function TraefikOverviewBlocks({ overview }: { overview: UseQueryResult<TraefikOverview> }) {
   if (!overview.isSuccess) {
@@ -188,11 +201,8 @@ export function TraefikOverviewBlocks({ overview }: { overview: UseQueryResult<T
   }
   return (
     <>
-      <ProtocolBlock protocol="http" data={overview.data} />
-      <ProtocolBlock protocol="tcp" data={overview.data} />
-      <ProtocolBlock protocol="udp" data={overview.data} />
-      <FeaturesBlock data={overview.data} />
-      <ProvidersBlock data={overview.data} />
+      <HealthBlock data={overview.data} />
+      <SetupBlocks data={overview.data} />
     </>
   )
 }
