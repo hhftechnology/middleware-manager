@@ -165,6 +165,20 @@ const ownedLayouts = [
   { tag: 'dl', owner: 'src/components/FactList.tsx', message: 'definition list built by hand, use FactList so the values line up' },
 ]
 
+/**
+ * Form controls that fill whatever holds them unless told otherwise. Each one
+ * takes its width from src/lib/widths.ts, so a priority is not drawn as wide
+ * as a URL.
+ */
+const sizedControls = new Set(['Input', 'NumberInput', 'Select', 'TextArea'])
+
+/** Whether a className attribute names a width from src/lib/widths.ts. */
+function namesWidth(attribute, sf) {
+  const value = attribute?.initializer
+  if (!value || !ts.isJsxExpression(value) || !value.expression) return false
+  return /\bwidth\.(digits|number|name|full)\b/.test(value.expression.getText(sf))
+}
+
 export function checkSource(name, source, rules, { entry = false } = {}) {
   const hits = []
   const at = (line, message) => hits.push(`${name}:${line}  ${message}`)
@@ -196,6 +210,12 @@ export function checkSource(name, source, rules, { entry = false } = {}) {
     if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
       const tag = node.tagName.getText(sf)
       for (const layout of ownedLayouts) if (tag === layout.tag && name !== layout.owner) at(lineOf(node), layout.message)
+      if (sizedControls.has(tag)) {
+        const className = node.attributes.properties.find(
+          (prop) => ts.isJsxAttribute(prop) && prop.name.getText(sf) === 'className',
+        )
+        if (!namesWidth(className, sf)) at(lineOf(node), `${tag} without a width, give it className={width.…} from lib/widths`)
+      }
     }
     if (ts.isCallExpression(node)) {
       const callee = node.expression.getText(sf)
