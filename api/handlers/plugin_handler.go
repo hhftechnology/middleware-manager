@@ -108,6 +108,14 @@ func (h *PluginHandler) RefreshPluginFetcher() error {
 	// Either source can report plugins: Traefik from its API, Pangolin from
 	// the configuration it serves.
 	fetcher := services.NewPluginFetcher(dsConfig)
+	// Pangolin serves only its own middlewares; Traefik's API, where one is
+	// set, also reports those from Traefik's other providers, such as a
+	// CrowdSec middleware a file provider defines for an entry point.
+	if dsConfig.Type == models.PangolinAPI {
+		if traefik, ok := h.ConfigManager.GetDataSources()["traefik"]; ok && traefik.Type == models.TraefikAPI && traefik.URL != "" {
+			fetcher.SetRuntime(services.NewPluginFetcher(traefik))
+		}
+	}
 	h.fetcherMu.Lock()
 	h.pluginFetcher = fetcher
 	h.fetcherMu.Unlock()
@@ -299,7 +307,9 @@ func (h *PluginHandler) mergeWithLocalConfig(apiPlugins []models.PluginResponse,
 					plugin.Version = version
 				}
 			}
-			if !reportsLoaded {
+			// Pangolin cannot say whether Traefik loaded a plugin, but
+			// Traefik's API, read beside it, can: its enabled stands.
+			if !reportsLoaded && plugin.Status != "enabled" {
 				plugin.Status = "configured"
 			}
 			apiPlugins[i] = plugin
