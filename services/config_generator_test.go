@@ -250,9 +250,9 @@ func TestConfigGeneratorWritesMTLSOptions(t *testing.T) {
 			name: "empty objects inside the global rules are left out of the file",
 			statements: []string{`UPDATE mtls_config SET enabled = 1, ca_cert_path = '/certs/ca.pem',
 				middleware_rules = '[{"type":"header","headers":{}},{"type":"ipRange","ranges":[]}]', middleware_request_headers = '{}',
-				middleware_reject_message = '', middleware_refresh_interval = 0`},
+				middleware_reject_message = '', middleware_refresh_interval = 60`},
 			wantOn:     true,
-			wantPlugin: []string{"caFiles", "rules"},
+			wantPlugin: []string{"caFiles", "refreshInterval", "rules"},
 		},
 		{
 			name: "on with revoked certificates",
