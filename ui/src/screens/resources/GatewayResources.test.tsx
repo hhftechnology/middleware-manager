@@ -130,6 +130,17 @@ describe('the gateway panel on a gateway router', () => {
     expect(within(coverage).getByText('1 of 3: not on SSH connection and Page assets')).toBeInTheDocument()
   })
 
+  it('offers no gateway-wide change until every router of the gateway is read', async () => {
+    renderApp('/resources/gw17-ssh/middlewares', {
+      ...routes,
+      'GET /api/resources?status=all': { status: 500, body: { message: 'the list could not be read' } },
+    })
+    expect(await screen.findByText("Couldn't load this gateway's routers")).toBeInTheDocument()
+    expect(screen.queryByRole('table', { name: 'Routers of this gateway' })).not.toBeInTheDocument()
+    expect(screen.queryByText(/serves this gateway as 1 router/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /every router/i })).not.toBeInTheDocument()
+  })
+
   it('previews, then applies a middleware to every router and names the routers it changes', async () => {
     const preview = {
       gateway_id: 17,

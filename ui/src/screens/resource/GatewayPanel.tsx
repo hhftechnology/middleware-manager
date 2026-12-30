@@ -10,6 +10,7 @@ import { resourcePath } from '@/app/routes'
 import { ChangeError } from '@/components/ChangeError'
 import { ConfirmAction } from '@/components/ConfirmAction'
 import { FieldRow } from '@/components/FieldRow'
+import { LoadError, LoadingRows } from '@/components/QueryState'
 import { AppLink } from '@/components/RouterLinks'
 import { Button } from '@/design-system/components/Button'
 import { ContentBlock } from '@/design-system/components/ContentBlock'
@@ -60,7 +61,24 @@ export function GatewayPanel({ resource }: { resource: Resource }) {
   const gatewayId = gatewayIdOf(resource.group_key)
   if (resource.group_kind !== GATEWAY_KIND || gatewayId === 0) return null
 
-  const gateway = logicalResources(all.data ?? [resource]).find(
+  // Until every router of the gateway is read, the panel would show this
+  // router alone and offer to change "every" router from it.
+  if (all.isPending || all.isError) {
+    return (
+      <ContentBlock headingLevel={2}>
+        <ContentBlock.Header icon={MonitorSmartphone}>Browser gateway</ContentBlock.Header>
+        <ContentBlock.Content>
+          {all.isPending ? (
+            <LoadingRows label="this gateway's routers" />
+          ) : (
+            <LoadError label="this gateway's routers" error={all.error} onRetry={() => void all.refetch()} />
+          )}
+        </ContentBlock.Content>
+      </ContentBlock>
+    )
+  }
+
+  const gateway = logicalResources(all.data).find(
     (item) => item.gatewayId === gatewayId && item.status === resource.status,
   )
   const routers = gateway?.routers ?? [resource]
