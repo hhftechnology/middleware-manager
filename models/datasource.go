@@ -156,6 +156,10 @@ type TraefikMiddleware struct {
 	// can match a built-in's, such as "headers". The settings themselves are
 	// not kept, as they can hold credentials, and the flag is never sent.
 	IsPlugin bool `json:"-"`
+	// ChainMembers are the members of a chain middleware, as Traefik's API
+	// reports them, so a chain from another provider can be followed. Never
+	// sent.
+	ChainMembers []string `json:"-"`
 }
 
 // ResourceCollection represents a collection of resources

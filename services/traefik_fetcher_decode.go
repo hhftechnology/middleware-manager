@@ -33,16 +33,24 @@ func (f *TraefikFetcher) decodeHTTPMiddlewares(data []byte) ([]models.TraefikMid
 	for _, mw := range decoded {
 		out := mw.TraefikMiddleware
 		out.IsPlugin = hasPluginSettings(mw.Plugin)
+		if mw.Chain != nil {
+			out.ChainMembers = append([]string(nil), mw.Chain.Middlewares...)
+		}
 		middlewares = append(middlewares, out)
 	}
 	return middlewares, nil
 }
 
 // apiMiddlewareShape is a middleware as Traefik's API reports it, with its
-// plugin settings left undecoded: only whether there are any is kept.
+// plugin settings left undecoded: only whether there are any is kept. A
+// chain's members are kept.
 type apiMiddlewareShape struct {
 	models.TraefikMiddleware
 	Plugin json.RawMessage `json:"plugin,omitempty"`
+	// Chain is a chain's settings, which hold only the members' names.
+	Chain *struct {
+		Middlewares []string `json:"middlewares"`
+	} `json:"chain,omitempty"`
 }
 
 // hasPluginSettings is whether Traefik reported a plugin object.
