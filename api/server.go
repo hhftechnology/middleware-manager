@@ -182,7 +182,7 @@ func NewServer(dbWrapper *database.DB, config ServerConfig, configManager *servi
 	// Traefik's API and the static configuration, so the served
 	// configuration does not add it again and the UI can show it.
 	entrypoints := services.NewEntrypointReader(traefikHandler.Fetcher, pluginHandler.ReadStaticConfigForEntrypoints,
-		configProxy.InvalidateCache)
+		configProxy.CoverageChanged)
 	configProxy.SetEntrypointSource(entrypoints.Snapshot)
 	proxyHandler.Entrypoints = entrypoints.Snapshot
 	resourceHandler.Entrypoints = entrypoints.Snapshot
