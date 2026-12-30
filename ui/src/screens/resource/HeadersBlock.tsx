@@ -12,6 +12,7 @@ import { Form } from '@/design-system/components/Form'
 import { TextArea } from '@/design-system/components/TextArea'
 import { formatHeaderLines, parseHeaderLines } from '@/lib/headers'
 import { parseStringMap } from '@/lib/json'
+import { width } from '@/lib/widths'
 
 import { useChange } from '../shared/useChange'
 
@@ -51,7 +52,7 @@ export function HeadersBlock({ resource, locked }: { resource: Resource; locked:
             description="One per line, as Name: value. Useful when the app behind needs to know its public host."
             {...problems.field('headers')}
           >
-            <TextArea
+            <TextArea className={width.full}
               rows={4}
               value={text}
               onValueChange={(next) => {

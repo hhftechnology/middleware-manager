@@ -158,3 +158,9 @@ export function Button({
 }
 
 Button.displayName = 'Button'
+
+/**
+ * The Button's classes, for a link that should look like a button, such as a
+ * top bar's "New …" action that moves to another page.
+ */
+export const buttonStyles = button

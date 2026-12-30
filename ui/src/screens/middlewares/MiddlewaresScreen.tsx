@@ -6,12 +6,13 @@ import { middlewarePath } from '@/app/routes'
 import { middlewaresApi, type Middleware } from '@/api/middlewares'
 import { resourcesApi } from '@/api/resources'
 import { QueryState } from '@/components/QueryState'
-import { AppLink } from '@/components/RouterLinks'
+import { AppLink, NewLink } from '@/components/RouterLinks'
 import { Screen } from '@/components/Screen'
 import { Input } from '@/design-system/components/Input'
 import { Table, type TableColumn } from '@/design-system/components/Table'
 import { middlewareTypeLabel } from '@/lib/middlewareTypes'
 import { usageByMiddleware } from '@/lib/resources'
+import { width } from '@/lib/widths'
 
 import { ProxyWarnings } from '../shared/ProxyWarnings'
 
@@ -51,13 +52,12 @@ export function MiddlewaresScreen() {
     <Screen
       title="Middlewares"
       actions={
-        <AppLink to="/middlewares/new" size="base">
-          New middleware
-        </AppLink>
+        <NewLink to="/middlewares/new">New middleware</NewLink>
       }
     >
       <ProxyWarnings />
       <Input
+        className={width.name}
         aria-label="Filter by name or type"
         placeholder="Filter by name or type"
         value={query}

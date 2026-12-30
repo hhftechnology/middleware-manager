@@ -53,6 +53,10 @@ test('source structure', async (t) => {
     ['rendered text ignored', 'export const A = () => <p>{"text-red-500"}</p>', []],
     ['comment ignored', '// bg-stone-100 is banned\nexport {}', []],
     ['fields side by side by hand', 'export const A = () => <Form.Row><b /></Form.Row>', ['x.tsx:1  Form.Row used directly, use FieldRow so the controls line up']],
+    ['control without a width', 'export const A = () => <Select value={x} />', ['x.tsx:1  Select without a width, give it className={width.…} from lib/widths']],
+    ['control with a class but no width', 'export const A = () => <Input className="font-mono" />', ['x.tsx:1  Input without a width, give it className={width.…} from lib/widths']],
+    ['control with a width', 'export const A = () => <NumberInput className={width.number} />', []],
+    ['control with a width and more', 'export const A = () => <TextArea className={cn(width.full, "font-mono")} />', []],
     ['facts listed by hand', 'export const A = () => <dl><dt /></dl>', ['x.tsx:1  definition list built by hand, use FactList so the values line up']],
   ]
   for (const [name, input, want] of cases) {

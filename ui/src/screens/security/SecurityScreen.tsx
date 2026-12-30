@@ -18,7 +18,7 @@ const SECURITY_TABS = [
 export function SecurityScreen() {
   const { tab } = useParams()
   return (
-    <Screen title="Security">
+    <Screen title="Security" layout="column">
       <RoutedTabs
         label="Security settings"
         tabs={[

@@ -16,6 +16,7 @@ import { Input } from '@/design-system/components/Input'
 import { NumberInput } from '@/design-system/components/NumberInput'
 import { formatDate } from '@/lib/dates'
 import { saveFile } from '@/lib/download'
+import { width } from '@/lib/widths'
 
 import { useChange } from '../../shared/useChange'
 import { CertsPathForm } from './CertsPathForm'
@@ -43,18 +44,18 @@ function NewAuthority() {
     >
       <ChangeError error={create.error} />
       <Field name="ca-common-name" label="Name" description="Shown on every certificate it signs, such as Home Lab CA.">
-        <Input value={draft.common_name} onValueChange={set('common_name')} required />
+        <Input className={width.name} value={draft.common_name} onValueChange={set('common_name')} required />
       </Field>
       <FieldRow>
         <Field name="ca-organization" label="Organization">
-          <Input value={draft.organization} onValueChange={set('organization')} />
+          <Input className={width.name} value={draft.organization} onValueChange={set('organization')} />
         </Field>
         <Field name="ca-country" label="Country code" description="Two letters, such as IN.">
-          <Input value={draft.country} onValueChange={set('country')} maxLength={2} />
+          <Input className={width.digits} value={draft.country} onValueChange={set('country')} maxLength={2} />
         </Field>
       </FieldRow>
       <Field name="ca-validity" label="Valid for, in days">
-        <NumberInput min={1} max={MAX_CA_DAYS} value={draft.validity_days} onValueChange={(v) => set('validity_days')(v ?? FIVE_YEARS)} />
+        <NumberInput className={width.number} min={1} max={MAX_CA_DAYS} value={draft.validity_days} onValueChange={(v) => set('validity_days')(v ?? FIVE_YEARS)} />
       </Field>
       <Form.Actions>
         <Button type="submit" disabled={create.isPending || draft.common_name.trim() === ''}>
@@ -138,11 +139,11 @@ function RolloverForm({ config }: { config: MTLSConfig }) {
         label="New name"
         description="New client certificates are signed by the new authority. The current one stays trusted until the overlap ends."
       >
-        <Input value={draft.common_name} onValueChange={set('common_name')} required />
+        <Input className={width.name} value={draft.common_name} onValueChange={set('common_name')} required />
       </Field>
       <FieldRow>
         <Field name="rollover-validity" label="Valid for, in days">
-          <NumberInput
+          <NumberInput className={width.number}
             min={1}
             max={MAX_CA_DAYS}
             value={draft.validity_days}
@@ -150,7 +151,7 @@ function RolloverForm({ config }: { config: MTLSConfig }) {
           />
         </Field>
         <Field name="rollover-overlap" label="Keep the current one trusted for, in days">
-          <NumberInput
+          <NumberInput className={width.number}
             min={1}
             max={365}
             value={draft.overlap_days}

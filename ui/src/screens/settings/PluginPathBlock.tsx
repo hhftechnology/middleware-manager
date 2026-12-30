@@ -13,6 +13,7 @@ import { Field } from '@/design-system/components/Field'
 import { Form } from '@/design-system/components/Form'
 import { Input } from '@/design-system/components/Input'
 import { staticConfigNotice } from '@/lib/plugins'
+import { width } from '@/lib/widths'
 
 import { useChange } from '../shared/useChange'
 
@@ -36,7 +37,7 @@ function PathForm({ initial }: { initial: string }) {
         label="Static configuration file"
         description="The traefik.yml that plugins are added to, as this server sees the path."
       >
-        <Input className="font-mono" value={path} onValueChange={setPath} required />
+        <Input className={`${width.full} font-mono`} value={path} onValueChange={setPath} required />
       </Field>
       <Form.Actions>
         <Button type="submit" appearance="secondary" disabled={save.isPending || path.trim() === ''}>

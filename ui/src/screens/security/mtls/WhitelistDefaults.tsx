@@ -17,6 +17,7 @@ import { NumberInput } from '@/design-system/components/NumberInput'
 import { TextArea } from '@/design-system/components/TextArea'
 import { formatHeaderLines, parseHeaderLines } from '@/lib/headers'
 import { parseList, parseStringMap, prettyStored } from '@/lib/json'
+import { width } from '@/lib/widths'
 
 import { useChange } from '../../shared/useChange'
 
@@ -85,7 +86,7 @@ function DefaultsForm({ initial }: { initial: Defaults }) {
         description="A JSON list of mtlswhitelist rules every resource with mutual TLS starts from."
         {...problems.field('rules')}
       >
-        <TextArea rows={6} className="font-mono" value={draft.rules} onValueChange={set('rules')} />
+        <TextArea rows={6} className={`${width.full} font-mono`} value={draft.rules} onValueChange={set('rules')} />
       </Field>
       <Field
         name="default-headers"
@@ -95,17 +96,17 @@ function DefaultsForm({ initial }: { initial: Defaults }) {
       >
         <TextArea
           rows={4}
-          className="font-mono"
+          className={`${width.full} font-mono`}
           value={draft.request_headers}
           onValueChange={set('request_headers')}
         />
       </Field>
       <FieldRow>
         <Field name="default-reject" label="Message when refused">
-          <Input value={draft.reject_message} onValueChange={set('reject_message')} />
+          <Input className={width.full} value={draft.reject_message} onValueChange={set('reject_message')} />
         </Field>
         <Field name="default-refresh" label="Refresh external data every, in seconds">
-          <NumberInput min={0} value={draft.refresh_interval} onValueChange={(v) => set('refresh_interval')(v ?? 0)} />
+          <NumberInput className={width.number} min={0} value={draft.refresh_interval} onValueChange={(v) => set('refresh_interval')(v ?? 0)} />
         </Field>
       </FieldRow>
       <Form.Actions>

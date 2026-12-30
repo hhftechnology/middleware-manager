@@ -15,21 +15,16 @@ import { Field } from '@/design-system/components/Field'
 import { Form } from '@/design-system/components/Form'
 import { Input } from '@/design-system/components/Input'
 import { inputFrom, sourceLabel } from '@/lib/datasource'
+import { width } from '@/lib/widths'
 
 import { useChange } from '../shared/useChange'
 
 const invalidate = [keys.datasource.all, keys.resources.all, keys.traefik.all, keys.system.proxyStatus]
 
 /** The test reads the success flag, so a failed connection is shown as an answer, not as an error. */
-function ConnectionTest({ name }: { name: string }) {
-  const test = useMutation({ mutationFn: () => datasourceApi.test(name) })
+function ConnectionResult({ test }: { test: ReturnType<typeof useConnectionTest> }) {
   return (
-    <div className="flex flex-col gap-3">
-      <div>
-        <Button type="button" appearance="secondary" disabled={test.isPending} onClick={() => test.mutate()}>
-          Test the saved connection
-        </Button>
-      </div>
+    <>
       {test.data?.success === true ? (
         <Banner type="success" title="Connected">
           {test.data.message}
@@ -41,8 +36,12 @@ function ConnectionTest({ name }: { name: string }) {
         </Banner>
       ) : null}
       <ChangeError error={test.error} />
-    </div>
+    </>
   )
+}
+
+function useConnectionTest(name: string) {
+  return useMutation({ mutationFn: () => datasourceApi.test(name) })
 }
 
 /**
@@ -83,6 +82,7 @@ export function DataSourceBlock({
     success: `Now reading from ${sourceLabel(name)}`,
   })
   const label = sourceLabel(name)
+  const test = useConnectionTest(name)
 
   return (
     <ContentBlock headingLevel={2}>
@@ -101,7 +101,7 @@ export function DataSourceBlock({
         {label}
       </ContentBlock.Header>
       <ContentBlock.Content>
-        <div className="flex flex-col gap-6">
+        <div className="flex flex-col gap-4">
           {openProvider ? <OpenProviderWarning /> : null}
           <ChangeError error={use.error} />
           <Form
@@ -124,7 +124,7 @@ export function DataSourceBlock({
             <ChangeError error={save.error} />
             <Field name={`${name}-url`} label="Address" description="The API address, as this server reaches it.">
               <Input
-                className="font-mono"
+                className={`${width.full} font-mono`}
                 type="url"
                 value={draft.url}
                 onValueChange={(url) => setDraft((d) => ({ ...d, url }))}
@@ -134,6 +134,7 @@ export function DataSourceBlock({
             <FieldRow>
               <Field name={`${name}-username`} label="User name" description="Only if the API asks for basic auth.">
                 <Input
+                  className={width.name}
                   autoComplete="off"
                   value={draft.basic_auth.username}
                   onValueChange={(username) => setDraft((d) => ({ ...d, basic_auth: { ...d.basic_auth, username } }))}
@@ -145,6 +146,7 @@ export function DataSourceBlock({
                 description={source.basic_auth.password_set ? 'Saved. Leave empty to keep it.' : 'Not set.'}
               >
                 <Input
+                  className={width.name}
                   type="password"
                   autoComplete="new-password"
                   value={draft.basic_auth.password}
@@ -158,6 +160,7 @@ export function DataSourceBlock({
               description={source.bearer_token_set ? 'Saved. Leave empty to keep it.' : 'Only if the API asks for one.'}
             >
               <Input
+                className={width.full}
                 type="password"
                 autoComplete="new-password"
                 value={draft.bearer_token}
@@ -183,7 +186,7 @@ export function DataSourceBlock({
                 description="The file this Traefik loads its plugins from, in the folder of Middleware Manager's own Traefik static configuration. With more than one Traefik, revocations are counted as enforced only on those whose file loads HHF Technology's mtlswhitelist."
               >
                 <Input
-                  className="font-mono"
+                  className={`${width.full} font-mono`}
                   placeholder="traefik.yml"
                   value={draft.static_config_path ?? ''}
                   onValueChange={(static_config_path) => setDraft((d) => ({ ...d, static_config_path }))}
@@ -191,12 +194,21 @@ export function DataSourceBlock({
               </Field>
             ) : null}
             <Form.Actions>
-              <Button type="submit" disabled={save.isPending || draft.url.trim() === ''}>
+              <Button
+                type="button"
+                appearance="secondary"
+                className="mr-auto"
+                disabled={test.isPending}
+                onClick={() => test.mutate()}
+              >
+                Test the saved connection
+              </Button>
+              <Button type="submit" appearance="secondary" disabled={save.isPending || draft.url.trim() === ''}>
                 Save {label} settings
               </Button>
             </Form.Actions>
           </Form>
-          <ConnectionTest name={name} />
+          <ConnectionResult test={test} />
         </div>
       </ContentBlock.Content>
     </ContentBlock>

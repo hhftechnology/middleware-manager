@@ -7,6 +7,7 @@ import { Badge } from '@/design-system/components/Badge'
 import { Input } from '@/design-system/components/Input'
 import { Table, type TableColumn } from '@/design-system/components/Table'
 import { liveStatus, matchesAny } from '@/lib/traefikStatus'
+import { width } from '@/lib/widths'
 
 /** Thirty seconds: the live view follows Traefik without asking it on every render. */
 const LIVE_REFRESH_MS = 30_000
@@ -36,7 +37,7 @@ export function LiveList<T extends { name: string }>(props: LiveListProps<T>) {
   const live = useQuery({ queryKey: keys.traefik.part(part), queryFn: fetch, refetchInterval: LIVE_REFRESH_MS })
   return (
     <div className="flex flex-col gap-4 pt-4">
-      <Input aria-label={`Filter ${label}`} placeholder={`Filter ${label}`} value={query} onValueChange={setQuery} />
+      <Input className={width.name} aria-label={`Filter ${label}`} placeholder={`Filter ${label}`} value={query} onValueChange={setQuery} />
       <QueryState query={live} label={label} rows={6}>
         {(items) => (
           <Table<T>

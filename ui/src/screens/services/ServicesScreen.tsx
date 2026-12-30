@@ -5,12 +5,13 @@ import { keys } from '@/api/keys'
 import { servicePath } from '@/app/routes'
 import { servicesApi, type Service } from '@/api/services'
 import { QueryState } from '@/components/QueryState'
-import { AppLink } from '@/components/RouterLinks'
+import { AppLink, NewLink } from '@/components/RouterLinks'
 import { Screen } from '@/components/Screen'
 import { Input } from '@/design-system/components/Input'
 import { Table, type TableColumn } from '@/design-system/components/Table'
 import { serviceSource } from '@/lib/services'
 import { serviceTypeLabel } from '@/lib/serviceTypes'
+import { width } from '@/lib/widths'
 
 const COLUMNS: TableColumn<Service>[] = [
   {
@@ -43,12 +44,11 @@ export function ServicesScreen() {
     <Screen
       title="Services"
       actions={
-        <AppLink to="/services/new" size="base">
-          New service
-        </AppLink>
+        <NewLink to="/services/new">New service</NewLink>
       }
     >
       <Input
+        className={width.name}
         aria-label="Filter by name or type"
         placeholder="Filter by name or type"
         value={query}

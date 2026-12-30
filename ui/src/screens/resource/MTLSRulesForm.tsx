@@ -15,6 +15,7 @@ import { NumberInput } from '@/design-system/components/NumberInput'
 import { TextArea } from '@/design-system/components/TextArea'
 import { formatHeaderLines, parseHeaderLines } from '@/lib/headers'
 import { parseList, parseObject, parseStringMap, prettyStored } from '@/lib/json'
+import { width } from '@/lib/widths'
 
 import { useChange } from '../shared/useChange'
 
@@ -117,7 +118,7 @@ export function MTLSRulesForm({ resource, locked }: { resource: Resource; locked
           >
             <TextArea
               rows={6}
-              className="font-mono"
+              className={`${width.full} font-mono`}
               value={draft.rules}
               onValueChange={set('rules')}
               disabled={locked}
@@ -131,7 +132,7 @@ export function MTLSRulesForm({ resource, locked }: { resource: Resource; locked
           >
             <TextArea
               rows={3}
-              className="font-mono"
+              className={`${width.full} font-mono`}
               value={draft.headers}
               onValueChange={set('headers')}
               disabled={locked}
@@ -139,10 +140,10 @@ export function MTLSRulesForm({ resource, locked }: { resource: Resource; locked
           </Field>
           <FieldRow>
             <Field name="mtls-reject-message" label="Message when refused">
-              <Input value={draft.rejectMessage} onValueChange={set('rejectMessage')} disabled={locked} />
+              <Input className={width.full} value={draft.rejectMessage} onValueChange={set('rejectMessage')} disabled={locked} />
             </Field>
             <Field name="mtls-reject-code" label="Status code when refused">
-              <NumberInput
+              <NumberInput className={width.number}
                 min={400}
                 max={599}
                 value={draft.rejectCode}
@@ -156,7 +157,7 @@ export function MTLSRulesForm({ resource, locked }: { resource: Resource; locked
             label="Refresh interval"
             description="How often external data is fetched again, such as 30m. Leave empty for the default."
           >
-            <Input value={draft.refresh} onValueChange={set('refresh')} disabled={locked} />
+            <Input className={width.number} value={draft.refresh} onValueChange={set('refresh')} disabled={locked} />
           </Field>
           <Field
             name="mtls-external"
@@ -166,7 +167,7 @@ export function MTLSRulesForm({ resource, locked }: { resource: Resource; locked
           >
             <TextArea
               rows={4}
-              className="font-mono"
+              className={`${width.full} font-mono`}
               value={draft.external}
               onValueChange={set('external')}
               disabled={locked}
