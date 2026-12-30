@@ -12,6 +12,7 @@ import { ContentBlock } from '@/design-system/components/ContentBlock'
 import { Field } from '@/design-system/components/Field'
 import { Form } from '@/design-system/components/Form'
 import { Input } from '@/design-system/components/Input'
+import { width } from '@/lib/widths'
 
 import { useChange } from '../shared/useChange'
 
@@ -53,7 +54,7 @@ function HeadersForm({ initial }: { initial: SecureHeaders }) {
       {HEADER_FIELDS.map((field) => (
         <Field key={field.key} name={field.key} label={field.label} description={field.description}>
           <Input
-            className="font-mono"
+            className={`${width.full} font-mono`}
             value={headers[field.key]}
             onValueChange={(value) => setHeaders((current) => ({ ...current, [field.key]: value }))}
           />
