@@ -88,13 +88,14 @@ type EntrypointMiddleware struct {
 const BackendUnchecked = "unchecked"
 
 // builtinMiddlewareKinds are Traefik's own HTTP middleware types, in lower
-// case as its API reports them. A type outside them is a plugin's name.
+// case as its API reports them, as Traefik v3.8 lists them. A type outside them is a plugin's name.
 var builtinMiddlewareKinds = map[string]bool{
 	"addprefix": true, "basicauth": true, "buffering": true, "chain": true, "circuitbreaker": true,
-	"compress": true, "contenttype": true, "digestauth": true, "errors": true, "forwardauth": true,
+	"compress": true, "contenttype": true, "digestauth": true, "encodedcharacters": true, "errors": true, "forwardauth": true,
 	"grpcweb": true, "headers": true, "ipallowlist": true, "ipwhitelist": true, "inflightreq": true,
 	"passtlsclientcert": true, "ratelimit": true, "redirectregex": true, "redirectscheme": true,
 	"replacepath": true, "replacepathregex": true, "retry": true, "stripprefix": true, "stripprefixregex": true,
+	"tap": true,
 }
 
 // callsOwnBackend is whether a middleware of this kind depends on a service
