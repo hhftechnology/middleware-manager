@@ -119,8 +119,12 @@ type ConfigProxy struct {
 	// a slow build cannot put back a configuration a change has replaced.
 	generation      uint64
 	cacheGeneration uint64
-	started         uint64
-	published       uint64
+	// cacheBase is the cached build's base before its merge, so that while
+	// the upstream cannot be read, the build can be merged again once a
+	// Traefik read it left a middleware out on stops counting.
+	cacheBase *baseCopy
+	started   uint64
+	published uint64
 	// warnings are the overrides the last merge left out, kept with the
 	// cache they describe.
 	warnings []ProxyWarning
@@ -269,32 +273,31 @@ func (cp *ConfigProxy) buildConfig(ctx context.Context, reuse *baseCopy) (config
 		config, owned, err = cp.baseConfig(ctx)
 	}
 	var baseErr error
+	// base is the base as it is before the merge changes it, kept in case
+	// the build has to be made again and with the build once it is cached.
+	var base *baseCopy
 	if err != nil {
 		baseErr = fmt.Errorf("failed to build the base configuration: %w", err)
 		cp.cacheMutex.RLock()
 		var lastGood *ProxiedTraefikConfig
+		var kept *baseCopy
 		if cp.generation == generation && cp.cacheGeneration == generation {
-			lastGood = cp.cache
+			lastGood, kept = cp.cache, cp.cacheBase
 		}
 		cp.cacheMutex.RUnlock()
 		// The last good build left a router's own middleware out on a
-		// Traefik read that no longer counts. Pangolin's last answer is
-		// merged again, so those routers get their own copies back and
-		// nothing else changes.
-		rebuilt := (*ProxiedTraefikConfig)(nil)
-		if lastGood.omissionsExpired(cp.clock()) && len(lastGood.upstream) > 0 {
-			rebuilt, _ = cp.decodePangolinConfig(lastGood.upstream)
+		// Traefik read that no longer counts. Its base, Pangolin's last
+		// answer or Traefik's last router read, is merged again, so those
+		// routers get their own copies back and nothing else changes.
+		if lastGood.omissionsExpired(cp.clock()) && kept != nil {
+			if rebuilt, rebuiltOwned, err := cp.restoreBase(kept); err == nil {
+				config, owned, base = rebuilt, rebuiltOwned, kept
+			}
 		}
-		if rebuilt == nil {
+		if base == nil {
 			return lastGood, lastGood != nil, baseErr
 		}
-		config, owned = rebuilt, nil
-	}
-
-	// Keep the base as it is before the merge changes it, in case the build
-	// has to be made again.
-	var base *baseCopy
-	if !retried && baseErr == nil {
+	} else {
 		base = copyBase(config, owned, generation)
 	}
 
@@ -332,7 +335,7 @@ func (cp *ConfigProxy) buildConfig(ctx context.Context, reuse *baseCopy) (config
 	// A middleware this build left out rests on a Traefik read that has
 	// stopped counting while it was built: build it once more, so the answer
 	// does not leave it out on a read that no longer counts.
-	if base != nil && config.omissionsExpired(cp.clock()) {
+	if !retried && baseErr == nil && base != nil && config.omissionsExpired(cp.clock()) {
 		cp.notices.EndPass()
 		return cp.buildConfig(ctx, base)
 	}
@@ -355,6 +358,7 @@ func (cp *ConfigProxy) buildConfig(ctx context.Context, reuse *baseCopy) (config
 		return nil, false, errors.New("configuration changed during the build; retry the poll")
 	}
 	cp.cache = config
+	cp.cacheBase = base
 	cp.cacheGeneration = generation
 	cp.cacheExpiry = cp.clock().Add(cp.cacheDuration)
 	if !config.omitUntil.IsZero() && config.omitUntil.Before(cp.cacheExpiry) {
