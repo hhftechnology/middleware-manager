@@ -92,4 +92,9 @@ func TestARepeatRefusalSaysWhenTheEntryPointsWereRead(t *testing.T) {
 	if body := rec.Body.String(); !strings.Contains(body, "as last read") || !strings.Contains(body, "try again") {
 		t.Errorf("the refusal does not say it goes by the last read: %s", body)
 	}
+	// The read interval is CHECK_INTERVAL_SECONDS, which can be set, so the
+	// refusal names no fixed time.
+	if body := rec.Body.String(); strings.Contains(body, "seconds") {
+		t.Errorf("the refusal names a fixed read interval: %s", body)
+	}
 }
