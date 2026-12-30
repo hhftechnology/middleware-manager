@@ -8,7 +8,7 @@ import { resourcesApi, type Resource } from '@/api/resources'
 import { middlewarePath } from '@/app/routes'
 import { ChangeError } from '@/components/ChangeError'
 import { AppLink } from '@/components/RouterLinks'
-import { FieldRow } from '@/components/FieldRow'
+import { InlineFields } from '@/components/InlineFields'
 import { Button } from '@/design-system/components/Button'
 import { ContentBlock } from '@/design-system/components/ContentBlock'
 import { Field } from '@/design-system/components/Field'
@@ -17,6 +17,7 @@ import { NumberInput } from '@/design-system/components/NumberInput'
 import { Select } from '@/design-system/components/Select'
 import { Table, type TableColumn } from '@/design-system/components/Table'
 import { parseAttached, type AttachedMiddleware } from '@/lib/chain'
+import { width } from '@/lib/widths'
 
 import { useChange } from '../shared/useChange'
 
@@ -86,6 +87,7 @@ export function AttachedMiddlewares({ resource }: { resource: Resource }) {
 function AddMiddleware({ resource, attachedIds }: { resource: Resource; attachedIds: string[] }) {
   const middlewares = useQuery({ queryKey: keys.middlewares.all, queryFn: middlewaresApi.list })
   const [choice, setChoice] = useState<string | null>(null)
+  const [missing, setMissing] = useState(false)
   const [priority, setPriority] = useState<number | null>(DEFAULT_PRIORITY)
   const add = useChange(
     (args: { id: string; name: string; priority: number }) =>
@@ -98,7 +100,10 @@ function AddMiddleware({ resource, attachedIds }: { resource: Resource; attached
 
   const submit = () => {
     const picked = available.find((middleware) => middleware.id === choice)
-    if (!picked) return
+    if (!picked) {
+      setMissing(true)
+      return
+    }
     add.mutate(
       { id: picked.id, name: picked.name, priority: priority ?? DEFAULT_PRIORITY },
       { onSuccess: () => setChoice(null) },
@@ -114,13 +119,27 @@ function AddMiddleware({ resource, attachedIds }: { resource: Resource; attached
       }}
     >
       <ChangeError error={add.error} />
-      <FieldRow>
-        <Field name="middleware" label="Middleware" nativeLabel={false}>
+      <InlineFields
+        action={
+          <Button type="submit" appearance="secondary" disabled={add.isPending}>
+            Add middleware
+          </Button>
+        }
+      >
+        <Field
+          name="middleware"
+          label="Middleware"
+          nativeLabel={false}
+          error={missing ? 'Choose a middleware to add.' : undefined}
+        >
           <Select
+            className={width.name}
             placeholder="Choose a middleware"
             value={choice}
-            onValueChange={(value) => setChoice(typeof value === 'string' ? value : null)}
-            required
+            onValueChange={(value) => {
+              setChoice(typeof value === 'string' ? value : null)
+              setMissing(false)
+            }}
           >
             {available.map((middleware) => (
               <Select.Item key={middleware.id} value={middleware.id}>
@@ -130,14 +149,15 @@ function AddMiddleware({ resource, attachedIds }: { resource: Resource; attached
           </Select>
         </Field>
         <Field name="priority" label="Priority" description="Higher runs first.">
-          <NumberInput min={1} max={1000} value={priority} onValueChange={(value) => setPriority(value)} />
+          <NumberInput
+            className={width.number}
+            min={1}
+            max={1000}
+            value={priority}
+            onValueChange={(value) => setPriority(value)}
+          />
         </Field>
-      </FieldRow>
-      <Form.Actions>
-        <Button type="submit" disabled={add.isPending || choice === null}>
-          Add middleware
-        </Button>
-      </Form.Actions>
+      </InlineFields>
     </Form>
   )
 }

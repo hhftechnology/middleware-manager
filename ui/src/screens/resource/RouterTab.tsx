@@ -4,6 +4,7 @@ import { Route } from 'lucide-react'
 import { keys } from '@/api/keys'
 import { resourcesApi, type Resource } from '@/api/resources'
 import { ChangeError } from '@/components/ChangeError'
+import { InlineFields } from '@/components/InlineFields'
 import { FactList } from '@/components/FactList'
 import { Button } from '@/design-system/components/Button'
 import { ContentBlock } from '@/design-system/components/ContentBlock'
@@ -11,6 +12,7 @@ import { Field } from '@/design-system/components/Field'
 import { Form } from '@/design-system/components/Form'
 import { NumberInput } from '@/design-system/components/NumberInput'
 import { splitList } from '@/lib/lists'
+import { width } from '@/lib/widths'
 
 import { useChange } from '../shared/useChange'
 import { HeadersBlock } from './HeadersBlock'
@@ -73,18 +75,28 @@ function PriorityForm({ resource, locked }: FormProps) {
       }}
     >
       <ChangeError error={save.error} />
-      <Field
-        name="router-priority"
-        label="Router priority"
-        description="When two routers match a request, the higher number wins."
+      <InlineFields
+        action={
+          <Button type="submit" appearance="secondary" disabled={locked || save.isPending || value === null}>
+            Save priority
+          </Button>
+        }
       >
-        <NumberInput min={1} value={value} onValueChange={(next) => setValue(next)} disabled={locked} required />
-      </Field>
-      <Form.Actions>
-        <Button type="submit" appearance="secondary" disabled={locked || save.isPending || value === null}>
-          Save priority
-        </Button>
-      </Form.Actions>
+        <Field
+          name="router-priority"
+          label="Router priority"
+          description="When two routers match a request, the higher number wins."
+        >
+          <NumberInput
+            className={width.number}
+            min={1}
+            value={value}
+            onValueChange={(next) => setValue(next)}
+            disabled={locked}
+            required
+          />
+        </Field>
+      </InlineFields>
     </Form>
   )
 }

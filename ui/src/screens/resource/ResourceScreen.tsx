@@ -43,6 +43,7 @@ export function ResourceScreen() {
   return (
     <Screen
       title={name}
+      layout="column"
       trail={
         <Breadcrumbs>
           <Crumb to="/resources">Resources</Crumb>

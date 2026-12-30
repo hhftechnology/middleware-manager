@@ -6,7 +6,7 @@ import { keys } from '@/api/keys'
 import { resourcesApi, type ExternalMiddleware, type Resource } from '@/api/resources'
 import { traefikApi } from '@/api/traefik'
 import { ChangeError } from '@/components/ChangeError'
-import { FieldRow } from '@/components/FieldRow'
+import { InlineFields } from '@/components/InlineFields'
 import { QueryState } from '@/components/QueryState'
 import { Button } from '@/design-system/components/Button'
 import { ContentBlock } from '@/design-system/components/ContentBlock'
@@ -17,6 +17,7 @@ import { Select } from '@/design-system/components/Select'
 import { Table, type TableColumn } from '@/design-system/components/Table'
 import { Text } from '@/design-system/components/Text'
 import { providerOf } from '@/lib/traefikNames'
+import { width } from '@/lib/widths'
 
 import { useChange } from '../shared/useChange'
 import { DEFAULT_PRIORITY } from './AttachedMiddlewares'
@@ -85,6 +86,7 @@ export function ExternalMiddlewares({ resource }: { resource: Resource }) {
 function AddExternal({ resource, taken }: { resource: Resource; taken: string[] }) {
   const live = useQuery({ queryKey: keys.traefik.part('middlewares'), queryFn: traefikApi.middlewares })
   const [choice, setChoice] = useState<string | null>(null)
+  const [missing, setMissing] = useState(false)
   const [priority, setPriority] = useState<number | null>(DEFAULT_PRIORITY)
   const add = useChange(
     (args: { name: string; priority: number }) =>
@@ -111,23 +113,37 @@ function AddExternal({ resource, taken }: { resource: Resource; taken: string[] 
             aria-label="Add a middleware from another provider"
             onSubmit={(event) => {
               event.preventDefault()
-              if (!choice) return
+              if (!choice) {
+                setMissing(true)
+                return
+              }
               const next = { name: choice, priority: priority ?? DEFAULT_PRIORITY }
               add.mutate(next, { onSuccess: () => setChoice(null) })
             }}
           >
             <ChangeError error={add.error} />
-            <FieldRow>
+            <InlineFields
+              action={
+                <Button type="submit" appearance="secondary" disabled={add.isPending}>
+                  Add middleware
+                </Button>
+              }
+            >
               <Field
                 name="external"
                 label="Traefik middleware"
-                description="Only middlewares Traefik has loaded are listed, so the name is always one it can find."
+                description="Only ones Traefik has loaded are listed."
                 nativeLabel={false}
+                error={missing ? 'Choose a middleware to add.' : undefined}
               >
                 <Select
+                  className={width.name}
                   placeholder="Choose a middleware"
                   value={choice}
-                  onValueChange={(value) => setChoice(typeof value === 'string' ? value : null)}
+                  onValueChange={(value) => {
+                    setChoice(typeof value === 'string' ? value : null)
+                    setMissing(false)
+                  }}
                 >
                   {names.map((name) => (
                     <Select.Item key={name} value={name}>
@@ -137,14 +153,15 @@ function AddExternal({ resource, taken }: { resource: Resource; taken: string[] 
                 </Select>
               </Field>
               <Field name="external-priority" label="Priority" description="Higher runs first.">
-                <NumberInput min={1} max={1000} value={priority} onValueChange={(value) => setPriority(value)} />
+                <NumberInput
+                  className={width.number}
+                  min={1}
+                  max={1000}
+                  value={priority}
+                  onValueChange={(value) => setPriority(value)}
+                />
               </Field>
-            </FieldRow>
-            <Form.Actions>
-              <Button type="submit" disabled={add.isPending || choice === null}>
-                Add middleware
-              </Button>
-            </Form.Actions>
+            </InlineFields>
           </Form>
         )
       }}
