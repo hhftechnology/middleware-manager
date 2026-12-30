@@ -1,6 +1,9 @@
 package api
 
-import "net/http"
+import (
+	"net/http"
+	"strings"
+)
 
 // freshConfig ends the cached Traefik configuration after every change the
 // API takes, so the change reaches Traefik on its next poll rather than one
@@ -23,16 +26,24 @@ func freshConfig(endCache func()) middleware {
 }
 
 // changes reports whether a request can alter what Traefik is handed: any
-// API request that is not a read, nor a preview (?dry_run=true), which rolls
-// its change back. Ending the cache drops the last good build that a poll
-// falls back on while the upstream cannot be read, so a preview leaves it.
+// API request that is not a read, nor a browser gateway preview
+// (?dry_run=true), which rolls its change back. Ending the cache drops the
+// last good build that a poll falls back on while the upstream cannot be
+// read, so a preview leaves it. Other routes take their change whatever the
+// query says, so dry_run on them still ends the cache.
 func changes(r *http.Request) bool {
 	switch r.Method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
 		return false
 	}
-	if r.URL.Query().Get("dry_run") == "true" {
+	if gatewayPreview(r) {
 		return false
 	}
 	return isAPIPath(r.URL.Path)
+}
+
+// gatewayPreview reports whether a request is a preview on the browser
+// gateway routes, the only ones that roll a change back on ?dry_run=true.
+func gatewayPreview(r *http.Request) bool {
+	return strings.HasPrefix(r.URL.Path, "/api/browser-gateways/") && r.URL.Query().Get("dry_run") == "true"
 }
