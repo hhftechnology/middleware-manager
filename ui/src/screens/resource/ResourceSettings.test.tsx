@@ -174,8 +174,8 @@ describe('Resource security', () => {
 
   it("locks the TLS rows before anything is tried when Pangolin's own mutual TLS covers the resource", async () => {
     renderApp(PATH, { ...readyMTLS, ...coveredByPangolin })
-    const reasons = await screen.findAllByText(/Pangolin's own mutual TLS covers this resource/)
-    expect(reasons).toHaveLength(2)
+    expect(await screen.findByText("Pangolin's own mutual TLS covers this resource")).toBeInTheDocument()
+    expect(screen.getAllByText('Pangolin sets this for the resource.')).toHaveLength(2)
     expect(screen.queryByRole('button', { name: 'Turn on Mutual TLS' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Turn on TLS hardening' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Turn on Secure headers' })).toBeInTheDocument()
@@ -188,7 +188,7 @@ describe('Resource security', () => {
       'GET /api/resources/app1-router': { body: makeResource({ mtls_enabled: true }) },
       'PUT /api/resources/app1-router/config/mtls': { body: {} },
     })
-    expect(await screen.findByText(/so this setting is not applied/)).toBeInTheDocument()
+    expect(await screen.findByText('Not applied while Pangolin covers the resource.')).toBeInTheDocument()
     expect(screen.queryByRole('form', { name: 'Certificate rules' })).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Turn off Mutual TLS' }))
     expect(await screen.findByText('Mutual TLS turned off')).toBeInTheDocument()

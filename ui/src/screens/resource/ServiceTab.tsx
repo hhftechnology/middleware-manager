@@ -7,6 +7,7 @@ import { servicePath } from '@/app/routes'
 import type { Resource } from '@/api/resources'
 import { servicesApi } from '@/api/services'
 import { ChangeError } from '@/components/ChangeError'
+import { InlineFields } from '@/components/InlineFields'
 import { QueryState } from '@/components/QueryState'
 import { AppLink } from '@/components/RouterLinks'
 import { Button } from '@/design-system/components/Button'
@@ -16,6 +17,7 @@ import { Form } from '@/design-system/components/Form'
 import { Select } from '@/design-system/components/Select'
 import { Text } from '@/design-system/components/Text'
 import { serviceTypeLabel } from '@/lib/serviceTypes'
+import { width } from '@/lib/widths'
 
 import { useChange } from '../shared/useChange'
 
@@ -80,6 +82,7 @@ export function ServiceTab({ resource }: { resource: Resource }) {
 function ChooseService({ resourceId, currentId }: { resourceId: string; currentId: string | null }) {
   const services = useQuery({ queryKey: keys.services.all, queryFn: servicesApi.list })
   const [choice, setChoice] = useState<string | null>(null)
+  const [missing, setMissing] = useState(false)
   const assign = useChange((args: { id: string; name: string }) => servicesApi.assign(resourceId, args.id), {
     invalidate: [keys.resources.service(resourceId), keys.resources.all],
     success: (args) => `Traffic now goes to ${args.name}`,
@@ -100,28 +103,44 @@ function ChooseService({ resourceId, currentId }: { resourceId: string; currentI
       onSubmit={(event) => {
         event.preventDefault()
         const picked = options.find((service) => service.id === choice)
-        if (picked) assign.mutate({ id: picked.id, name: picked.name }, { onSuccess: () => setChoice(null) })
+        if (!picked) {
+          setMissing(true)
+          return
+        }
+        assign.mutate({ id: picked.id, name: picked.name }, { onSuccess: () => setChoice(null) })
       }}
     >
       <ChangeError error={assign.error} />
-      <Field name="service" label="Use another service" nativeLabel={false}>
-        <Select
-          placeholder="Choose a service"
-          value={choice}
-          onValueChange={(value) => setChoice(typeof value === 'string' ? value : null)}
+      <InlineFields
+        action={
+          <Button type="submit" appearance="secondary" disabled={assign.isPending}>
+            Use this service
+          </Button>
+        }
+      >
+        <Field
+          name="service"
+          label="Use another service"
+          nativeLabel={false}
+          error={missing ? 'Choose a service to use.' : undefined}
         >
-          {options.map((service) => (
-            <Select.Item key={service.id} value={service.id}>
-              {service.name}
-            </Select.Item>
-          ))}
-        </Select>
-      </Field>
-      <Form.Actions>
-        <Button type="submit" disabled={assign.isPending || choice === null}>
-          Use this service
-        </Button>
-      </Form.Actions>
+          <Select
+            className={width.name}
+            placeholder="Choose a service"
+            value={choice}
+            onValueChange={(value) => {
+              setChoice(typeof value === 'string' ? value : null)
+              setMissing(false)
+            }}
+          >
+            {options.map((service) => (
+              <Select.Item key={service.id} value={service.id}>
+                {service.name}
+              </Select.Item>
+            ))}
+          </Select>
+        </Field>
+      </InlineFields>
     </Form>
   )
 }
