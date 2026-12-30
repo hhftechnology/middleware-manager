@@ -41,7 +41,7 @@ function About() {
 export function SettingsScreen() {
   const sources = useQuery({ queryKey: keys.datasource.all, queryFn: datasourceApi.list })
   return (
-    <Screen title="Settings">
+    <Screen title="Settings" layout="column">
       <QueryState query={sources} label="the data sources" rows={4}>
         {(data) =>
           Object.entries(data.sources)
