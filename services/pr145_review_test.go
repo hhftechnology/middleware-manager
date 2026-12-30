@@ -267,6 +267,24 @@ func omissionSetup(t *testing.T, fail *atomic.Bool) *ConfigProxy {
 // countedOmissionSetup is omissionSetup, counting Pangolin's requests in hits.
 func countedOmissionSetup(t *testing.T, fail *atomic.Bool, hits *atomic.Int32) *ConfigProxy {
 	t.Helper()
+	return omissionSetupServing(t, func(w http.ResponseWriter, _ *http.Request) {
+		hits.Add(1)
+		if fail.Load() {
+			http.Error(w, "down", http.StatusBadGateway)
+			return
+		}
+		_, _ = w.Write([]byte(omissionAnswer))
+	})
+}
+
+// omissionAnswer is Pangolin's answer with router-1, the router res-1 owns.
+const omissionAnswer = `{"http":{"routers":{"router-1":{"rule":"Host(` + "`app.example.com`" + `)","service":"app-svc","entryPoints":["websecure"]}},
+	"services":{"app-svc":{"loadBalancer":{"servers":[{"url":"http://10.0.0.1"}]}}}}}`
+
+// omissionSetupServing is a proxy whose res-1 has crowdsec@file of its own,
+// with Pangolin answered by serve.
+func omissionSetupServing(t *testing.T, serve http.HandlerFunc) *ConfigProxy {
+	t.Helper()
 	db := newTestDB(t)
 	for _, statement := range []string{
 		`INSERT INTO resources (id, pangolin_router_id, host, service_id, org_id, site_id, status, entrypoints)
@@ -277,15 +295,7 @@ func countedOmissionSetup(t *testing.T, fail *atomic.Bool, hits *atomic.Int32) *
 			t.Fatal(err)
 		}
 	}
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		hits.Add(1)
-		if fail.Load() {
-			http.Error(w, "down", http.StatusBadGateway)
-			return
-		}
-		_, _ = w.Write([]byte(`{"http":{"routers":{"router-1":{"rule":"Host(` + "`app.example.com`" + `)","service":"app-svc","entryPoints":["websecure"]}},
-			"services":{"app-svc":{"loadBalancer":{"servers":[{"url":"http://10.0.0.1"}]}}}}}`))
-	}))
+	server := httptest.NewServer(serve)
 	t.Cleanup(server.Close)
 	cp := newProxyAt(t, db, newTestConfigManager(t), server.URL)
 	cp.httpClient = server.Client()
