@@ -35,6 +35,9 @@ type PluginHandler struct {
 	// and may build at the same time.
 	fetcherMu     sync.Mutex
 	pluginFetcher *services.PluginFetcher
+	// fetcherFor is the data source settings pluginFetcher was built from,
+	// so a change in Settings, to either source, builds it again.
+	fetcherFor fetcherSettings
 
 	// reads keeps a source that stays unreadable from writing the same
 	// warning each time the plugins screen is opened.
@@ -88,6 +91,7 @@ func NewPluginHandler(db *sql.DB, traefikStaticConfigPath string, configManager 
 		dsConfig, err := configManager.GetActiveDataSourceConfig()
 		if err == nil && dsConfig.Type == models.TraefikAPI {
 			handler.pluginFetcher = services.NewPluginFetcher(dsConfig)
+			handler.fetcherFor = fetcherSettings{active: dsConfig}
 		}
 	}
 
@@ -105,13 +109,43 @@ func (h *PluginHandler) RefreshPluginFetcher() error {
 		return fmt.Errorf("failed to get data source config: %w", err)
 	}
 
-	// Either source can report plugins: Traefik from its API, Pangolin from
-	// the configuration it serves.
-	fetcher := services.NewPluginFetcher(dsConfig)
+	settings := h.fetcherSettings(dsConfig)
 	h.fetcherMu.Lock()
-	h.pluginFetcher = fetcher
-	h.fetcherMu.Unlock()
+	defer h.fetcherMu.Unlock()
+	h.pluginFetcher = newFetcherFor(settings)
+	h.fetcherFor = settings
 	return nil
+}
+
+// fetcherSettings is what a plugin fetcher is built from: the active data
+// source and, with Pangolin active, the Traefik source read beside it.
+type fetcherSettings struct {
+	active  models.DataSourceConfig
+	runtime models.DataSourceConfig
+}
+
+// fetcherSettings reads the Traefik source to use beside an active Pangolin.
+func (h *PluginHandler) fetcherSettings(active models.DataSourceConfig) fetcherSettings {
+	settings := fetcherSettings{active: active}
+	if active.Type == models.PangolinAPI {
+		if traefik, ok := h.ConfigManager.GetDataSources()["traefik"]; ok && traefik.Type == models.TraefikAPI && traefik.URL != "" {
+			settings.runtime = traefik
+		}
+	}
+	return settings
+}
+
+// newFetcherFor builds the fetcher for settings. Either source can report
+// plugins: Traefik from its API, Pangolin from the configuration it serves.
+// Pangolin serves only its own middlewares; Traefik's API, where one is set,
+// also reports those from Traefik's other providers, such as a CrowdSec
+// middleware a file provider defines for an entry point.
+func newFetcherFor(settings fetcherSettings) *services.PluginFetcher {
+	fetcher := services.NewPluginFetcher(settings.active)
+	if settings.runtime.URL != "" {
+		fetcher.SetRuntime(services.NewPluginFetcher(settings.runtime))
+	}
+	return fetcher
 }
 
 // currentFetcher is the plugin fetcher in use, or nil when there is none.
@@ -119,6 +153,25 @@ func (h *PluginHandler) currentFetcher() *services.PluginFetcher {
 	h.fetcherMu.Lock()
 	defer h.fetcherMu.Unlock()
 	return h.pluginFetcher
+}
+
+// fetcherCurrent is whether there is a fetcher built from the data source
+// settings as they are now. A source changed in Settings since, such as a
+// Traefik address added after the first plugin list, needs a new one. With no
+// settings to compare, the fetcher there is kept.
+func (h *PluginHandler) fetcherCurrent() bool {
+	current := h.currentFetcher()
+	if current == nil || h.ConfigManager == nil {
+		return current != nil
+	}
+	active, err := h.ConfigManager.GetActiveDataSourceConfig()
+	if err != nil {
+		return true
+	}
+	want := h.fetcherSettings(active)
+	h.fetcherMu.Lock()
+	defer h.fetcherMu.Unlock()
+	return h.fetcherFor == want
 }
 
 // invalidateFetcher drops the fetcher's cached plugins after a change.
@@ -143,7 +196,7 @@ func (h *PluginHandler) GetPlugins(w http.ResponseWriter, r *http.Request) {
 // is none yet. Without one, the plugins come from the Traefik static
 // configuration alone.
 func (h *PluginHandler) ensureFetcher(ctx context.Context) {
-	if h.currentFetcher() != nil {
+	if h.fetcherCurrent() {
 		return
 	}
 	if err := h.RefreshPluginFetcher(); err != nil {
@@ -299,7 +352,9 @@ func (h *PluginHandler) mergeWithLocalConfig(apiPlugins []models.PluginResponse,
 					plugin.Version = version
 				}
 			}
-			if !reportsLoaded {
+			// Pangolin cannot say whether Traefik loaded a plugin, but
+			// Traefik's API, read beside it, can: what it reports stands.
+			if !reportsLoaded && (plugin.Status == "referenced" || plugin.Status == "") {
 				plugin.Status = "configured"
 			}
 			apiPlugins[i] = plugin

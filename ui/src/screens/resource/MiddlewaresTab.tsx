@@ -3,6 +3,8 @@ import { Banner } from '@/design-system/components/Banner'
 
 import { AttachedMiddlewares } from './AttachedMiddlewares'
 import { ExternalMiddlewares } from './ExternalMiddlewares'
+import { EntrypointMiddlewares, EntrypointProblems } from '../shared/Entrypoints'
+import { GatewayPanel } from './GatewayPanel'
 
 export function MiddlewaresTab({ resource }: { resource: Resource }) {
   return (
@@ -12,6 +14,9 @@ export function MiddlewaresTab({ resource }: { resource: Resource }) {
           Pangolin no longer publishes it, so nothing can be added until it is back.
         </Banner>
       ) : null}
+      <EntrypointProblems entrypoints={resource.entrypoints} />
+      <EntrypointMiddlewares entrypoints={resource.entrypoints} />
+      <GatewayPanel resource={resource} />
       <AttachedMiddlewares resource={resource} />
       <ExternalMiddlewares resource={resource} />
     </div>

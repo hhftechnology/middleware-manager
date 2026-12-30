@@ -3,6 +3,7 @@ package services
 import (
 	"fmt"
 	"sort"
+	"time"
 )
 
 // The TLS options this service declares. They carry this service's prefix so
@@ -20,6 +21,9 @@ const (
 	warnStandaloneTLS    = "standalone_tls_option"
 	warnNameInUse        = "name_in_use"
 	warnFileReference    = "file_provider_reference"
+	// A router came back from Pangolin and more than one stored resource
+	// with policies could be its own, so it is not served.
+	warnReturningHeld    = "returning_router_held"
 	objectKindMiddleware = "middleware"
 	objectKindService    = "service"
 	objectKindTLSOption  = "TLS option"
@@ -40,9 +44,19 @@ type mergeState struct {
 	// mistake.
 	refused  map[string]struct{}
 	warnings []ProxyWarning
+	// names maps a middleware this merge added to the name a person gave
+	// it, for notices.
+	names map[string]string
 	// pangolinMTLS names the resources whose router uses a TLS option of
 	// Pangolin's that asks for client certificates.
 	pangolinMTLS map[string]struct{}
+	// heldHosts names the hosts of routers this merge held back. Upstream
+	// they had those routers too, so finding a router for them by host
+	// would pick from fewer than Pangolin sent.
+	heldHosts map[string]struct{}
+	// omitUntil is when the earliest Traefik read this merge left a
+	// router's own middleware out on stops counting; zero if none.
+	omitUntil time.Time
 }
 
 // newMergeState records the names the upstream sent, before anything is
@@ -52,6 +66,7 @@ func newMergeState(config *ProxiedTraefikConfig) *mergeState {
 		upstream: map[string]map[string]struct{}{},
 		ours:     map[string]struct{}{},
 		refused:  map[string]struct{}{},
+		names:    map[string]string{},
 
 		pangolinMTLS: map[string]struct{}{},
 	}
@@ -107,10 +122,25 @@ func (s *mergeState) add(section map[string]interface{}, kind, name, resourceID 
 	return true
 }
 
+// isOurs reports whether this merge added the middleware name.
+func (s *mergeState) isOurs(name string) bool {
+	_, ours := s.ours[name]
+	return ours
+}
+
 // isRefused reports whether name was left out because the upstream owns it.
 func (s *mergeState) isRefused(name string) bool {
 	_, refused := s.refused[name]
 	return refused
+}
+
+// nameOf returns the name a person gave a middleware this merge added, in
+// quotes, or the object's own name when it has none.
+func (s *mergeState) nameOf(object string) string {
+	if name := s.names[object]; name != "" {
+		return fmt.Sprintf("%q", name)
+	}
+	return object
 }
 
 func (s *mergeState) warn(w ProxyWarning) {
@@ -274,4 +304,23 @@ func (cp *ConfigProxy) PangolinMTLSResources() []string {
 	cp.cacheMutex.RLock()
 	defer cp.cacheMutex.RUnlock()
 	return append([]string(nil), cp.pangolinMTLS...)
+}
+
+// holdHost records the host of a router this merge held back.
+func (s *mergeState) holdHost(host string) {
+	if host == "" {
+		return
+	}
+	if s.heldHosts == nil {
+		s.heldHosts = map[string]struct{}{}
+	}
+	s.heldHosts[host] = struct{}{}
+}
+
+// omitOn records that a router's own middleware was left out on a Traefik
+// read that counts until until.
+func (s *mergeState) omitOn(until time.Time) {
+	if s.omitUntil.IsZero() || until.Before(s.omitUntil) {
+		s.omitUntil = until
+	}
 }

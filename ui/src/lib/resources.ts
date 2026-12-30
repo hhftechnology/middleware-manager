@@ -1,6 +1,6 @@
 import type { Resource, ResourceStatusFilter } from '@/api/resources'
 
-import { parseAttached } from './chain'
+import { parseAttached, parseExternalAttached } from './chain'
 
 export const STATUS_FILTERS: readonly ResourceStatusFilter[] = ['active', 'disabled', 'all']
 
@@ -18,8 +18,9 @@ export function protections(resource: Resource): string[] {
   return out
 }
 
+/** How many middlewares a resource names: its own and those from other providers. */
 export function middlewareCount(resource: Resource): number {
-  return parseAttached(resource.middlewares).length
+  return parseAttached(resource.middlewares).length + parseExternalAttached(resource.external_middlewares).length
 }
 
 /** Case-insensitive match on the host and the Pangolin router id. */

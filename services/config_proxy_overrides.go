@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/hhftechnology/middleware-manager/internal/logging"
+	"github.com/hhftechnology/middleware-manager/models"
 	"github.com/hhftechnology/middleware-manager/util"
 )
 
@@ -37,7 +38,15 @@ func (cp *ConfigProxy) applyResourceOverrides(config *ProxiedTraefikConfig, stat
 			routerKey, router = cp.findRouterByPangolinID(config.HTTP.Routers, resource.PangolinRouterID)
 		}
 
-		// Fall back to host matching if no direct match found
+		// Fall back to host matching if no direct match found. A browser
+		// gateway's routers are named, never guessed: one that is gone
+		// (maintenance) has no stand-in. Nor does a host whose router was
+		// held back: upstream it had more routers than are left.
+		if routerKey == "" && !hostFallbackAllowed(state, resource) {
+			slog.Debug("the resource's router is not served, and it is not matched by host",
+				slog.String("resource", resource.ID), slog.String("router", resource.PangolinRouterID), slog.String("host", resource.Host))
+			continue
+		}
 		if routerKey == "" {
 			routerKey, router = cp.findMatchingRouter(config.HTTP.Routers, resource.Host)
 		}
@@ -98,6 +107,7 @@ func (cp *ConfigProxy) applyResourceOverrides(config *ProxiedTraefikConfig, stat
 			allAssigned = append(allAssigned, assignedMiddleware{Name: ext.Name, Priority: ext.Priority, External: true})
 		}
 		sortAssigned(allAssigned)
+		allAssigned = cp.dropEntrypointDuplicates(config, state, resource, routerKey, router, allAssigned)
 
 		// Add all assigned middlewares (internal by ID, external by name)
 		for _, entry := range allAssigned {
@@ -315,4 +325,93 @@ func sortAssigned(list []assignedMiddleware) {
 		}
 		return a.Name < b.Name
 	})
+}
+
+// dropEntrypointDuplicates leaves out a middleware the router's entry points
+// already add, because Traefik would run it twice. It does so only when
+// Traefik itself confirmed, in a recent read, that every entry point of the
+// router adds it and that it works: Traefik attaches entry point middlewares
+// per entry point, so leaving it out on a router that is also on another
+// entry point, or on what the static file alone says, would remove a
+// protection. Anything short of that keeps the middleware and warns. One of
+// the same kind is kept with a notice.
+func (cp *ConfigProxy) dropEntrypointDuplicates(config *ProxiedTraefikConfig, state *mergeState, resource *resourceData,
+	routerKey string, router map[string]interface{}, assigned []assignedMiddleware) []assignedMiddleware {
+	if cp.entrypoints == nil {
+		return assigned
+	}
+	snapshot := cp.entrypoints()
+	entrypoints := routerEntrypoints(router)
+	added := snapshot.Middlewares(entrypoints)
+	if len(entrypoints) == 0 {
+		added = snapshot.Middlewares(snapshot.names())
+	}
+	if len(added) == 0 {
+		return assigned
+	}
+	now := cp.clock()
+	kept := assigned[:0:0]
+	for _, entry := range assigned {
+		ref := QualifyRef(entry.Name, "http")
+		kind := snapshot.KindOf(ref)
+		if !entry.External {
+			if definition, ok := config.HTTP.Middlewares[entry.Name].(map[string]interface{}); ok {
+				kind = MiddlewareKind(definition)
+			}
+			if members := chainMembers(config.HTTP.Middlewares, snapshot, entry.Name); len(members) > 0 {
+				warnAboutEntrypointMiddlewaresInChain(state, resource.ID, routerKey, ref, members, added, func(member string) bool {
+					return snapshot.Coverage(entrypoints, member, now) == CoverageFull
+				})
+			}
+		}
+		warn := func(code, message string) {
+			state.warn(ProxyWarning{ResourceID: resource.ID, Router: routerKey, Middleware: ref, Code: code, Message: message})
+		}
+		switch snapshot.Coverage(entrypoints, ref, now) {
+		case CoverageFull:
+			state.omitOn(snapshot.ReadAt.Add(EntrypointFreshFor))
+			warn(EntrypointDuplicate, fmt.Sprintf("Every entry point of this router already adds %s, so it is not added to this router a second time.", ref))
+			continue
+		case CoveragePartial:
+			warn(EntrypointPartial, fmt.Sprintf("Only some entry points of this router add %s, so it stays on the router, "+
+				"where it also runs on the others. On the entry points that add it, it runs twice.", ref))
+		case CoverageUnconfirmed:
+			warn(EntrypointUnconfirmed, fmt.Sprintf("An entry point of this router is said to add %s, but Traefik has not confirmed "+
+				"just now that it does and that it works, so it stays on the router. If the entry point does add it, it runs twice.", ref))
+		}
+		for _, mw := range added {
+			if mw.Ref != ref && kind != "" && mw.Kind == kind {
+				warn(EntrypointSameKind, fmt.Sprintf("The entry point already adds %s, of the same kind as %s, so both run on this router. "+
+					"Remove one unless running both is what you want.", mw.Ref, ref))
+			}
+		}
+		kept = append(kept, entry)
+	}
+	return kept
+}
+
+// routerEntrypoints returns a router's entry points as strings.
+func routerEntrypoints(router map[string]interface{}) []string {
+	var out []string
+	switch list := router["entryPoints"].(type) {
+	case []interface{}:
+		for _, item := range list {
+			if name, ok := item.(string); ok {
+				out = append(out, name)
+			}
+		}
+	case []string:
+		out = append(out, list...)
+	}
+	return out
+}
+
+// hostFallbackAllowed reports whether a resource whose router is not in the
+// configuration may be matched to one by its host.
+func hostFallbackAllowed(state *mergeState, resource *resourceData) bool {
+	if _, gateway := models.ClassifyRouter(resource.SourceType, resource.PangolinRouterID); gateway {
+		return false
+	}
+	_, held := state.heldHosts[resource.Host]
+	return !held
 }

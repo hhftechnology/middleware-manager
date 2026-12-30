@@ -1,6 +1,9 @@
 package services
 
 import (
+	"encoding/json"
+	"strings"
+
 	"github.com/hhftechnology/middleware-manager/models"
 )
 
@@ -20,9 +23,32 @@ func (f *TraefikFetcher) decodeHTTPServices(data []byte) ([]models.TraefikServic
 
 // decodeHTTPMiddlewares decodes HTTP middleware response
 func (f *TraefikFetcher) decodeHTTPMiddlewares(data []byte) ([]models.TraefikMiddleware, error) {
-	return DecodeArrayOrMap[models.TraefikMiddleware](data, func(m *models.TraefikMiddleware, name string) {
+	decoded, err := DecodeArrayOrMap[apiMiddlewareShape](data, func(m *apiMiddlewareShape, name string) {
 		m.Name = name
 	})
+	if err != nil {
+		return nil, err
+	}
+	middlewares := make([]models.TraefikMiddleware, 0, len(decoded))
+	for _, mw := range decoded {
+		out := mw.TraefikMiddleware
+		out.IsPlugin = hasPluginSettings(mw.Plugin)
+		middlewares = append(middlewares, out)
+	}
+	return middlewares, nil
+}
+
+// apiMiddlewareShape is a middleware as Traefik's API reports it, with its
+// plugin settings left undecoded: only whether there are any is kept.
+type apiMiddlewareShape struct {
+	models.TraefikMiddleware
+	Plugin json.RawMessage `json:"plugin,omitempty"`
+}
+
+// hasPluginSettings is whether Traefik reported a plugin object.
+func hasPluginSettings(raw json.RawMessage) bool {
+	trimmed := strings.TrimSpace(string(raw))
+	return trimmed != "" && trimmed != "null" && trimmed != "{}"
 }
 
 // decodeTCPRouters decodes TCP router response

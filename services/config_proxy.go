@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"reflect"
@@ -32,6 +33,16 @@ type ProxiedTraefikConfig struct {
 	// Pangolin's own bytes rather than a re-encoding of them.
 	upstream []byte
 	verbatim []byte
+	// omitUntil is when the earliest Traefik read this build left a
+	// router's own middleware out on stops counting; zero if it left none
+	// out. Neither the cache nor the last good build outlives it.
+	omitUntil time.Time
+}
+
+// omissionsExpired reports whether a middleware this build left out rests on
+// a Traefik read that no longer counts.
+func (c *ProxiedTraefikConfig) omissionsExpired(now time.Time) bool {
+	return c != nil && !c.omitUntil.IsZero() && !now.Before(c.omitUntil)
 }
 
 // Verbatim returns the upstream's own bytes when this configuration is the
@@ -93,6 +104,9 @@ type ConfigProxy struct {
 	// fileConfig is true when the file writer also declares this service's
 	// middlewares on Traefik's file provider, so "<name>@file" resolves.
 	fileConfig bool
+	// entrypoints, when set, says which middlewares Traefik's entry points
+	// already add, so a router is not served a second copy of one.
+	entrypoints func() *EntrypointSnapshot
 
 	// Caching
 	cache         *ProxiedTraefikConfig
@@ -105,14 +119,29 @@ type ConfigProxy struct {
 	// a slow build cannot put back a configuration a change has replaced.
 	generation      uint64
 	cacheGeneration uint64
-	started         uint64
-	published       uint64
+	// cacheBase is the cached build's base before its merge, so that while
+	// the upstream cannot be read, the build can be merged again once a
+	// Traefik read it left a middleware out on stops counting.
+	cacheBase *baseCopy
+	// coverage counts changes to what Traefik's entry points are read to
+	// add, and cacheCoverage is the count the cached build was merged under.
+	// Such a change ends the cache like an invalidation, but leaves the
+	// cached build and its base standing for the source and settings, so
+	// while the upstream cannot be read they are merged again against it.
+	coverage      uint64
+	cacheCoverage uint64
+	started       uint64
+	published     uint64
 	// warnings are the overrides the last merge left out, kept with the
 	// cache they describe.
 	warnings []ProxyWarning
 	// pangolinMTLS names the resources the last merge found under
 	// Pangolin's own mutual TLS, kept with the cache like warnings.
 	pangolinMTLS []string
+
+	// now, when set by a test, is the proxy's clock: it decides what the
+	// cache still covers and whether a Traefik read still counts.
+	now func() time.Time
 
 	// notices and builds keep a problem that every build runs into from
 	// being written to the log on every Traefik poll.
@@ -168,9 +197,71 @@ func (cp *ConfigProxy) GetMergedConfig(ctx context.Context) (*ProxiedTraefikConf
 // a new one otherwise. When the upstream cannot be fetched it returns the last
 // configuration built, if there is one, with stale set and the error.
 func (cp *ConfigProxy) mergedConfig(ctx context.Context) (config *ProxiedTraefikConfig, stale bool, err error) {
+	return cp.buildConfig(ctx, nil)
+}
+
+// baseCopy is a build's base configuration as it was before the merge, kept
+// so the build can be made again from it without asking the upstream twice.
+// generation is the one it was read under: once the cache is invalidated, as
+// when the data source changes, it no longer counts.
+type baseCopy struct {
+	raw        []byte
+	pangolin   bool
+	owned      map[string]string
+	generation uint64
+}
+
+// copyBase keeps the base configuration of a build. Pangolin's own bytes are
+// already kept with it; a standalone base is encoded, with which router each
+// resource owns.
+func copyBase(config *ProxiedTraefikConfig, owned map[string]string, generation uint64) *baseCopy {
+	if owned == nil && len(config.upstream) > 0 {
+		return &baseCopy{raw: config.upstream, pangolin: true, generation: generation}
+	}
+	raw, err := json.Marshal(config)
+	if err != nil {
+		return nil
+	}
+	return &baseCopy{raw: raw, owned: maps.Clone(owned), generation: generation}
+}
+
+// restoreBase decodes a kept base configuration afresh.
+func (cp *ConfigProxy) restoreBase(base *baseCopy) (*ProxiedTraefikConfig, map[string]string, error) {
+	if base.pangolin {
+		config, err := cp.decodePangolinConfig(base.raw)
+		return config, nil, err
+	}
+	var config ProxiedTraefikConfig
+	if err := json.Unmarshal(base.raw, &config); err != nil {
+		return nil, nil, fmt.Errorf("failed to decode the kept base configuration: %w", err)
+	}
+	cp.initializeConfigMaps(&config)
+	return &config, maps.Clone(base.owned), nil
+}
+
+// clock is the time the proxy goes by.
+func (cp *ConfigProxy) clock() time.Time {
+	if cp.now != nil {
+		return cp.now()
+	}
+	return time.Now()
+}
+
+// afterMerge, when set by a test, runs once a build has merged and before it
+// is published, where the time a Traefik read counts for can run out.
+var afterMerge func()
+
+// buildConfig is mergedConfig. reuse, when set, is the base of the build
+// before this one, which left a middleware out on a Traefik read that stopped
+// counting before it could be published: this build is made again from that
+// base, without asking the upstream a second time, unless the cache was
+// invalidated since that base was read: then it is read again from the source
+// configured now.
+func (cp *ConfigProxy) buildConfig(ctx context.Context, reuse *baseCopy) (config *ProxiedTraefikConfig, stale bool, err error) {
+	retried := reuse != nil
 	// Try to use cached config
 	cp.cacheMutex.RLock()
-	if cp.cache != nil && time.Now().Before(cp.cacheExpiry) {
+	if cp.cache != nil && cp.clock().Before(cp.cacheExpiry) {
 		defer cp.cacheMutex.RUnlock()
 		return cp.cache, false, nil
 	}
@@ -178,19 +269,51 @@ func (cp *ConfigProxy) mergedConfig(ctx context.Context) (config *ProxiedTraefik
 
 	cp.cacheMutex.Lock()
 	cp.started++
-	build, generation := cp.started, cp.generation
+	build, generation, coverage := cp.started, cp.generation, cp.coverage
 	cp.cacheMutex.Unlock()
 
 	// Build the base config OUTSIDE the lock to avoid blocking readers
-	config, owned, err := cp.baseConfig(ctx)
+	var owned map[string]string
+	if retried && reuse.generation == generation {
+		config, owned, err = cp.restoreBase(reuse)
+	} else {
+		config, owned, err = cp.baseConfig(ctx)
+	}
+	var baseErr error
+	// base is the base as it is before the merge changes it, kept in case
+	// the build has to be made again and with the build once it is cached.
+	var base *baseCopy
 	if err != nil {
+		baseErr = fmt.Errorf("failed to build the base configuration: %w", err)
 		cp.cacheMutex.RLock()
 		var lastGood *ProxiedTraefikConfig
+		var kept *baseCopy
+		var mergedUnder uint64
 		if cp.generation == generation && cp.cacheGeneration == generation {
-			lastGood = cp.cache
+			lastGood, kept, mergedUnder = cp.cache, cp.cacheBase, cp.cacheCoverage
 		}
+		// What the entry points add may have been read again during the
+		// failed fetch: the fallback, and its publication, go by the
+		// reading counted now.
+		coverage = cp.coverage
 		cp.cacheMutex.RUnlock()
-		return lastGood, lastGood != nil, fmt.Errorf("failed to build the base configuration: %w", err)
+		// The last good build left a router's own middleware out on a
+		// Traefik read that no longer counts, or was merged before what the
+		// entry points add was read again, as when Traefik's API stops
+		// answering. Its base, Pangolin's last answer or Traefik's last
+		// router read, is merged again against what is read now, so those
+		// routers get their own copies back and nothing else changes.
+		remerge := mergedUnder != coverage || lastGood.omissionsExpired(cp.clock())
+		if lastGood != nil && remerge && kept != nil {
+			if rebuilt, rebuiltOwned, err := cp.restoreBase(kept); err == nil {
+				config, owned, base = rebuilt, rebuiltOwned, kept
+			}
+		}
+		if base == nil {
+			return lastGood, lastGood != nil, baseErr
+		}
+	} else {
+		base = copyBase(config, owned, generation)
 	}
 
 	// Merge MW-manager additions (no lock needed, operates on local config)
@@ -221,12 +344,26 @@ func (cp *ConfigProxy) mergedConfig(ctx context.Context) (config *ProxiedTraefik
 		config.verbatim = config.upstream
 	}
 
+	if afterMerge != nil {
+		afterMerge()
+	}
+	// A middleware this build left out rests on a Traefik read that has
+	// stopped counting while it was built: build it once more, so the answer
+	// does not leave it out on a read that no longer counts.
+	if !retried && baseErr == nil && base != nil && config.omissionsExpired(cp.clock()) {
+		cp.notices.EndPass()
+		return cp.buildConfig(ctx, base)
+	}
+
 	// A response is itself a publication: Traefik can apply it even if we
-	// never cache it. Do not answer with a superseded policy generation.
+	// never cache it. Do not answer with a superseded policy generation, nor
+	// with a middleware left out on a Traefik read that has stopped counting,
+	// as one made again can be: it is made once only.
 	cp.cacheMutex.Lock()
-	if build <= cp.published || generation != cp.generation {
+	if build <= cp.published || generation != cp.generation || coverage != cp.coverage ||
+		config.omissionsExpired(cp.clock()) {
 		var replacement *ProxiedTraefikConfig
-		if cp.cacheGeneration == cp.generation && time.Now().Before(cp.cacheExpiry) {
+		if cp.cacheGeneration == cp.generation && cp.clock().Before(cp.cacheExpiry) {
 			replacement = cp.cache
 		}
 		cp.cacheMutex.Unlock()
@@ -237,8 +374,13 @@ func (cp *ConfigProxy) mergedConfig(ctx context.Context) (config *ProxiedTraefik
 		return nil, false, errors.New("configuration changed during the build; retry the poll")
 	}
 	cp.cache = config
+	cp.cacheBase = base
 	cp.cacheGeneration = generation
-	cp.cacheExpiry = time.Now().Add(cp.cacheDuration)
+	cp.cacheCoverage = coverage
+	cp.cacheExpiry = cp.clock().Add(cp.cacheDuration)
+	if !config.omitUntil.IsZero() && config.omitUntil.Before(cp.cacheExpiry) {
+		cp.cacheExpiry = config.omitUntil
+	}
 	cp.published = build
 	changed := !reflect.DeepEqual(cp.warnings, warnings)
 	cp.warnings = warnings
@@ -253,7 +395,22 @@ func (cp *ConfigProxy) mergedConfig(ctx context.Context) (config *ProxiedTraefik
 		}
 	}
 
+	if baseErr != nil {
+		return config, true, baseErr
+	}
 	return config, false, nil
+}
+
+// CoverageChanged ends the cache because what Traefik's entry points are read
+// to add has changed. Unlike InvalidateCache it does not drop the cached
+// build as the last good one: the source and settings it was built from
+// still hold, and while the upstream cannot be read it is merged again
+// against what is read now.
+func (cp *ConfigProxy) CoverageChanged() {
+	cp.cacheMutex.Lock()
+	defer cp.cacheMutex.Unlock()
+	cp.coverage++
+	cp.cacheExpiry = cp.clock().Add(-1 * time.Second) // Expire immediately
 }
 
 // InvalidateCache forces the next GetMergedConfig call to fetch fresh data
@@ -261,7 +418,7 @@ func (cp *ConfigProxy) InvalidateCache() {
 	cp.cacheMutex.Lock()
 	defer cp.cacheMutex.Unlock()
 	cp.generation++
-	cp.cacheExpiry = time.Now().Add(-1 * time.Second) // Expire immediately
+	cp.cacheExpiry = cp.clock().Add(-1 * time.Second) // Expire immediately
 }
 
 // baseConfig returns the configuration the middleware-manager additions are
@@ -370,6 +527,12 @@ func (cp *ConfigProxy) fetchPangolinConfig(ctx context.Context) (*ProxiedTraefik
 	if err != nil {
 		return nil, err
 	}
+	return cp.decodePangolinConfig(raw)
+}
+
+// decodePangolinConfig decodes Pangolin's configuration document and keeps
+// its bytes.
+func (cp *ConfigProxy) decodePangolinConfig(raw []byte) (*ProxiedTraefikConfig, error) {
 	var config ProxiedTraefikConfig
 	if err := json.Unmarshal(raw, &config); err != nil {
 		return nil, fmt.Errorf("failed to decode Pangolin response: %w", err)
@@ -466,6 +629,12 @@ func (cp *ConfigProxy) pruneEmptySections(config *ProxiedTraefikConfig) {
 // It is set once, before the proxy serves its first request.
 func (cp *ConfigProxy) SetFileConfigEnabled(enabled bool) {
 	cp.fileConfig = enabled
+}
+
+// SetEntrypointSource tells the proxy where to read the middlewares Traefik's
+// entry points add. Call it before the proxy serves its first request.
+func (cp *ConfigProxy) SetEntrypointSource(source func() *EntrypointSnapshot) {
+	cp.entrypoints = source
 }
 
 // sameAsUpstream reports whether the merged configuration says exactly what

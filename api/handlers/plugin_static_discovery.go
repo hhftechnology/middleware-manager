@@ -147,3 +147,17 @@ func (h *PluginHandler) currentStaticState() staticConfigState {
 	defer h.staticMu.Unlock()
 	return h.resolveStaticConfig()
 }
+
+// ReadStaticConfigForEntrypoints reads the static configuration to learn
+// which middlewares Traefik's entry points add. Reading changes nothing, so a
+// file only found beside the configured path is read too, as the Plugins page
+// lists from it. With no file it answers nil and no error.
+func (h *PluginHandler) ReadStaticConfigForEntrypoints() (map[string]interface{}, error) {
+	h.staticMu.Lock()
+	defer h.staticMu.Unlock()
+	state := h.resolveStaticConfig()
+	if state.Status != staticFound && state.Status != staticDiscovered {
+		return nil, nil
+	}
+	return h.readTraefikStaticConfig(state.Path)
+}

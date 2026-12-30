@@ -54,7 +54,11 @@ func (f *TraefikFetcher) fetchAllEndpointsConcurrently(ctx context.Context, base
 		wg.Add(1)
 		go func(name, path string) {
 			defer wg.Done()
-			data, err := f.fetch(ctx, baseURL+path)
+			fetch := f.fetchAllPages
+			if name == "overview" || name == "version" {
+				fetch = f.fetch
+			}
+			data, err := fetch(ctx, baseURL+path)
 			results <- fetchResult{name: name, data: data, err: err}
 		}(name, path)
 	}
@@ -188,6 +192,9 @@ func (f *TraefikFetcher) fetchAllEndpointsConcurrently(ctx context.Context, base
 	for _, name := range slices.Sorted(maps.Keys(endpoints)) {
 		if name == "http_routers" {
 			continue
+		}
+		if failed[name] != nil {
+			response.Unread = append(response.Unread, name)
 		}
 		logOutcome(ctx, &traefikEndpointFailures, baseURL+" "+name, failed[name],
 			"part of the Traefik API could not be read; the rest is still used",

@@ -31,7 +31,7 @@ export function ExternalMiddlewares({ resource }: { resource: Resource }) {
     queryFn: () => resourcesApi.externalMiddlewares(resource.id),
   })
   const remove = useChange((name: string) => resourcesApi.removeExternal(resource.id, name), {
-    invalidate: [keys.resources.external(resource.id)],
+    invalidate: [keys.resources.external(resource.id), keys.system.proxyStatus],
     success: (name) => `Removed ${name}`,
   })
 
@@ -89,7 +89,7 @@ function AddExternal({ resource, taken }: { resource: Resource; taken: string[] 
   const add = useChange(
     (args: { name: string; priority: number }) =>
       resourcesApi.assignExternal(resource.id, args.name, args.priority, providerOf(args.name)),
-    { invalidate: [keys.resources.external(resource.id)], success: (args) => `Added ${args.name}` },
+    { invalidate: [keys.resources.external(resource.id), keys.system.proxyStatus], success: (args) => `Added ${args.name}` },
   )
 
   return (

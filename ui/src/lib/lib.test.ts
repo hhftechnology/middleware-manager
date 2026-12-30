@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { makeCataloguePlugin, makeDataSource, makePlugin, makeResource, makeService } from '@/test/fixtures'
 
-import { parseAttached } from './chain'
+import { parseAttached, parseExternalAttached } from './chain'
 import { inputFrom, sourceLabel } from './datasource'
 import { formatDate, isPast } from './dates'
 import { formatHeaderLines, parseHeaderLines } from './headers'
@@ -33,6 +33,16 @@ import { readTab } from './tabs'
 import { otherTheme, startingTheme } from './theme'
 import { providerOf } from './traefikNames'
 import { liveStatus, matchesAny } from './traefikStatus'
+
+describe('parseExternalAttached', () => {
+  it('reads name, priority and provider, with an empty provider and bad entries left out', () => {
+    expect(parseExternalAttached('crowdsec@file:150:file,auth@docker:300:,broken,x@file:high:file')).toEqual([
+      { name: 'auth@docker', priority: 300, provider: '' },
+      { name: 'crowdsec@file', priority: 150, provider: 'file' },
+    ])
+    expect(parseExternalAttached('')).toEqual([])
+  })
+})
 
 describe('parseAttached', () => {
   it.each([
@@ -293,6 +303,13 @@ describe('resources', () => {
 
   it('counts attached middlewares', () => {
     expect(middlewareCount(makeResource({ middlewares: 'a:A:1,b:B:2' }))).toBe(2)
+  })
+
+  // A gateway with only crowdsec@file counted 1 while
+  // each of its routers showed 0.
+  it('counts middlewares from other providers too', () => {
+    expect(middlewareCount(makeResource({ external_middlewares: 'crowdsec@file:150:file' }))).toBe(1)
+    expect(middlewareCount(makeResource({ middlewares: 'a:A:1', external_middlewares: 'crowdsec@file:150:file' }))).toBe(2)
   })
 
   it.each([

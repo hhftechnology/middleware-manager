@@ -1,9 +1,11 @@
 package services
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -29,7 +31,7 @@ func (cp *ConfigProxy) mergeMiddlewareManagerConfig(config *ProxiedTraefikConfig
 	state := newMergeState(config)
 
 	// Load resources and their middleware assignments
-	resources, err := cp.fetchResourceData()
+	resources, dormant, err := cp.fetchResourceSnapshot(context.Background())
 	if err != nil {
 		return nil, nil, fmt.Errorf("failed to fetch resources: %w", err)
 	}
@@ -47,6 +49,7 @@ func (cp *ConfigProxy) mergeMiddlewareManagerConfig(config *ProxiedTraefikConfig
 		if err := cp.validateProtectedRouterBindings(config.HTTP.Routers, resources); err != nil {
 			return nil, nil, err
 		}
+		resources = append(resources, cp.returningResources(config, state, resources, dormant)...)
 	}
 
 	// Load global security config
@@ -91,9 +94,16 @@ func (cp *ConfigProxy) mergeMiddlewareManagerConfig(config *ProxiedTraefikConfig
 		}
 	}
 
-	// Only add MW-manager middlewares that are assigned to resources/routers
-	if len(assignedMiddlewareIDs) > 0 {
-		if err := cp.applyMiddlewares(config, state, assignedMiddlewareIDs); err != nil {
+	// Only add MW-manager middlewares that are assigned to resources/routers,
+	// and those an entry point names on this provider (name@http), which
+	// Traefik needs defined whether or not a resource has them, or it turns
+	// off every router on that entry point.
+	var entrypointNames map[string]struct{}
+	if owned == nil {
+		entrypointNames = cp.entrypointHTTPNames()
+	}
+	if len(assignedMiddlewareIDs) > 0 || len(entrypointNames) > 0 {
+		if err := cp.applyMiddlewares(config, state, assignedMiddlewareIDs, entrypointNames); err != nil {
 			return nil, nil, fmt.Errorf("failed to apply middlewares: %w", err)
 		}
 	}
@@ -116,6 +126,7 @@ func (cp *ConfigProxy) mergeMiddlewareManagerConfig(config *ProxiedTraefikConfig
 	// Sanitize mtlswhitelist requestHeaders to ensure map type (Traefik plugin is strict)
 	cp.sanitizeMTLSWhitelist(config, state.ours)
 
+	config.omitUntil = state.omitUntil
 	return state.sortedWarnings(), state.sortedPangolinMTLS(), nil
 }
 
@@ -150,11 +161,58 @@ func (cp *ConfigProxy) addStandaloneDefinitions(middlewareIDs, serviceIDs map[st
 	return nil
 }
 
+// entrypointHTTPNames returns the object names the entry points name on this
+// provider ("edge@http" gives "edge"), from whatever the reader last read: a
+// definition served on that evidence takes nothing off a router.
+func (cp *ConfigProxy) entrypointHTTPNames() map[string]struct{} {
+	if cp.entrypoints == nil {
+		return nil
+	}
+	snapshot := cp.entrypoints()
+	if snapshot == nil {
+		return nil
+	}
+	names := map[string]struct{}{}
+	for _, ep := range snapshot.Entrypoints {
+		for _, mw := range ep.Middlewares {
+			if name, ours := strings.CutSuffix(mw.Ref, "@http"); ours && name != "" {
+				names[name] = struct{}{}
+			}
+		}
+	}
+	return names
+}
+
 // applyMiddlewares adds custom middlewares from the database
-func (cp *ConfigProxy) applyMiddlewares(config *ProxiedTraefikConfig, state *mergeState, allowedIDs map[string]struct{}) error {
+//
+// entrypointNames are object names an entry point names on this provider; a
+// middleware made here under one of them is served as if it were assigned.
+func (cp *ConfigProxy) applyMiddlewares(config *ProxiedTraefikConfig, state *mergeState, allowedIDs, entrypointNames map[string]struct{}) error {
 	records, index, err := loadMiddlewareRecords(cp.db, &cp.notices)
 	if err != nil {
 		return err
+	}
+	// An entry point may name one by the name a person gave it rather than
+	// the name it is served under (its id). That name is served as a chain of
+	// the one middleware, unless another provider's object already has it.
+	aliases := map[string]string{}
+	if len(entrypointNames) > 0 {
+		allowedIDs = maps.Clone(allowedIDs)
+		byObjectName := make(map[string]string, len(records))
+		for _, rec := range records {
+			byObjectName[rec.ObjectName] = rec.ID
+		}
+		for name := range entrypointNames {
+			objectName, found := index[name]
+			id, ours := byObjectName[objectName]
+			if !found || !ours {
+				continue
+			}
+			allowedIDs[id] = struct{}{}
+			if name != objectName {
+				aliases[name] = objectName
+			}
+		}
 	}
 
 	// A chain is served with the middlewares it references, which are not
@@ -169,12 +227,22 @@ func (cp *ConfigProxy) applyMiddlewares(config *ProxiedTraefikConfig, state *mer
 		if !state.add(config.HTTP.Middlewares, objectKindMiddleware, rec.ObjectName, "", middlewareEntryFor(rec, index)) {
 			continue
 		}
+		state.names[rec.ObjectName] = rec.Name
 		if !cp.fileConfig {
 			warnFileReferences(state, rec, index)
 		}
 
 		slog.Debug("added a middleware to the configuration", slog.String("middleware", rec.Name),
 			slog.String("id", rec.ID), slog.String("type", rec.Type), slog.String("object", rec.ObjectName))
+	}
+
+	for _, alias := range slices.Sorted(maps.Keys(aliases)) {
+		target := aliases[alias]
+		if _, served := config.HTTP.Middlewares[target]; !served || !state.isOurs(target) {
+			continue
+		}
+		state.add(config.HTTP.Middlewares, objectKindMiddleware, alias, "",
+			map[string]interface{}{"chain": map[string]interface{}{"middlewares": []interface{}{target}}})
 	}
 
 	return nil

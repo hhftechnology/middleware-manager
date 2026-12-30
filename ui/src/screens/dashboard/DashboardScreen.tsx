@@ -9,7 +9,9 @@ import { servicesApi } from '@/api/services'
 import { traefikApi } from '@/api/traefik'
 import { Screen } from '@/components/Screen'
 import { MetricCard, MetricGrid } from '@/design-system/components/Metric'
+import { logicalResources } from '@/lib/resourceGroups'
 
+import { EntrypointProblems } from '../shared/Entrypoints'
 import { ProxyWarnings } from '../shared/ProxyWarnings'
 import { ConnectionBlock } from './ConnectionBlock'
 import { ProjectBlock } from './ProjectBlock'
@@ -36,9 +38,10 @@ export function DashboardScreen() {
 
   return (
     <Screen title="Dashboard">
+      <EntrypointProblems />
       <ProxyWarnings />
       <MetricGrid columns={4}>
-        <MetricCard label="Active resources" value={count(resources.data?.length)} />
+        <MetricCard label="Active resources" value={count(resources.data ? logicalResources(resources.data).length : undefined)} />
         <MetricCard label="Middlewares" value={count(middlewares.data?.length)} />
         <MetricCard label="Services" value={count(services.data?.length)} />
         <MetricCard label="Plugins installed" value={count(installed)} />

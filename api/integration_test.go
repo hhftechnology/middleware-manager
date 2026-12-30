@@ -227,6 +227,14 @@ func walk() []call {
 		{route: "GET /api/v1/traefik-config", path: "/api/v1/traefik-config", want: ok, keep: routerUses("1-app-router", "mw")},
 		{route: "POST /api/resources/{id}/middlewares/bulk", path: "/api/resources/{res}/middlewares/bulk", body: `{"middlewares":[{"middleware_id":"{mw}","priority":50}]}`, want: ok},
 		{route: "DELETE /api/resources/{id}/middlewares/{middlewareId}", path: "/api/resources/{res}/middlewares/{mw}", want: ok},
+		{route: "POST /api/browser-gateways/{gatewayId}/middlewares", path: "/api/browser-gateways/9/middlewares", body: `{"middleware_id":"{mw}","priority":100}`, want: ok,
+			keep: gatewayChanged(3)},
+		{route: "DELETE /api/browser-gateways/{gatewayId}/middlewares/{middlewareId}", path: "/api/browser-gateways/9/middlewares/{mw}", want: ok,
+			keep: gatewayChanged(3)},
+		{route: "POST /api/browser-gateways/{gatewayId}/external-middlewares", path: "/api/browser-gateways/9/external-middlewares", body: `{"middleware_name":"walk@file","priority":100}`, want: ok,
+			keep: gatewayChanged(3)},
+		{route: "DELETE /api/browser-gateways/{gatewayId}/external-middlewares/{name}", path: "/api/browser-gateways/9/external-middlewares/walk@file", want: ok,
+			keep: gatewayChanged(3)},
 		{route: "GET /api/resources/{id}/external-middlewares", path: "/api/resources/{res}/external-middlewares", want: ok},
 		{route: "POST /api/resources/{id}/external-middlewares", path: "/api/resources/{res}/external-middlewares", body: `{"middleware_name":"walk@file","priority":100}`, want: ok},
 		{route: "DELETE /api/resources/{id}/external-middlewares/{name}", path: "/api/resources/{res}/external-middlewares/walk@file", want: ok},
@@ -496,6 +504,19 @@ func catalogueHas(names ...string) func(*testing.T, map[string]string, []byte) {
 		}
 		if strings.Join(got, ",") != strings.Join(names, ",") {
 			t.Errorf("catalogue = %v, want %v", got, names)
+		}
+	}
+}
+
+// gatewayChanged checks a browser gateway answer changed n routers.
+func gatewayChanged(n int) func(*testing.T, map[string]string, []byte) {
+	return func(t *testing.T, _ map[string]string, body []byte) {
+		t.Helper()
+		var answer struct {
+			Changed []json.RawMessage `json:"changed"`
+		}
+		if err := json.Unmarshal(body, &answer); err != nil || len(answer.Changed) != n {
+			t.Fatalf("gateway change = %s (%v), want %d routers changed", body, err, n)
 		}
 	}
 }

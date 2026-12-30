@@ -28,11 +28,28 @@ type PluginFetcher struct {
 	// Cached data
 	cachedPlugins   []models.PluginResponse
 	cachedPluginsMu sync.RWMutex
+
+	// runtime reads Traefik's own middlewares when the source is Pangolin.
+	// Pangolin only knows the middlewares it serves, so one from Traefik's
+	// file provider, such as crowdsec@file on an entry point, would be left
+	// out of each plugin's usage without it. Nil when no Traefik API is set.
+	runtime *PluginFetcher
+}
+
+// runtimeReadTimeout bounds the read of Traefik's middlewares in Pangolin mode.
+const runtimeReadTimeout = 5 * time.Second
+
+// SetRuntime has a Pangolin fetcher also read the plugin middlewares Traefik
+// runs, from a fetcher for Traefik's API. A nil runtime reads Pangolin alone.
+func (f *PluginFetcher) SetRuntime(runtime *PluginFetcher) {
+	f.runtime = runtime
 }
 
 // NewPluginFetcher creates a new plugin fetcher
 func NewPluginFetcher(config models.DataSourceConfig) *PluginFetcher {
-	httpClient := GetHTTPClient()
+	// The source's own client, so skip_tls_verify is honoured here as it is
+	// by the other readers of the same source.
+	httpClient := ClientFor(config)
 
 	return &PluginFetcher{
 		config:      config,
@@ -89,6 +106,18 @@ func (f *PluginFetcher) fetchPluginsInternal(ctx context.Context) ([]models.Plug
 
 	// Build plugin responses from middleware data
 	plugins := f.buildPluginResponses(middlewares, overview)
+	if f.runtime != nil {
+		// The default Traefik address may name no Traefik at all, so the
+		// read is bounded and the list goes out with Pangolin's usage alone.
+		runtimeCtx, cancel := context.WithTimeout(ctx, runtimeReadTimeout)
+		running, err := f.runtime.FetchPlugins(runtimeCtx)
+		cancel()
+		if err != nil {
+			slog.Debug("Traefik's middlewares not read; plugin usage is what Pangolin serves", slog.String("error", err.Error()))
+		} else {
+			plugins = mergeRuntimeUsage(plugins, running)
+		}
+	}
 
 	// Update cache
 	f.cachedPluginsMu.Lock()
@@ -119,28 +148,13 @@ func (f *PluginFetcher) fetchMiddlewares(ctx context.Context) ([]models.TraefikM
 		return NewPangolinFetcher(f.config).GetTraefikMiddlewares(ctx)
 	}
 
-	url := f.config.URL + "/api/http/middlewares"
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	// Every page: Traefik answers 100 entries a page, and a plugin
+	// middleware after the first hundred would read as unused.
+	traefik := NewTraefikFetcher(f.config)
+	traefik.httpClient = f.httpClient
+	body, err := traefik.fetchAllPages(ctx, strings.TrimSuffix(f.config.URL, "/")+"/api/http/middlewares")
 	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
-	}
-
-	applyDataSourceCredentials(req, f.config)
-
-	resp, err := f.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("HTTP request failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
-	}
-
-	body, err := readUpstreamBody(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
+		return nil, err
 	}
 
 	// Try to decode as array or map
@@ -223,6 +237,11 @@ func (f *PluginFetcher) buildPluginResponses(middlewares []models.TraefikMiddlew
 	// Map to track unique plugins and their usage
 	pluginMap := make(map[string]*models.PluginResponse)
 
+	// running names the plugins at least one middleware of which Traefik
+	// reports as working, or that a source without a status names.
+	running := map[string]bool{}
+	runs := func(mw models.TraefikMiddleware) bool { return mw.Status == "" || mw.Status == "enabled" }
+
 	// Extract plugins from middlewares - if a middleware references a plugin, it's running
 	for _, mw := range middlewares {
 		// Check if this middleware is a plugin type
@@ -248,7 +267,6 @@ func (f *PluginFetcher) buildPluginResponses(middlewares []models.TraefikMiddlew
 				IsInstalled: true,
 				UsageCount:  0,
 				UsedBy:      []string{},
-				Config:      mw.Config,
 			}
 			pluginMap[pluginName] = plugin
 		}
@@ -256,6 +274,9 @@ func (f *PluginFetcher) buildPluginResponses(middlewares []models.TraefikMiddlew
 		// Track usage
 		plugin.UsageCount++
 		plugin.UsedBy = append(plugin.UsedBy, mw.Name)
+		if runs(mw) {
+			running[pluginName] = true
+		}
 	}
 
 	// Also scan middlewares for plugin provider patterns (e.g., "plugin-badger@file")
@@ -266,6 +287,9 @@ func (f *PluginFetcher) buildPluginResponses(middlewares []models.TraefikMiddlew
 			// Extract plugin name from middleware name
 			pluginName := extractPluginNameFromMiddlewareName(mw.Name)
 			if pluginName != "" && pluginMap[pluginName] == nil {
+				if runs(mw) {
+					running[pluginName] = true
+				}
 				pluginMap[pluginName] = &models.PluginResponse{
 					Name:        pluginName,
 					ModuleName:  pluginName,
@@ -332,6 +356,15 @@ func (f *PluginFetcher) buildPluginResponses(middlewares []models.TraefikMiddlew
 		}
 	}
 
+	// A plugin whose every middleware Traefik reports as not working is not
+	// shown as enabled, even where the overview lists the plugin as loaded:
+	// nothing that uses it runs. Its usage is still counted.
+	for name, plugin := range pluginMap {
+		if plugin.Status == "enabled" && plugin.UsageCount > 0 && !running[name] {
+			plugin.Status = "error"
+		}
+	}
+
 	// Convert map to slice
 	plugins := make([]models.PluginResponse, 0, len(pluginMap))
 	for _, name := range slices.Sorted(maps.Keys(pluginMap)) {
@@ -339,6 +372,57 @@ func (f *PluginFetcher) buildPluginResponses(middlewares []models.TraefikMiddlew
 	}
 
 	return plugins
+}
+
+// mergeRuntimeUsage adds what Traefik runs to the plugins Pangolin serves.
+// Pangolin names its middlewares without a provider, and Traefik runs them
+// as name@http, so each is counted once under the name Traefik gives it.
+// A plugin Traefik reports takes Traefik's status, which says it loaded.
+func mergeRuntimeUsage(served, running []models.PluginResponse) []models.PluginResponse {
+	byName := make(map[string]*models.PluginResponse, len(served)+len(running))
+	for _, plugin := range served {
+		plugin.UsedBy = qualifyServed(plugin.UsedBy)
+		byName[plugin.Name] = &plugin
+	}
+	for _, plugin := range running {
+		merged, ok := byName[plugin.Name]
+		if !ok {
+			plugin.UsedBy = slices.Clone(plugin.UsedBy)
+			byName[plugin.Name] = &plugin
+			merged = &plugin
+		} else {
+			merged.Status = plugin.Status
+			merged.UsedBy = append(merged.UsedBy, plugin.UsedBy...)
+			if merged.Version == "" {
+				merged.Version = plugin.Version
+			}
+		}
+		slices.Sort(merged.UsedBy)
+		merged.UsedBy = slices.Compact(merged.UsedBy)
+	}
+	out := make([]models.PluginResponse, 0, len(byName))
+	for _, name := range slices.Sorted(maps.Keys(byName)) {
+		plugin := byName[name]
+		if plugin.UsedBy == nil {
+			plugin.UsedBy = []string{}
+		}
+		plugin.UsageCount = len(plugin.UsedBy)
+		out = append(out, *plugin)
+	}
+	return out
+}
+
+// qualifyServed names Pangolin's middlewares as Traefik runs them, from the
+// HTTP provider Middleware Manager serves them through.
+func qualifyServed(names []string) []string {
+	out := make([]string, 0, len(names))
+	for _, name := range names {
+		if !strings.Contains(name, "@") {
+			name += "@http"
+		}
+		out = append(out, name)
+	}
+	return out
 }
 
 // inUseStatus is the status of a plugin a middleware uses. Traefik only

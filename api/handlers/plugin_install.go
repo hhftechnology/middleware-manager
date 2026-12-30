@@ -199,10 +199,19 @@ func (h *PluginHandler) RemovePlugin(w http.ResponseWriter, r *http.Request) {
 
 	if experimentalSection, ok := traefikStaticConfig["experimental"].(map[string]interface{}); ok {
 		if pluginsConfig, ok := experimentalSection["plugins"].(map[string]interface{}); ok {
-			if key, found := configuredPluginKey(pluginsConfig, body.ModuleName); found {
+			key, found := configuredPluginKey(pluginsConfig, body.ModuleName)
+			switch {
+			case found:
 				pluginKey = key
+			case !namesOtherModule(pluginsConfig[pluginKey], body.ModuleName):
+				// An entry under the key the module would get is removed
+				// only when it names no other module: a plugin known from
+				// Traefik's plugins storage may have no entry of its own,
+				// and the entry under its key can be another module that a
+				// middleware still needs.
+				_, found = pluginsConfig[pluginKey]
 			}
-			if _, exists := pluginsConfig[pluginKey]; exists {
+			if found {
 				delete(pluginsConfig, pluginKey)
 				pluginRemoved = true
 
@@ -281,4 +290,15 @@ func mtlsAliasToReplace(plugins map[string]interface{}, moduleName string) (stri
 	}
 	current, _ := entry["moduleName"].(string)
 	return mtlsPluginKey, moduleOf(strings.TrimSpace(current)) != services.RevocationPluginModule
+}
+
+// namesOtherModule reports whether a static configuration entry loads a
+// module other than moduleName.
+func namesOtherModule(entry interface{}, moduleName string) bool {
+	fields, ok := entry.(map[string]interface{})
+	if !ok {
+		return false
+	}
+	named, _ := fields["moduleName"].(string)
+	return named != "" && !strings.EqualFold(moduleOf(named), moduleOf(moduleName))
 }
