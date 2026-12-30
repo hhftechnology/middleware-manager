@@ -234,8 +234,10 @@ func (h *ConfigHandler) UpdateMTLSWhitelistConfig(w http.ResponseWriter, r *http
 	if input.RequestHeaders != nil {
 		requestHeadersJSON = mustJSON(input.RequestHeaders)
 	}
+	// An empty object is what the screen sends for a blank External Data
+	// field; it is stored as nothing, the same as a field never set.
 	externalDataJSON := ""
-	if input.ExternalData != nil {
+	if len(input.ExternalData) > 0 {
 		externalDataJSON = mustJSON(input.ExternalData)
 	}
 	rejectCode := 403

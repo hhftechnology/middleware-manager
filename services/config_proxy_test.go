@@ -1397,6 +1397,37 @@ func TestSanitizeMTLSWhitelist(t *testing.T) {
 		})
 	}
 
+	t.Run("external data that is empty or not an object is dropped", func(t *testing.T) {
+		for name, external := range map[string]interface{}{
+			"an empty object": map[string]interface{}{},
+			"an empty string": "",
+			"a string":        "https://allow.example.com",
+			"null":            nil,
+			"a list":          []interface{}{"x"},
+		} {
+			mw := map[string]interface{}{"plugin": map[string]interface{}{"mtlswhitelist": map[string]interface{}{
+				"caFiles": []interface{}{"/certs/ca.crt"}, "externalData": external}}}
+			config := &ProxiedTraefikConfig{HTTP: &HTTPConfig{Middlewares: map[string]interface{}{"mtls": mw}}}
+			(&ConfigProxy{}).sanitizeMTLSWhitelist(config, map[string]struct{}{"mtls": {}})
+			if got := jsonOf(t, at(mw, "plugin", "mtlswhitelist")); got != `{"caFiles":["/certs/ca.crt"]}` {
+				t.Errorf("%s: mtlswhitelist = %s, want only caFiles", name, got)
+			}
+		}
+	})
+
+	t.Run("external data that is an object is kept without its empty parts", func(t *testing.T) {
+		mw := map[string]interface{}{"plugin": map[string]interface{}{"mtlswhitelist": map[string]interface{}{
+			"externalData": map[string]interface{}{"url": "https://allow.example.com", "headers": map[string]interface{}{}},
+			"rules":        []interface{}{map[string]interface{}{"type": "header", "headers": map[string]interface{}{}}},
+		}}}
+		config := &ProxiedTraefikConfig{HTTP: &HTTPConfig{Middlewares: map[string]interface{}{"mtls": mw}}}
+		(&ConfigProxy{}).sanitizeMTLSWhitelist(config, map[string]struct{}{"mtls": {}})
+		want := `{"externalData":{"url":"https://allow.example.com"},"rules":[{"type":"header"}]}`
+		if got := jsonOf(t, at(mw, "plugin", "mtlswhitelist")); got != want {
+			t.Errorf("mtlswhitelist = %s, want %s", got, want)
+		}
+	})
+
 	t.Run("other middlewares", func(t *testing.T) {
 		others := map[string]interface{}{
 			"text":       "not a middleware",

@@ -252,6 +252,10 @@ func resourceMTLSMiddleware(resource *resourceData, mtlsCfg *mtlsConfigData, not
 		}
 	}
 
+	// An empty object here, such as the {} saved for an External Data field
+	// left blank, would reach Traefik as an empty string and disable the route.
+	dropEmptyPluginValues(pluginConfig)
+
 	middlewareName := util.TraefikObjectName(fmt.Sprintf("%s-mtlsauth", resource.ID))
 	return middlewareName, map[string]interface{}{
 		"plugin": map[string]interface{}{
