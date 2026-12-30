@@ -1,16 +1,27 @@
 package buildinfo
 
 import (
+	"os"
+	"regexp"
 	"runtime/debug"
 	"testing"
 )
 
 // TestVersionIsTheReleaseNumber holds the one fact other packages depend on:
 // the version is a constant in the source, so the changelog, the image tag and
-// the API all report the same string.
+// the API all report the same string. The changelog's top release is the
+// version a local build reports.
 func TestVersionIsTheReleaseNumber(t *testing.T) {
-	if Version != "5.1.0" {
-		t.Errorf("Version = %q; the source declares 5.1.0, and the changelog's top section has to agree with it", Version)
+	changelog, err := os.ReadFile("../../CHANGELOG.md")
+	if err != nil {
+		t.Fatalf("read the changelog: %v", err)
+	}
+	top := regexp.MustCompile(`(?m)^## \[([0-9]+\.[0-9]+\.[0-9]+)\]`).FindSubmatch(changelog)
+	if top == nil {
+		t.Fatal("the changelog has no release heading")
+	}
+	if Version != string(top[1]) {
+		t.Errorf("Version = %q, but the changelog's top release is %s; the two have to agree", Version, top[1])
 	}
 }
 
