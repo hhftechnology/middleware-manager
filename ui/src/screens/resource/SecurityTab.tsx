@@ -8,6 +8,7 @@ import { securityApi } from '@/api/security'
 import { ChangeError } from '@/components/ChangeError'
 import { AppLink } from '@/components/RouterLinks'
 import { ToggleRow } from '@/components/ToggleRow'
+import { Banner } from '@/design-system/components/Banner'
 import { ContentBlock } from '@/design-system/components/ContentBlock'
 import { Divider } from '@/design-system/components/Divider'
 
@@ -15,10 +16,8 @@ import { usePangolinMTLS } from '../shared/ProxyWarnings'
 import { useChange } from '../shared/useChange'
 import { MTLSRulesForm } from './MTLSRulesForm'
 
-const PANGOLIN_OWNS =
-  "Pangolin's own mutual TLS covers this resource, so its TLS settings stay as Pangolin set them."
-const PANGOLIN_OVERRULES =
-  "Pangolin's own mutual TLS covers this resource, so this setting is not applied and Pangolin's TLS settings stay as they are."
+const PANGOLIN_OWNS = 'Pangolin sets this for the resource.'
+const PANGOLIN_OVERRULES = 'Not applied while Pangolin covers the resource.'
 
 function turned(on: boolean, what: string): string {
   return `${what} turned ${on ? 'on' : 'off'}`
@@ -74,6 +73,11 @@ export function SecurityTab({ resource }: { resource: Resource }) {
 
   return (
     <div className="flex flex-col gap-4 pt-4">
+      {pangolinMTLS ? (
+        <Banner type="info" title="Pangolin's own mutual TLS covers this resource">
+          Its TLS settings stay as Pangolin set them, so mutual TLS and TLS hardening are not changed here.
+        </Banner>
+      ) : null}
       <ContentBlock headingLevel={2}>
         <ContentBlock.Header
           icon={ShieldCheck}

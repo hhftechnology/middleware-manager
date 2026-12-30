@@ -19,7 +19,7 @@ import {
 const APP = { host: 'app.example.com', router: '1-app-router' }
 const VAULT = { host: 'vault.example.com', router: '5-vault-router', option: '5-vault-mtls' }
 
-const PANGOLIN_OWNS = /Pangolin's own mutual TLS covers this resource/
+const PANGOLIN_OWNS = 'Pangolin sets this for the resource.'
 
 /**
  * Puts every shared security setting back, so each test starts from a clean
@@ -100,6 +100,7 @@ test("a resource under Pangolin's mutual TLS is locked here and served exactly a
   await send(page, 'PUT', '/api/mtls/enable')
   const vault = await resourceId(page, VAULT.host)
   await open(page, `/resources/${vault}/security`, VAULT.host)
+  await expect(page.getByText("Pangolin's own mutual TLS covers this resource")).toBeVisible()
   await expect(page.getByText(PANGOLIN_OWNS)).toHaveCount(2)
   await expect(page.getByRole('button', { name: 'Turn on Mutual TLS' })).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Turn on TLS hardening' })).toHaveCount(0)
@@ -118,7 +119,7 @@ test("a resource under Pangolin's mutual TLS is locked here and served exactly a
   // Even a setting turned on behind the screen's back leaves it as Pangolin sent it.
   await send(page, 'PUT', `/api/resources/${vault}/config/tls-hardening`, { enabled: true })
   await page.reload()
-  await expect(page.getByText(/so this setting is not applied/)).toBeVisible()
+  await expect(page.getByText('Not applied while Pangolin covers the resource.')).toBeVisible()
   expect(await vaultAsServed(page)).toEqual(want)
   await page.getByRole('button', { name: 'Turn off TLS hardening' }).click()
   await confirmed(page, 'TLS hardening turned off')
