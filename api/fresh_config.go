@@ -23,10 +23,15 @@ func freshConfig(endCache func()) middleware {
 }
 
 // changes reports whether a request can alter what Traefik is handed: any
-// API request that is not a read.
+// API request that is not a read, nor a preview (?dry_run=true), which rolls
+// its change back. Ending the cache drops the last good build that a poll
+// falls back on while the upstream cannot be read, so a preview leaves it.
 func changes(r *http.Request) bool {
 	switch r.Method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:
+		return false
+	}
+	if r.URL.Query().Get("dry_run") == "true" {
 		return false
 	}
 	return isAPIPath(r.URL.Path)
