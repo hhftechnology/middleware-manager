@@ -10,16 +10,18 @@ test('the dashboard blocks are as tall as what they hold, not the window', async
   expect(next.y - source.y).toBeLessThan(160)
 })
 
-test("the dashboard lays out Traefik's overview as Traefik's own dashboard does", async ({ page }) => {
+test("the dashboard shows Traefik's overview as one table of how each kind stands", async ({ page }) => {
   await open(page, '/', 'Dashboard')
   const entrypoints = page.locator('[data-block="Entry points"]')
   await expect(entrypoints.getByText(':443')).toBeVisible()
-  const http = page.locator('[data-block="HTTP"]')
-  await expect(http.getByRole('img', { name: 'HTTP routers: 4 in all, 4 fine, 0 with warnings, 0 with errors' })).toBeVisible()
-  await expect(page.locator('[data-block="UDP"]').getByRole('heading')).toHaveText(['UDP', 'Routers', 'Services'])
+  const health = page.getByRole('table', { name: 'Traefik health' })
+  const httpRouters = health.getByRole('row').filter({ has: page.getByRole('link', { name: 'HTTP routers' }) })
+  await expect(httpRouters.getByRole('cell')).toHaveText(['HTTP routers', '4', '0', '0', 'All fine'])
+  // UDP has no middlewares in Traefik, so it has no row for them.
+  await expect(health.getByRole('link', { name: 'UDP middlewares' })).toHaveCount(0)
   await expect(page.locator('[data-block="Features"]').getByText('Prometheus')).toBeVisible()
   await expect(page.getByRole('list', { name: 'Providers' }).getByRole('listitem')).toHaveText(['Docker', 'File', 'HTTP'])
   await checkScreen(page)
-  await http.getByRole('link', { name: 'Explore' }).first().click()
+  await health.getByRole('link', { name: 'HTTP routers' }).click()
   await expect(page).toHaveURL(/\/traefik\/routers$/)
 })

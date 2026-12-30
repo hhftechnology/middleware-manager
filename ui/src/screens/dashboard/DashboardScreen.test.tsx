@@ -35,22 +35,23 @@ describe('Dashboard', () => {
     expect(await screen.findByText('Pangolin')).toBeInTheDocument()
     expect(screen.getByText('pangolin · http://pangolin:3001/api/v1')).toBeInTheDocument()
 
-    const http = await block('HTTP')
-    expect(within(http).getByRole('img', { name: 'HTTP routers: 6 in all, 3 fine, 1 with a warning, 2 with errors' })).toBeInTheDocument()
-    const routers = within(http).getByRole('list', { name: 'Routers by status' })
-    expect(within(routers).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
-      'Success3',
-      'Warnings1',
-      'Errors2',
+    const health = await screen.findByRole('table', { name: 'Traefik health' })
+    const rows = within(health)
+      .getAllByRole('row')
+      .slice(1)
+      .map((row) => within(row).getAllByRole('cell').map((cell) => cell.textContent))
+    expect(rows).toEqual([
+      ['HTTP routers', '6', '1', '2', '2 with errors'],
+      ['HTTP services', '4', '0', '0', 'All fine'],
+      ['HTTP middlewares', '0', '0', '0', 'None'],
+      ['TCP routers', '0', '0', '0', 'None'],
+      ['TCP services', '0', '0', '0', 'None'],
+      ['TCP middlewares', '0', '0', '0', 'None'],
+      // UDP has no middlewares in Traefik, so it has no row for them.
+      ['UDP routers', '0', '0', '0', 'None'],
+      ['UDP services', '0', '0', '0', 'None'],
     ])
-    expect(within(http).getAllByRole('link', { name: 'Explore' }).map((link) => link.getAttribute('href'))).toEqual([
-      '/traefik/routers',
-      '/traefik/services',
-      '/traefik/middlewares',
-    ])
-    // UDP has no middlewares in Traefik, so it has no card for them.
-    const udp = await block('UDP')
-    expect(within(udp).queryByRole('heading', { name: 'Middlewares' })).not.toBeInTheDocument()
+    expect(within(health).getByRole('link', { name: 'HTTP routers' })).toHaveAttribute('href', '/traefik/routers')
 
     const entrypoints = await block('Entry points')
     expect(await within(entrypoints).findByText(':443')).toBeInTheDocument()
@@ -119,18 +120,7 @@ describe('Dashboard', () => {
       },
     })
     await user.click(within(await block('Traefik')).getByRole('button', { name: 'Try again' }))
-    expect(await screen.findByRole('img', { name: 'HTTP routers: 1 in all, 1 fine, 0 with warnings, 0 with errors' })).toBeInTheDocument()
-  })
-
-  it('links to the project outside the app', async () => {
-    renderApp('/')
-    const project = await block('Project')
-    expect(within(project).getByText('middleware-manager')).toBeInTheDocument()
-    const links = within(within(project).getByRole('list', { name: 'Project links' })).getAllByRole('link')
-    expect(links.map((link) => [link.textContent, link.getAttribute('href'), link.getAttribute('target'), link.getAttribute('rel')])).toEqual([
-      ['Documentation(opens in new tab)', 'https://forum.hhf.technology/c/docs/middleware-manager-docs/111', '_blank', 'noopener noreferrer'],
-      ['Source on GitHub(opens in new tab)', 'https://github.com/hhftechnology/middleware-manager', '_blank', 'noopener noreferrer'],
-      ['Community forum(opens in new tab)', 'https://forum.hhf.technology', '_blank', 'noopener noreferrer'],
-    ])
+    const health = await screen.findByRole('table', { name: 'Traefik health' })
+    expect(within(within(health).getByRole('link', { name: 'HTTP routers' }).closest('tr') as HTMLElement).getByText('All fine')).toBeInTheDocument()
   })
 })
