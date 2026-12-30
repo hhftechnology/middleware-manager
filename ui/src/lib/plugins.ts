@@ -25,6 +25,8 @@ export function pluginState(plugin: Plugin): { label: string; tone: BadgeTone } 
 }
 
 export interface RestartNotice {
+  /** True when a plugin waits for a restart now; false for the standing reminder. */
+  urgent: boolean
   title: string
   body: string
 }
@@ -38,12 +40,14 @@ export interface RestartNotice {
 export function restartNotice(installed: Plugin[]): RestartNotice | null {
   if (installed.some((plugin) => plugin.status === 'not_loaded')) {
     return {
+      urgent: true,
       title: 'Restart Traefik to load new plugins',
       body: 'Traefik reads plugins only when it starts. Middlewares that use a waiting plugin work after the restart.',
     }
   }
   if (installed.some((plugin) => plugin.status === 'configured')) {
     return {
+      urgent: false,
       title: 'Restart Traefik after a plugin change',
       body: 'Traefik reads plugins only when it starts, and Pangolin does not report which ones Traefik loaded. Restart Traefik after you install or remove a plugin.',
     }
