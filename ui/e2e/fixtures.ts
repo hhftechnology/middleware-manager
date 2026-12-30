@@ -85,6 +85,16 @@ async function expectAligned(page: Page) {
     if (spread(labels) > 1) found.push(`labels out of line in the row starting ${name}`)
     if (spread(controls) > 1) found.push(`controls out of line in the row starting ${name}`)
   }
+  for (const row of await page.locator('[data-slot="inline-fields"]').all()) {
+    const fields = await row.locator(':scope > :not([data-slot="inline-fields-action"])').all()
+    const starts = await Promise.all(fields.map(top))
+    // Below the small breakpoint the fields and the button stack.
+    if (fields.length < 1 || spread(starts) > 1) continue
+    const name = (await fields[0].locator(':scope > *').first().textContent()) ?? 'a row'
+    const controls = await Promise.all(fields.map((field) => top(field.locator(':scope > *').nth(1))))
+    const button = await top(row.locator('[data-slot="inline-fields-action"] button').first())
+    if (spread([...controls, button]) > 1) found.push(`controls and button out of line in the row starting ${name}`)
+  }
   for (const list of await page.locator('[data-slot="fact-list"]').all()) {
     const byLine = new Map<number, number[]>()
     for (const fact of await list.locator(':scope > *').all()) {
