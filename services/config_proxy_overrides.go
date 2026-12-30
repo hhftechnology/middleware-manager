@@ -133,6 +133,8 @@ func (cp *ConfigProxy) applyResourceOverrides(config *ProxiedTraefikConfig, stat
 			}
 		}
 
+		cp.warnAboutRepeatedPluginsOn(config, state, resource.ID, routerKey, router, finalMiddlewares, allAssigned)
+
 		// Update router
 		if len(finalMiddlewares) > 0 {
 			router["middlewares"] = finalMiddlewares
@@ -388,6 +390,24 @@ func (cp *ConfigProxy) dropEntrypointDuplicates(config *ProxiedTraefikConfig, st
 		kept = append(kept, entry)
 	}
 	return kept
+}
+
+// warnAboutRepeatedPluginsOn warns when the router runs one plugin as two or
+// more middlewares. It only warns: what is served stays as built.
+func (cp *ConfigProxy) warnAboutRepeatedPluginsOn(config *ProxiedTraefikConfig, state *mergeState, resourceID, routerKey string,
+	router map[string]interface{}, served []string, assigned []assignedMiddleware) {
+	var snapshot *EntrypointSnapshot
+	if cp.entrypoints != nil {
+		snapshot = cp.entrypoints()
+	}
+	checked := map[string]bool{}
+	if snapshot != nil {
+		for _, entry := range assigned {
+			checked[QualifyRef(entry.Name, "http")] = true
+		}
+	}
+	instances := routerPluginInstances(config.HTTP.Middlewares, snapshot, routerEntrypoints(router), served, checked)
+	warnAboutRepeatedPlugins(state, resourceID, routerKey, instances)
 }
 
 // routerEntrypoints returns a router's entry points as strings.
