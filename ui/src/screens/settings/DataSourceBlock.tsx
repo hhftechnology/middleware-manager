@@ -14,6 +14,7 @@ import { ContentBlock } from '@/design-system/components/ContentBlock'
 import { Field } from '@/design-system/components/Field'
 import { Form } from '@/design-system/components/Form'
 import { Input } from '@/design-system/components/Input'
+import { Text } from '@/design-system/components/Text'
 import { inputFrom, sourceLabel } from '@/lib/datasource'
 import { width } from '@/lib/widths'
 
@@ -83,6 +84,9 @@ export function DataSourceBlock({
   })
   const label = sourceLabel(name)
   const test = useConnectionTest(name)
+  // The source in use is open; another stays one line until asked for.
+  const [editing, setEditing] = useState(active)
+  const open = active || editing
 
   return (
     <ContentBlock headingLevel={2}>
@@ -104,111 +108,123 @@ export function DataSourceBlock({
         <div className="flex flex-col gap-4">
           {openProvider ? <OpenProviderWarning /> : null}
           <ChangeError error={use.error} />
-          <Form
-            aria-label={`${label} connection`}
-            onSubmit={(event) => {
-              event.preventDefault()
-              const file = draft.static_config_path?.trim()
-              save.mutate(
-                { ...draft, url: draft.url.trim(), ...(file === undefined ? {} : { static_config_path: file }) },
-                {
-                  // A removal that went through is done: the next save should
-                  // keep whatever token is typed, not remove it again. Both
-                  // token controls are locked while the save runs, so this
-                  // clears only what was sent.
-                  onSuccess: () => setDraft((d) => ({ ...d, bearer_token: '', clear_bearer_token: undefined })),
-                },
-              )
-            }}
-          >
-            <ChangeError error={save.error} />
-            <Field name={`${name}-url`} label="Address" description="The API address, as this server reaches it.">
-              <Input
-                className={`${width.full} font-mono`}
-                type="url"
-                value={draft.url}
-                onValueChange={(url) => setDraft((d) => ({ ...d, url }))}
-                required
-              />
-            </Field>
-            <FieldRow>
-              <Field name={`${name}-username`} label="User name" description="Only if the API asks for basic auth.">
-                <Input
-                  className={width.name}
-                  autoComplete="off"
-                  value={draft.basic_auth.username}
-                  onValueChange={(username) => setDraft((d) => ({ ...d, basic_auth: { ...d.basic_auth, username } }))}
-                />
-              </Field>
-              <Field
-                name={`${name}-password`}
-                label="Password"
-                description={source.basic_auth.password_set ? 'Saved. Leave empty to keep it.' : 'Not set.'}
-              >
-                <Input
-                  className={width.name}
-                  type="password"
-                  autoComplete="new-password"
-                  value={draft.basic_auth.password}
-                  onValueChange={(password) => setDraft((d) => ({ ...d, basic_auth: { ...d.basic_auth, password } }))}
-                />
-              </Field>
-            </FieldRow>
-            <Field
-              name={`${name}-token`}
-              label="Bearer token"
-              description={source.bearer_token_set ? 'Saved. Leave empty to keep it.' : 'Only if the API asks for one.'}
+          {open ? null : (
+            <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+              <Text size="sm" color="subtle" mono className="truncate">
+                {source.url.trim() === '' ? 'No address set.' : source.url}
+              </Text>
+              <Button appearance="ghost" size="small" onClick={() => setEditing(true)}>
+                Edit {label} settings
+              </Button>
+            </div>
+          )}
+          {open ? (
+            <Form
+              aria-label={`${label} connection`}
+              onSubmit={(event) => {
+                event.preventDefault()
+                const file = draft.static_config_path?.trim()
+                save.mutate(
+                  { ...draft, url: draft.url.trim(), ...(file === undefined ? {} : { static_config_path: file }) },
+                  {
+                    // A removal that went through is done: the next save should
+                    // keep whatever token is typed, not remove it again. Both
+                    // token controls are locked while the save runs, so this
+                    // clears only what was sent.
+                    onSuccess: () => setDraft((d) => ({ ...d, bearer_token: '', clear_bearer_token: undefined })),
+                  },
+                )
+              }}
             >
-              <Input
-                className={width.full}
-                type="password"
-                autoComplete="new-password"
-                value={draft.bearer_token}
-                disabled={save.isPending || draft.clear_bearer_token === true}
-                onValueChange={(bearer_token) => setDraft((d) => ({ ...d, bearer_token }))}
-              />
-            </Field>
-            {source.bearer_token_set ? (
-              <Checkbox
-                label="Remove the saved token"
-                description="For an API that no longer asks for one."
-                checked={draft.clear_bearer_token === true}
-                disabled={save.isPending}
-                onCheckedChange={(checked) =>
-                  setDraft((d) => ({ ...d, bearer_token: '', clear_bearer_token: checked === true }))
-                }
-              />
-            ) : null}
-            {source.type === 'traefik' ? (
-              <Field
-                name={`${name}-static-config`}
-                label="Static configuration file"
-                description="The file this Traefik loads its plugins from, in the folder of Middleware Manager's own Traefik static configuration. With more than one Traefik, revocations are counted as enforced only on those whose file loads HHF Technology's mtlswhitelist."
-              >
+              <ChangeError error={save.error} />
+              <Field name={`${name}-url`} label="Address" description="The API address, as this server reaches it.">
                 <Input
                   className={`${width.full} font-mono`}
-                  placeholder="traefik.yml"
-                  value={draft.static_config_path ?? ''}
-                  onValueChange={(static_config_path) => setDraft((d) => ({ ...d, static_config_path }))}
+                  type="url"
+                  value={draft.url}
+                  onValueChange={(url) => setDraft((d) => ({ ...d, url }))}
+                  required
                 />
               </Field>
-            ) : null}
-            <Form.Actions>
-              <Button
-                type="button"
-                appearance="secondary"
-                className="mr-auto"
-                disabled={test.isPending}
-                onClick={() => test.mutate()}
+              <FieldRow>
+                <Field name={`${name}-username`} label="User name" description="Only if the API asks for basic auth.">
+                  <Input
+                    className={width.name}
+                    autoComplete="off"
+                    value={draft.basic_auth.username}
+                    onValueChange={(username) => setDraft((d) => ({ ...d, basic_auth: { ...d.basic_auth, username } }))}
+                  />
+                </Field>
+                <Field
+                  name={`${name}-password`}
+                  label="Password"
+                  description={source.basic_auth.password_set ? 'Saved. Leave empty to keep it.' : 'Not set.'}
+                >
+                  <Input
+                    className={width.name}
+                    type="password"
+                    autoComplete="new-password"
+                    value={draft.basic_auth.password}
+                    onValueChange={(password) => setDraft((d) => ({ ...d, basic_auth: { ...d.basic_auth, password } }))}
+                  />
+                </Field>
+              </FieldRow>
+              <Field
+                name={`${name}-token`}
+                label="Bearer token"
+                description={source.bearer_token_set ? 'Saved. Leave empty to keep it.' : 'Only if the API asks for one.'}
               >
-                Test the saved connection
-              </Button>
-              <Button type="submit" appearance="secondary" disabled={save.isPending || draft.url.trim() === ''}>
-                Save {label} settings
-              </Button>
-            </Form.Actions>
-          </Form>
-          <ConnectionResult test={test} />
+                <Input
+                  className={width.full}
+                  type="password"
+                  autoComplete="new-password"
+                  value={draft.bearer_token}
+                  disabled={save.isPending || draft.clear_bearer_token === true}
+                  onValueChange={(bearer_token) => setDraft((d) => ({ ...d, bearer_token }))}
+                />
+              </Field>
+              {source.bearer_token_set ? (
+                <Checkbox
+                  label="Remove the saved token"
+                  description="For an API that no longer asks for one."
+                  checked={draft.clear_bearer_token === true}
+                  disabled={save.isPending}
+                  onCheckedChange={(checked) =>
+                    setDraft((d) => ({ ...d, bearer_token: '', clear_bearer_token: checked === true }))
+                  }
+                />
+              ) : null}
+              {source.type === 'traefik' ? (
+                <Field
+                  name={`${name}-static-config`}
+                  label="Static configuration file"
+                  description="The file this Traefik loads its plugins from, in the folder of Middleware Manager's own Traefik static configuration. With more than one Traefik, revocations are counted as enforced only on those whose file loads HHF Technology's mtlswhitelist."
+                >
+                  <Input
+                    className={`${width.full} font-mono`}
+                    placeholder="traefik.yml"
+                    value={draft.static_config_path ?? ''}
+                    onValueChange={(static_config_path) => setDraft((d) => ({ ...d, static_config_path }))}
+                  />
+                </Field>
+              ) : null}
+              <Form.Actions>
+                <Button
+                  type="button"
+                  appearance="secondary"
+                  className="mr-auto"
+                  disabled={test.isPending}
+                  onClick={() => test.mutate()}
+                >
+                  Test the saved connection
+                </Button>
+                <Button type="submit" appearance="secondary" disabled={save.isPending || draft.url.trim() === ''}>
+                  Save {label} settings
+                </Button>
+              </Form.Actions>
+            </Form>
+          ) : null}
+          {open ? <ConnectionResult test={test} /> : null}
         </div>
       </ContentBlock.Content>
     </ContentBlock>
