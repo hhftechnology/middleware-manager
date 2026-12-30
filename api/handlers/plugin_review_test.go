@@ -366,14 +366,22 @@ func TestRemoveLeavesAnotherModuleUnderTheSameKey(t *testing.T) {
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("removing team-a's check = %d: %s, want 404", rec.Code, rec.Body)
 	}
-	if written, _ := os.ReadFile(filepath.Join(dir, "traefik.yml")); string(written) != static {
+	written, err := os.ReadFile(filepath.Join(dir, "traefik.yml"))
+	if err != nil {
+		t.Fatalf("reading the static configuration: %v", err)
+	}
+	if string(written) != static {
 		t.Errorf("the file changed:\n%s", written)
 	}
 
 	// An entry that names no module is still removed by its key, as before.
 	h2, dir2 := staticHandler(t, "traefik.yml", map[string]string{"traefik.yml": "experimental:\n  plugins:\n    check:\n      version: v1.0.0\n"})
 	wantStatus(t, call(t, h2.RemovePlugin, http.MethodDelete, "/api/plugins/remove", `{"moduleName":"github.com/team-a/check"}`, nil), http.StatusOK)
-	if written, _ := os.ReadFile(filepath.Join(dir2, "traefik.yml")); strings.Contains(string(written), "check") {
+	written, err = os.ReadFile(filepath.Join(dir2, "traefik.yml"))
+	if err != nil {
+		t.Fatalf("reading the static configuration: %v", err)
+	}
+	if strings.Contains(string(written), "check") {
 		t.Errorf("an entry with no module was not removed:\n%s", written)
 	}
 }
