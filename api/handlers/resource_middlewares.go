@@ -332,5 +332,7 @@ func entrypointRepeatMessage(ref, entrypoint string) string {
 	if strings.Contains(entrypoint, " and ") {
 		which = fmt.Sprintf("Traefik's %s entry points already add %s to every router on them", entrypoint, services.QualifyRef(ref, "http"))
 	}
-	return which + ", so adding it here would run it twice. It is already in effect for this resource."
+	return which + ", so adding it here would run it twice. It is already in effect for this resource. " +
+		"This goes by the router's entry points as last read from the data source, every 30 seconds: " +
+		"if you have just changed them, try again once the change has been read."
 }

@@ -47,7 +47,9 @@ func (f *PluginFetcher) SetRuntime(runtime *PluginFetcher) {
 
 // NewPluginFetcher creates a new plugin fetcher
 func NewPluginFetcher(config models.DataSourceConfig) *PluginFetcher {
-	httpClient := GetHTTPClient()
+	// The source's own client, so skip_tls_verify is honoured here as it is
+	// by the other readers of the same source.
+	httpClient := ClientFor(config)
 
 	return &PluginFetcher{
 		config:      config,
@@ -146,28 +148,13 @@ func (f *PluginFetcher) fetchMiddlewares(ctx context.Context) ([]models.TraefikM
 		return NewPangolinFetcher(f.config).GetTraefikMiddlewares(ctx)
 	}
 
-	url := f.config.URL + "/api/http/middlewares"
-
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	// Every page: Traefik answers 100 entries a page, and a plugin
+	// middleware after the first hundred would read as unused.
+	traefik := NewTraefikFetcher(f.config)
+	traefik.httpClient = f.httpClient
+	body, err := traefik.fetchAllPages(ctx, strings.TrimSuffix(f.config.URL, "/")+"/api/http/middlewares")
 	if err != nil {
-		return nil, fmt.Errorf("failed to create request: %w", err)
-	}
-
-	applyDataSourceCredentials(req, f.config)
-
-	resp, err := f.httpClient.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("HTTP request failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("unexpected status code: %d", resp.StatusCode)
-	}
-
-	body, err := readUpstreamBody(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
+		return nil, err
 	}
 
 	// Try to decode as array or map
