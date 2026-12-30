@@ -7,15 +7,16 @@ import (
 )
 
 // TestEveryBuiltInMiddlewareIsKnown covers Traefik v3.8's own middlewares,
-// encodedCharacters among them, which call no backend of their own.
+// encodedCharacters among them, which call no backend of their own, apart
+// from ForwardAuth and Tap, which do.
 func TestEveryBuiltInMiddlewareIsKnown(t *testing.T) {
-	for _, kind := range []string{"encodedcharacters", "headers", "tap", "ratelimit"} {
-		if callsOwnBackend(kind) {
+	for _, kind := range []string{"encodedcharacters", "headers", "ratelimit"} {
+		if callsOwnBackend(kind, false) {
 			t.Errorf("callsOwnBackend(%q) = true, want a built-in", kind)
 		}
 	}
-	for _, kind := range []string{"forwardauth", "crowdsec"} {
-		if !callsOwnBackend(kind) {
+	for _, kind := range []string{"forwardauth", "tap", "crowdsec"} {
+		if !callsOwnBackend(kind, false) {
 			t.Errorf("callsOwnBackend(%q) = false, want its backend unchecked", kind)
 		}
 	}

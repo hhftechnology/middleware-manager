@@ -99,10 +99,13 @@ var builtinMiddlewareKinds = map[string]bool{
 }
 
 // callsOwnBackend is whether a middleware of this kind depends on a service
-// Traefik's API says nothing about: a ForwardAuth, or any plugin, which may
-// call one, as CrowdSec calls its LAPI. An unknown kind is not guessed at.
-func callsOwnBackend(kind string) bool {
-	return kind == "forwardauth" || (kind != "" && !builtinMiddlewareKinds[kind])
+// Traefik's API says nothing about: a ForwardAuth; a Tap, which can refuse a
+// request when its record service cannot be reached; or any plugin, which may
+// call one, as CrowdSec calls its LAPI. A plugin is known by its settings, as
+// its kind is its key and can match a built-in's. An unknown kind is not
+// guessed at.
+func callsOwnBackend(kind string, plugin bool) bool {
+	return plugin || kind == "forwardauth" || kind == "tap" || (kind != "" && !builtinMiddlewareKinds[kind])
 }
 
 // EntrypointInfo is one entry point and the middlewares it adds.
@@ -382,10 +385,14 @@ func (r *EntrypointReader) read(ctx context.Context) *EntrypointSnapshot {
 		// not known to be missing or working.
 		listed := !slices.Contains(data.Unread, "http_middlewares")
 		known := map[string]models.TraefikMiddleware{}
+		plugins := map[string]bool{}
 		for _, mw := range data.HTTPMiddlewares {
 			ref := QualifyRef(mw.Name, mw.Provider)
 			known[ref] = mw
 			snapshot.kinds[ref] = strings.ToLower(mw.Type)
+			if mw.IsPlugin {
+				plugins[ref] = true
+			}
 		}
 		for _, ep := range data.Entrypoints {
 			info := EntrypointInfo{Name: ep.Name}
@@ -402,7 +409,7 @@ func (r *EntrypointReader) read(ctx context.Context) *EntrypointSnapshot {
 						entry.Status = "error"
 					}
 					entry.Kind = snapshot.kinds[ref]
-					if entry.Status == "enabled" && callsOwnBackend(entry.Kind) {
+					if entry.Status == "enabled" && callsOwnBackend(entry.Kind, plugins[ref]) {
 						entry.Backend = BackendUnchecked
 					}
 					info.Middlewares = append(info.Middlewares, entry)

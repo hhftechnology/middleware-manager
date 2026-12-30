@@ -151,6 +151,11 @@ type TraefikMiddleware struct {
 	Provider string                 `json:"provider,omitempty"`
 	Status   string                 `json:"status,omitempty"`
 	Config   map[string]interface{} `json:"config,omitempty"`
+	// IsPlugin is whether Traefik's API reported plugin settings for it.
+	// Traefik names a plugin middleware's type after the plugin's key, which
+	// can match a built-in's, such as "headers". The settings themselves are
+	// not kept, as they can hold credentials, and the flag is never sent.
+	IsPlugin bool `json:"-"`
 }
 
 // ResourceCollection represents a collection of resources
