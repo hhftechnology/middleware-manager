@@ -292,6 +292,10 @@ func (cp *ConfigProxy) buildConfig(ctx context.Context, reuse *baseCopy) (config
 		if cp.generation == generation && cp.cacheGeneration == generation {
 			lastGood, kept, mergedUnder = cp.cache, cp.cacheBase, cp.cacheCoverage
 		}
+		// What the entry points add may have been read again during the
+		// failed fetch: the fallback, and its publication, go by the
+		// reading counted now.
+		coverage = cp.coverage
 		cp.cacheMutex.RUnlock()
 		// The last good build left a router's own middleware out on a
 		// Traefik read that no longer counts, or was merged before what the
