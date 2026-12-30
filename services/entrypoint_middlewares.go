@@ -75,6 +75,33 @@ type EntrypointMiddleware struct {
 	// Status is "enabled", "missing", "error", or "unknown" when only the
 	// static file was read.
 	Status string `json:"status"`
+	// Backend is "unchecked" for a middleware that calls a service of its
+	// own, a plugin such as CrowdSec or a ForwardAuth, when Traefik reports
+	// it enabled. Enabled says Traefik loaded it, not that it reaches that
+	// service: a CrowdSec bouncer whose LAPI cannot be reached stays enabled
+	// while it refuses every request.
+	Backend string `json:"backend,omitempty"`
+}
+
+// BackendUnchecked marks an enabled middleware whose own service Traefik's
+// API does not report on.
+const BackendUnchecked = "unchecked"
+
+// builtinMiddlewareKinds are Traefik's own HTTP middleware types, in lower
+// case as its API reports them. A type outside them is a plugin's name.
+var builtinMiddlewareKinds = map[string]bool{
+	"addprefix": true, "basicauth": true, "buffering": true, "chain": true, "circuitbreaker": true,
+	"compress": true, "contenttype": true, "digestauth": true, "errors": true, "forwardauth": true,
+	"grpcweb": true, "headers": true, "ipallowlist": true, "ipwhitelist": true, "inflightreq": true,
+	"passtlsclientcert": true, "ratelimit": true, "redirectregex": true, "redirectscheme": true,
+	"replacepath": true, "replacepathregex": true, "retry": true, "stripprefix": true, "stripprefixregex": true,
+}
+
+// callsOwnBackend is whether a middleware of this kind depends on a service
+// Traefik's API says nothing about: a ForwardAuth, or any plugin, which may
+// call one, as CrowdSec calls its LAPI. An unknown kind is not guessed at.
+func callsOwnBackend(kind string) bool {
+	return kind == "forwardauth" || (kind != "" && !builtinMiddlewareKinds[kind])
 }
 
 // EntrypointInfo is one entry point and the middlewares it adds.
@@ -374,6 +401,9 @@ func (r *EntrypointReader) read(ctx context.Context) *EntrypointSnapshot {
 						entry.Status = "error"
 					}
 					entry.Kind = snapshot.kinds[ref]
+					if entry.Status == "enabled" && callsOwnBackend(entry.Kind) {
+						entry.Backend = BackendUnchecked
+					}
 					info.Middlewares = append(info.Middlewares, entry)
 				}
 			}

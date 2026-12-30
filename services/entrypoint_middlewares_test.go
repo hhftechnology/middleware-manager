@@ -145,7 +145,7 @@ func TestEntrypointReaderPrefersTraefikAPI(t *testing.T) {
 		t.Fatalf("source = %q", s.Source)
 	}
 	want := []EntrypointMiddleware{
-		{Ref: "crowdsec@file", Kind: "crowdsec", Status: "enabled"},
+		{Ref: "crowdsec@file", Kind: "crowdsec", Status: "enabled", Backend: BackendUnchecked},
 		{Ref: "ghost@file", Status: "missing"},
 		{Ref: "broken@file", Kind: "bouncer", Status: "error"},
 	}
