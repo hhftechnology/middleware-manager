@@ -3,6 +3,7 @@ package services
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -106,6 +107,38 @@ func TestResourceMTLSMiddleware(t *testing.T) {
 			want:     `{"caFiles":["/certs/ca.crt"],"rejectMessage":{"code":403,"message":"Certificate needed"}}`,
 		},
 		{
+			name:     "external data saved empty, as the screen saves a blank field, is left out",
+			global:   &mtlsConfigData{CACertPath: "/certs/ca.crt"},
+			resource: resourceData{ID: "res-1", MTLSExternal: text(`{}`)},
+			want:     `{"caFiles":["/certs/ca.crt"]}`,
+		},
+		{
+			name:     "external data saved as null is left out",
+			global:   &mtlsConfigData{CACertPath: "/certs/ca.crt"},
+			resource: resourceData{ID: "res-1", MTLSExternal: text(`null`)},
+			want:     `{"caFiles":["/certs/ca.crt"]}`,
+		},
+		{
+			name:     "an empty object inside external data is left out and the rest kept",
+			global:   &mtlsConfigData{CACertPath: "/certs/ca.crt"},
+			resource: resourceData{ID: "res-1", MTLSExternal: text(`{"url":"https://allow.example.com","headers":{},"skipTlsVerify":false}`)},
+			want:     `{"caFiles":["/certs/ca.crt"],"externalData":{"skipTlsVerify":false,"url":"https://allow.example.com"}}`,
+		},
+		{
+			name:     "empty objects and lists inside rules are left out",
+			global:   &mtlsConfigData{CACertPath: "/certs/ca.crt"},
+			resource: resourceData{ID: "res-1", MTLSRules: text(`[{"type":"header","headers":{}},{"type":"ipRange","ranges":[]},{"type":"anyOf","rules":[{"type":"header","headers":{"X":"1"},"extra":null}]}]`)},
+			want:     `{"caFiles":["/certs/ca.crt"],"rules":[{"type":"header"},{"type":"ipRange"},{"rules":[{"headers":{"X":"1"},"type":"header"}],"type":"anyOf"}]}`,
+		},
+		{
+			name: "empty objects inside the global rules and headers are left out",
+			global: &mtlsConfigData{CACertPath: "/certs/ca.crt",
+				Rules:          []interface{}{map[string]interface{}{"type": "header", "headers": map[string]interface{}{}}},
+				RequestHeaders: map[string]string{}},
+			resource: resourceData{ID: "res-1"},
+			want:     `{"caFiles":["/certs/ca.crt"],"rules":[{"type":"header"}]}`,
+		},
+		{
 			name:   "resource settings that are not JSON are left out with a warning",
 			global: global,
 			resource: resourceData{ID: "res-1", MTLSRules: text(`[{`), MTLSRequestHdrs: text(`{"X":1}`),
@@ -129,6 +162,9 @@ func TestResourceMTLSMiddleware(t *testing.T) {
 			}
 			if string(body) != tt.want {
 				t.Errorf("mtlswhitelist =\n%s\nwant\n%s", body, tt.want)
+			}
+			if path := emptyValuePath(entry, ""); path != "" {
+				t.Errorf("the middleware holds an empty value at %s, which Traefik reads as an empty string", path)
 			}
 			warnings := 0
 			for _, line := range logLines(logs) {
@@ -177,4 +213,42 @@ func TestSecureHeadersMiddleware(t *testing.T) {
 			}
 		})
 	}
+}
+
+// emptyValuePath returns where in a configuration there is a nil, an empty
+// object or an empty list, or "" when there is none. Traefik's HTTP and file
+// providers read an empty object or list as an empty string, so a plugin that
+// wants an object there refuses its whole configuration.
+func emptyValuePath(value interface{}, at string) string {
+	switch v := value.(type) {
+	case nil:
+		return at + " (null)"
+	case map[string]interface{}:
+		if len(v) == 0 {
+			return at + " (empty object)"
+		}
+		for key, inner := range v {
+			if path := emptyValuePath(inner, at+"."+key); path != "" {
+				return path
+			}
+		}
+	case map[string]string:
+		if len(v) == 0 {
+			return at + " (empty object)"
+		}
+	case []interface{}:
+		if len(v) == 0 {
+			return at + " (empty list)"
+		}
+		for i, inner := range v {
+			if path := emptyValuePath(inner, fmt.Sprintf("%s[%d]", at, i)); path != "" {
+				return path
+			}
+		}
+	case []string:
+		if len(v) == 0 {
+			return at + " (empty list)"
+		}
+	}
+	return ""
 }
