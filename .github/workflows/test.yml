@@ -284,6 +284,17 @@ jobs:
       - name: Run browser tests
         run: pnpm run test:e2e
 
+      # A picture of every screen at desktop and phone widths, in both
+      # themes, for looking over a layout change before and after.
+      - name: Upload the screen pictures
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: screen-pictures
+          path: ui/test-results/screenshots
+          if-no-files-found: ignore
+          retention-days: 14
+
       - name: Upload the report
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
