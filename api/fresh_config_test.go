@@ -28,7 +28,13 @@ func TestFreshConfigAfterWrites(t *testing.T) {
 		// CodeRabbit on PR 145: a gateway preview rolls its change back, so
 		// it must not drop the last good build Traefik falls back on.
 		{name: "a gateway preview", method: http.MethodPost, path: "/api/browser-gateways/g/middlewares?dry_run=true", status: http.StatusOK, want: 0},
-		{name: "a gateway change applied", method: http.MethodPost, path: "/api/browser-gateways/g/middlewares?dry_run=false", status: http.StatusOK, want: 1},
+		{name: "a gateway preview with other parameters", method: http.MethodPost, path: "/api/browser-gateways/g/middlewares?dry_run=true&x=1", status: http.StatusOK, want: 0},
+		{name: "a gateway change taken", method: http.MethodPost, path: "/api/browser-gateways/g/middlewares?dry_run=false", status: http.StatusOK, want: 1},
+		{name: "a gateway removal preview", method: http.MethodDelete, path: "/api/browser-gateways/g/external-middlewares/crowdsec@file?dry_run=true", status: http.StatusOK, want: 0},
+		// Only the gateway routes treat dry_run as a preview: any other
+		// route takes the change, so it still ends the cache.
+		{name: "a change elsewhere marked dry_run", method: http.MethodPost, path: "/api/resources/r/middlewares?dry_run=true", status: http.StatusOK, want: 1},
+		{name: "a gateway-like path elsewhere", method: http.MethodPost, path: "/api/browser-gatewaysx/g?dry_run=true", status: http.StatusOK, want: 1},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
