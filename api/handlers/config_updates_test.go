@@ -241,6 +241,22 @@ func TestConfigHandler_UpdateMTLSWhitelistConfig(t *testing.T) {
 			wantExternal: "",
 		},
 		{
+			name:         "external data left blank on the screen, sent as an empty object, is stored as nothing",
+			body:         `{"rules":[],"request_headers":{},"reject_code":403,"external_data":{}}`,
+			wantRules:    "[]",
+			wantHeaders:  "{}",
+			wantCode:     "403",
+			wantExternal: "",
+		},
+		{
+			name:         "external data sent as null is stored as nothing",
+			body:         `{"external_data":null}`,
+			wantRules:    "[]",
+			wantHeaders:  "{}",
+			wantCode:     "403",
+			wantExternal: "",
+		},
+		{
 			name: "every field given",
 			body: `{"rules":[{"type":"header","headers":{"X-A":"1"}}],"request_headers":{"X-Cert":"[[.Cert.Subject.CommonName]]"},` +
 				`"reject_message":"go away","reject_code":401,"refresh_interval":"30s","external_data":{"url":"http://10.0.0.1"}}`,
