@@ -353,8 +353,8 @@ func (h *PluginHandler) mergeWithLocalConfig(apiPlugins []models.PluginResponse,
 				}
 			}
 			// Pangolin cannot say whether Traefik loaded a plugin, but
-			// Traefik's API, read beside it, can: its enabled stands.
-			if !reportsLoaded && plugin.Status != "enabled" {
+			// Traefik's API, read beside it, can: what it reports stands.
+			if !reportsLoaded && (plugin.Status == "referenced" || plugin.Status == "") {
 				plugin.Status = "configured"
 			}
 			apiPlugins[i] = plugin

@@ -237,6 +237,11 @@ func (f *PluginFetcher) buildPluginResponses(middlewares []models.TraefikMiddlew
 	// Map to track unique plugins and their usage
 	pluginMap := make(map[string]*models.PluginResponse)
 
+	// running names the plugins at least one middleware of which Traefik
+	// reports as working, or that a source without a status names.
+	running := map[string]bool{}
+	runs := func(mw models.TraefikMiddleware) bool { return mw.Status == "" || mw.Status == "enabled" }
+
 	// Extract plugins from middlewares - if a middleware references a plugin, it's running
 	for _, mw := range middlewares {
 		// Check if this middleware is a plugin type
@@ -269,6 +274,9 @@ func (f *PluginFetcher) buildPluginResponses(middlewares []models.TraefikMiddlew
 		// Track usage
 		plugin.UsageCount++
 		plugin.UsedBy = append(plugin.UsedBy, mw.Name)
+		if runs(mw) {
+			running[pluginName] = true
+		}
 	}
 
 	// Also scan middlewares for plugin provider patterns (e.g., "plugin-badger@file")
@@ -279,6 +287,9 @@ func (f *PluginFetcher) buildPluginResponses(middlewares []models.TraefikMiddlew
 			// Extract plugin name from middleware name
 			pluginName := extractPluginNameFromMiddlewareName(mw.Name)
 			if pluginName != "" && pluginMap[pluginName] == nil {
+				if runs(mw) {
+					running[pluginName] = true
+				}
 				pluginMap[pluginName] = &models.PluginResponse{
 					Name:        pluginName,
 					ModuleName:  pluginName,
@@ -342,6 +353,15 @@ func (f *PluginFetcher) buildPluginResponses(middlewares []models.TraefikMiddlew
 					UsedBy:      []string{},
 				}
 			}
+		}
+	}
+
+	// A plugin whose every middleware Traefik reports as not working is not
+	// shown as enabled, even where the overview lists the plugin as loaded:
+	// nothing that uses it runs. Its usage is still counted.
+	for name, plugin := range pluginMap {
+		if plugin.Status == "enabled" && plugin.UsageCount > 0 && !running[name] {
+			plugin.Status = "error"
 		}
 	}
 
