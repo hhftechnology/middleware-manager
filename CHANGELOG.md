@@ -5,6 +5,12 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `/api/traefik-config/status` warns with `repeated_plugin` when a router runs two or more middlewares of the same plugin, such as Middleware Manager's Crowdsec and `crowdsec@file` assigned together, and the resource shows the notice. It counts what the router's entry points add, its own middlewares and the chains in them, made here or reported by Traefik's API from another provider. A plugin is told by its key, or by the module the key loads in Traefik's static configuration, not by a middleware's name. Nothing is removed or refused, the same middleware named twice is handled as before, and a repeat already reported as `entrypoint_same_kind` gets no second notice.
+
 ## [5.1.0] - 2026-12-16
 
 ### Added
