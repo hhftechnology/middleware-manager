@@ -9,6 +9,7 @@ import { Select } from '@/design-system/components/Select'
 import { TextArea } from '@/design-system/components/TextArea'
 import { formatJson } from '@/lib/json'
 import type { TypeInfo } from '@/lib/middlewareTypes'
+import { width } from '@/lib/widths'
 import {
   chooseType,
   draftOf,
@@ -66,6 +67,7 @@ export function TypedConfigForm(props: TypedConfigFormProps) {
       <FieldRow>
         <Field name="name" label="Name" {...problems.field('name')}>
           <Input
+            className={width.full}
             value={draft.name}
             onValueChange={(name) => {
               setDraft((d) => ({ ...d, name }))
@@ -81,6 +83,7 @@ export function TypedConfigForm(props: TypedConfigFormProps) {
           {...problems.field('type')}
         >
           <Select
+            className={width.full}
             placeholder="Choose a type"
             value={draft.type}
             onValueChange={(value) => {
@@ -106,7 +109,7 @@ export function TypedConfigForm(props: TypedConfigFormProps) {
       >
         <TextArea
           rows={12}
-          className="font-mono"
+          className={`${width.full} font-mono`}
           value={draft.configText}
           onValueChange={(configText) => {
             setDraft((d) => ({ ...d, configText, edited: true }))
@@ -115,6 +118,8 @@ export function TypedConfigForm(props: TypedConfigFormProps) {
         />
       </Field>
       <Form.Actions>
+        {/* A destructive action, such as Delete, starts the row, away from Save. */}
+        {extraActions ? <div className="mr-auto flex gap-2">{extraActions}</div> : null}
         {info ? (
           <Button
             type="button"
@@ -127,7 +132,6 @@ export function TypedConfigForm(props: TypedConfigFormProps) {
             Use the example
           </Button>
         ) : null}
-        {extraActions}
         <Button type="submit" disabled={pending}>
           {submitLabel}
         </Button>

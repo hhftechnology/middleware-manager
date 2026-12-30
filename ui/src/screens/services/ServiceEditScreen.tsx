@@ -45,7 +45,7 @@ function NewService() {
     success: (input) => `${input.name} created`,
   })
   return (
-    <Screen title="New service" trail={<Trail name="New service" />}>
+    <Screen title="New service" layout="column" trail={<Trail name="New service" />}>
       <TypedConfigForm
         noun="New service"
         types={SERVICE_TYPES}
@@ -75,7 +75,7 @@ function ExistingService({ id }: { id: string }) {
 /** A service Pangolin declared: shown so a person can see it, but Pangolin's to change. */
 function PangolinService({ service }: { service: Service }) {
   return (
-    <Screen title={service.name} trail={<Trail name={service.name} />}>
+    <Screen title={service.name} layout="column" trail={<Trail name={service.name} />}>
       <ContentBlock headingLevel={2}>
         <ContentBlock.Header icon={Server}>{serviceTypeLabel(service.type)}, set by Pangolin</ContentBlock.Header>
         <ContentBlock.Content>
@@ -105,7 +105,7 @@ function EditService({ service }: { service: Service }) {
   })
 
   return (
-    <Screen title={service.name} trail={<Trail name={service.name} />}>
+    <Screen title={service.name} layout="column" trail={<Trail name={service.name} />}>
       <TypedConfigForm
         noun="Service"
         types={SERVICE_TYPES}
