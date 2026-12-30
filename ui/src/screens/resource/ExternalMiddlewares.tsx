@@ -7,13 +7,13 @@ import { resourcesApi, type ExternalMiddleware, type Resource } from '@/api/reso
 import { traefikApi } from '@/api/traefik'
 import { ChangeError } from '@/components/ChangeError'
 import { InlineFields } from '@/components/InlineFields'
+import { NamePicker } from '@/components/NamePicker'
 import { QueryState } from '@/components/QueryState'
 import { Button } from '@/design-system/components/Button'
 import { ContentBlock } from '@/design-system/components/ContentBlock'
 import { Field } from '@/design-system/components/Field'
 import { Form } from '@/design-system/components/Form'
 import { NumberInput } from '@/design-system/components/NumberInput'
-import { Select } from '@/design-system/components/Select'
 import { Table, type TableColumn } from '@/design-system/components/Table'
 import { Text } from '@/design-system/components/Text'
 import { providerOf } from '@/lib/traefikNames'
@@ -136,21 +136,16 @@ function AddExternal({ resource, taken }: { resource: Resource; taken: string[] 
                 nativeLabel={false}
                 error={missing ? 'Choose a middleware to add.' : undefined}
               >
-                <Select
-                  className={width.name}
+                <NamePicker
+                  options={names.map((name) => ({ value: name, label: name }))}
                   placeholder="Choose a middleware"
+                  searchPlaceholder="Search Traefik's middlewares"
                   value={choice}
-                  onValueChange={(value) => {
-                    setChoice(typeof value === 'string' ? value : null)
+                  onChange={(value) => {
+                    setChoice(value)
                     setMissing(false)
                   }}
-                >
-                  {names.map((name) => (
-                    <Select.Item key={name} value={name}>
-                      {name}
-                    </Select.Item>
-                  ))}
-                </Select>
+                />
               </Field>
               <Field name="external-priority" label="Priority" description="Higher runs first.">
                 <NumberInput

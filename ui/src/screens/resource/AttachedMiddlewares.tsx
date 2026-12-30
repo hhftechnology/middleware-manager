@@ -9,12 +9,12 @@ import { middlewarePath } from '@/app/routes'
 import { ChangeError } from '@/components/ChangeError'
 import { AppLink } from '@/components/RouterLinks'
 import { InlineFields } from '@/components/InlineFields'
+import { NamePicker } from '@/components/NamePicker'
 import { Button } from '@/design-system/components/Button'
 import { ContentBlock } from '@/design-system/components/ContentBlock'
 import { Field } from '@/design-system/components/Field'
 import { Form } from '@/design-system/components/Form'
 import { NumberInput } from '@/design-system/components/NumberInput'
-import { Select } from '@/design-system/components/Select'
 import { Table, type TableColumn } from '@/design-system/components/Table'
 import { parseAttached, type AttachedMiddleware } from '@/lib/chain'
 import { width } from '@/lib/widths'
@@ -132,21 +132,16 @@ function AddMiddleware({ resource, attachedIds }: { resource: Resource; attached
           nativeLabel={false}
           error={missing ? 'Choose a middleware to add.' : undefined}
         >
-          <Select
-            className={width.name}
+          <NamePicker
+            options={available.map((middleware) => ({ value: middleware.id, label: middleware.name }))}
             placeholder="Choose a middleware"
+            searchPlaceholder="Search middlewares"
             value={choice}
-            onValueChange={(value) => {
-              setChoice(typeof value === 'string' ? value : null)
+            onChange={(value) => {
+              setChoice(value)
               setMissing(false)
             }}
-          >
-            {available.map((middleware) => (
-              <Select.Item key={middleware.id} value={middleware.id}>
-                {middleware.name}
-              </Select.Item>
-            ))}
-          </Select>
+          />
         </Field>
         <Field name="priority" label="Priority" description="Higher runs first.">
           <NumberInput
