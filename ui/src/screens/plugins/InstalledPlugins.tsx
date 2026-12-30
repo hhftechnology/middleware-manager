@@ -129,10 +129,19 @@ export function InstalledPlugins() {
           const notice = restartNotice(installed)
           return (
             <>
-              {notice ? (
+              {notice?.urgent ? (
                 <Banner type="info" title={notice.title}>
                   {notice.body}
                 </Banner>
+              ) : null}
+              {/* A reminder that holds whatever changed, so it is a line, not a notice. */}
+              {notice && !notice.urgent ? (
+                <Text size="sm" color="subtle">
+                  <Text render={<span />} size="sm" weight="semibold">
+                    {notice.title}
+                  </Text>{' '}
+                  {notice.body}
+                </Text>
               ) : null}
               {installed.length === 0 ? (
                 <Card emphasis="default" className="items-center py-8 text-center">

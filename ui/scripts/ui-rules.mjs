@@ -170,7 +170,7 @@ const ownedLayouts = [
  * takes its width from src/lib/widths.ts, so a priority is not drawn as wide
  * as a URL.
  */
-const sizedControls = new Set(['Input', 'NumberInput', 'Select', 'TextArea'])
+const sizedControls = new Set(['Combobox', 'Input', 'NumberInput', 'Select', 'TextArea'])
 
 /** Whether a className attribute names a width from src/lib/widths.ts. */
 function namesWidth(attribute, sf) {

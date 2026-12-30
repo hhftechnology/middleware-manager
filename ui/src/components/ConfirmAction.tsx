@@ -7,8 +7,12 @@ import { Button } from '@/design-system/components/Button'
 import { errorMessage } from './QueryState'
 
 export interface ConfirmActionProps {
-  /** The button that opens the question. */
-  trigger: ReactElement
+  /** The button that opens the question. Left out when a menu item opens it through `open`. */
+  trigger?: ReactElement
+  /** For a question opened from elsewhere, such as a menu item: whether it is showing. */
+  open?: boolean
+  /** Called when the question opens or closes, with `open`. */
+  onOpenChange?: (open: boolean) => void
   /** The question, naming the thing: "Delete rate-limit?" */
   title: string
   /** What happens, and that it cannot be undone. */
@@ -23,8 +27,21 @@ export interface ConfirmActionProps {
  * the action runs and shows the server's reason if it fails, so the answer
  * is never lost behind a closed dialog. Cancel takes the first focus.
  */
-export function ConfirmAction({ trigger, title, description, actionLabel, onConfirm }: ConfirmActionProps) {
-  const [open, setOpen] = useState(false)
+export function ConfirmAction({
+  trigger,
+  title,
+  description,
+  actionLabel,
+  onConfirm,
+  open: openProp,
+  onOpenChange,
+}: ConfirmActionProps) {
+  const [ownOpen, setOwnOpen] = useState(false)
+  const open = openProp ?? ownOpen
+  const setOpen = (next: boolean) => {
+    setOwnOpen(next)
+    onOpenChange?.(next)
+  }
   const [running, setRunning] = useState(false)
   const [failure, setFailure] = useState<string | null>(null)
   const cancelRef = useRef<HTMLButtonElement>(null)
@@ -50,7 +67,7 @@ export function ConfirmAction({ trigger, title, description, actionLabel, onConf
 
   return (
     <AlertDialog open={open} onOpenChange={changeOpen}>
-      <AlertDialog.Trigger render={trigger} />
+      {trigger ? <AlertDialog.Trigger render={trigger} /> : null}
       <AlertDialog.Popup width={480} initialFocus={cancelRef}>
         <AlertDialog.Title>{title}</AlertDialog.Title>
         <AlertDialog.Description>{description}</AlertDialog.Description>

@@ -10,6 +10,7 @@ import { resourcePath } from '@/app/routes'
 import { ChangeError } from '@/components/ChangeError'
 import { ConfirmAction } from '@/components/ConfirmAction'
 import { InlineFields } from '@/components/InlineFields'
+import { NamePicker } from '@/components/NamePicker'
 import { LoadError, LoadingRows } from '@/components/QueryState'
 import { AppLink } from '@/components/RouterLinks'
 import { Button } from '@/design-system/components/Button'
@@ -17,7 +18,6 @@ import { ContentBlock } from '@/design-system/components/ContentBlock'
 import { Field } from '@/design-system/components/Field'
 import { Form } from '@/design-system/components/Form'
 import { NumberInput } from '@/design-system/components/NumberInput'
-import { Select } from '@/design-system/components/Select'
 import { Table, type TableColumn } from '@/design-system/components/Table'
 import { Text } from '@/design-system/components/Text'
 import { middlewareCount } from '@/lib/resources'
@@ -327,19 +327,17 @@ function ApplyToEveryRouter({ gatewayId }: { gatewayId: number }) {
           description="Made here, or loaded in Traefik from another provider, such as crowdsec@file."
           nativeLabel={false}
         >
-          <Select
-            className={width.name}
+          <NamePicker
+            options={choices.map((item) => ({
+              value: item.value,
+              label: item.label,
+              group: item.target.kind === 'manager' ? 'Made in Middleware Manager' : 'From other providers',
+            }))}
             placeholder="Choose a middleware"
+            searchPlaceholder="Search middlewares"
             value={choice}
-            onValueChange={(value) => setChoice(typeof value === 'string' ? value : null)}
-            required
-          >
-            {choices.map((item) => (
-              <Select.Item key={item.value} value={item.value}>
-                {item.label}
-              </Select.Item>
-            ))}
-          </Select>
+            onChange={setChoice}
+          />
         </Field>
         <Field name="gateway-priority" label="Priority" description="Higher runs first.">
           <NumberInput

@@ -8,16 +8,15 @@ import type { Resource } from '@/api/resources'
 import { servicesApi } from '@/api/services'
 import { ChangeError } from '@/components/ChangeError'
 import { InlineFields } from '@/components/InlineFields'
+import { NamePicker } from '@/components/NamePicker'
 import { QueryState } from '@/components/QueryState'
 import { AppLink } from '@/components/RouterLinks'
 import { Button } from '@/design-system/components/Button'
 import { ContentBlock } from '@/design-system/components/ContentBlock'
 import { Field } from '@/design-system/components/Field'
 import { Form } from '@/design-system/components/Form'
-import { Select } from '@/design-system/components/Select'
 import { Text } from '@/design-system/components/Text'
 import { serviceTypeLabel } from '@/lib/serviceTypes'
-import { width } from '@/lib/widths'
 
 import { useChange } from '../shared/useChange'
 
@@ -124,21 +123,16 @@ function ChooseService({ resourceId, currentId }: { resourceId: string; currentI
           nativeLabel={false}
           error={missing ? 'Choose a service to use.' : undefined}
         >
-          <Select
-            className={width.name}
+          <NamePicker
+            options={options.map((service) => ({ value: service.id, label: service.name }))}
             placeholder="Choose a service"
+            searchPlaceholder="Search services"
             value={choice}
-            onValueChange={(value) => {
-              setChoice(typeof value === 'string' ? value : null)
+            onChange={(value) => {
+              setChoice(value)
               setMissing(false)
             }}
-          >
-            {options.map((service) => (
-              <Select.Item key={service.id} value={service.id}>
-                {service.name}
-              </Select.Item>
-            ))}
-          </Select>
+          />
         </Field>
       </InlineFields>
     </Form>

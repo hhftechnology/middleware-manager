@@ -76,6 +76,7 @@ test('a connection test answers with success or the reason it failed (#110)', as
   await expect(pangolin.getByText('Connected')).toBeVisible()
   await expect(pangolin.getByText('Connection test successful')).toBeVisible()
 
+  await page.getByRole('button', { name: 'Edit Traefik settings' }).click()
   const traefik = block(page, 'Traefik')
   await traefik.getByRole('button', { name: 'Test the saved connection' }).click()
   await expect(traefik.getByText('Connected')).toBeVisible()
@@ -103,6 +104,7 @@ test('a connection test answers with success or the reason it failed (#110)', as
 
 test('a saved address and sign-in come back, with the secret kept out of the form', async ({ page }) => {
   await open(page, '/settings', 'Settings')
+  await page.getByRole('button', { name: 'Edit Traefik settings' }).click()
   const form = page.getByRole('form', { name: 'Traefik connection' })
   await form.getByRole('textbox', { name: 'User name' }).fill('reader')
   await form.getByLabel('Password').fill('not-a-real-password')
@@ -110,6 +112,7 @@ test('a saved address and sign-in come back, with the secret kept out of the for
   await confirmed(page, 'Traefik settings saved')
 
   await page.reload()
+  await page.getByRole('button', { name: 'Edit Traefik settings' }).click()
   const reloaded = page.getByRole('form', { name: 'Traefik connection' })
   await expect(reloaded.getByRole('textbox', { name: 'User name' })).toHaveValue('reader')
   await expect(reloaded.getByLabel('Password')).toHaveValue('')

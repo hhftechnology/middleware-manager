@@ -5,6 +5,7 @@ import { keys } from '@/api/keys'
 import { mtlsApi, type CAFileCleanupResult, type CARollover, type MTLSConfig, type NewCA } from '@/api/mtls'
 import { ChangeError } from '@/components/ChangeError'
 import { ConfirmAction } from '@/components/ConfirmAction'
+import { DangerRow } from '@/components/DangerRow'
 import { FactList, type Fact } from '@/components/FactList'
 import { FieldRow } from '@/components/FieldRow'
 import { Banner } from '@/design-system/components/Banner'
@@ -248,15 +249,19 @@ function ExistingAuthority({ config, reportCleanup }: { config: MTLSConfig; repo
       <ChangeError error={crl.error} />
       <CertsPathForm initial={config.certs_base_path} />
       {config.previous_ca_until ? null : <RolloverForm config={config} />}
-      <div>
-        <ConfirmAction
-          trigger={<Button appearance="destructive">Delete certificate authority</Button>}
-          title="Delete the certificate authority?"
-          description="Every client certificate it signed stops working, and resources with mutual TLS refuse all visitors until you make a new one. This cannot be undone."
-          actionLabel="Delete certificate authority"
-          onConfirm={() => remove.mutateAsync(undefined)}
-        />
-      </div>
+      <DangerRow
+        title="Delete the certificate authority"
+        description="Every client certificate it signed stops working until you make a new one."
+        action={
+          <ConfirmAction
+            trigger={<Button appearance="destructive">Delete certificate authority</Button>}
+            title="Delete the certificate authority?"
+            description="Every client certificate it signed stops working, and resources with mutual TLS refuse all visitors until you make a new one. This cannot be undone."
+            actionLabel="Delete certificate authority"
+            onConfirm={() => remove.mutateAsync(undefined)}
+          />
+        }
+      />
     </div>
   )
 }
