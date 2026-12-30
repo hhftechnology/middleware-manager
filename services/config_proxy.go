@@ -123,8 +123,15 @@ type ConfigProxy struct {
 	// the upstream cannot be read, the build can be merged again once a
 	// Traefik read it left a middleware out on stops counting.
 	cacheBase *baseCopy
-	started   uint64
-	published uint64
+	// coverage counts changes to what Traefik's entry points are read to
+	// add, and cacheCoverage is the count the cached build was merged under.
+	// Such a change ends the cache like an invalidation, but leaves the
+	// cached build and its base standing for the source and settings, so
+	// while the upstream cannot be read they are merged again against it.
+	coverage      uint64
+	cacheCoverage uint64
+	started       uint64
+	published     uint64
 	// warnings are the overrides the last merge left out, kept with the
 	// cache they describe.
 	warnings []ProxyWarning
@@ -262,7 +269,7 @@ func (cp *ConfigProxy) buildConfig(ctx context.Context, reuse *baseCopy) (config
 
 	cp.cacheMutex.Lock()
 	cp.started++
-	build, generation := cp.started, cp.generation
+	build, generation, coverage := cp.started, cp.generation, cp.coverage
 	cp.cacheMutex.Unlock()
 
 	// Build the base config OUTSIDE the lock to avoid blocking readers
@@ -281,15 +288,19 @@ func (cp *ConfigProxy) buildConfig(ctx context.Context, reuse *baseCopy) (config
 		cp.cacheMutex.RLock()
 		var lastGood *ProxiedTraefikConfig
 		var kept *baseCopy
+		var mergedUnder uint64
 		if cp.generation == generation && cp.cacheGeneration == generation {
-			lastGood, kept = cp.cache, cp.cacheBase
+			lastGood, kept, mergedUnder = cp.cache, cp.cacheBase, cp.cacheCoverage
 		}
 		cp.cacheMutex.RUnlock()
 		// The last good build left a router's own middleware out on a
-		// Traefik read that no longer counts. Its base, Pangolin's last
-		// answer or Traefik's last router read, is merged again, so those
+		// Traefik read that no longer counts, or was merged before what the
+		// entry points add was read again, as when Traefik's API stops
+		// answering. Its base, Pangolin's last answer or Traefik's last
+		// router read, is merged again against what is read now, so those
 		// routers get their own copies back and nothing else changes.
-		if lastGood.omissionsExpired(cp.clock()) && kept != nil {
+		remerge := mergedUnder != coverage || lastGood.omissionsExpired(cp.clock())
+		if lastGood != nil && remerge && kept != nil {
 			if rebuilt, rebuiltOwned, err := cp.restoreBase(kept); err == nil {
 				config, owned, base = rebuilt, rebuiltOwned, kept
 			}
@@ -345,7 +356,8 @@ func (cp *ConfigProxy) buildConfig(ctx context.Context, reuse *baseCopy) (config
 	// with a middleware left out on a Traefik read that has stopped counting,
 	// as one made again can be: it is made once only.
 	cp.cacheMutex.Lock()
-	if build <= cp.published || generation != cp.generation || config.omissionsExpired(cp.clock()) {
+	if build <= cp.published || generation != cp.generation || coverage != cp.coverage ||
+		config.omissionsExpired(cp.clock()) {
 		var replacement *ProxiedTraefikConfig
 		if cp.cacheGeneration == cp.generation && cp.clock().Before(cp.cacheExpiry) {
 			replacement = cp.cache
@@ -360,6 +372,7 @@ func (cp *ConfigProxy) buildConfig(ctx context.Context, reuse *baseCopy) (config
 	cp.cache = config
 	cp.cacheBase = base
 	cp.cacheGeneration = generation
+	cp.cacheCoverage = coverage
 	cp.cacheExpiry = cp.clock().Add(cp.cacheDuration)
 	if !config.omitUntil.IsZero() && config.omitUntil.Before(cp.cacheExpiry) {
 		cp.cacheExpiry = config.omitUntil
@@ -382,6 +395,18 @@ func (cp *ConfigProxy) buildConfig(ctx context.Context, reuse *baseCopy) (config
 		return config, true, baseErr
 	}
 	return config, false, nil
+}
+
+// CoverageChanged ends the cache because what Traefik's entry points are read
+// to add has changed. Unlike InvalidateCache it does not drop the cached
+// build as the last good one: the source and settings it was built from
+// still hold, and while the upstream cannot be read it is merged again
+// against what is read now.
+func (cp *ConfigProxy) CoverageChanged() {
+	cp.cacheMutex.Lock()
+	defer cp.cacheMutex.Unlock()
+	cp.coverage++
+	cp.cacheExpiry = cp.clock().Add(-1 * time.Second) // Expire immediately
 }
 
 // InvalidateCache forces the next GetMergedConfig call to fetch fresh data
