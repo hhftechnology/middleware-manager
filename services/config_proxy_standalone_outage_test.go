@@ -6,7 +6,7 @@ import (
 	"time"
 )
 
-// CodeRabbit's fifth review of PR 145: while Pangolin cannot be read, the
+// While Pangolin cannot be read, the
 // last good build's left-out middlewares come back once their Traefik read
 // stops counting, from Pangolin's last answer. A standalone build kept no
 // such answer, so while Traefik's routers could not be read, its routers

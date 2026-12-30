@@ -10,7 +10,7 @@ import (
 	"github.com/hhftechnology/middleware-manager/services"
 )
 
-// CodeRabbit on PR 145: a name the removal routes refuse (longer than 128
+// A name the removal routes refuse (longer than 128
 // characters, or with a character no Traefik object name has) could be put
 // on routers, and then not taken off.
 func TestExternalNamesAreOnlyAcceptedIfTheyCanBeRemoved(t *testing.T) {
@@ -36,7 +36,7 @@ func TestExternalNamesAreOnlyAcceptedIfTheyCanBeRemoved(t *testing.T) {
 	}
 }
 
-// CodeRabbit on PR 145: a middleware id that does not exist is skipped by a
+// A middleware id that does not exist is skipped by a
 // bulk assignment, so it is not checked for a repeat first and cannot stop
 // the others.
 func TestBulkAssignSkipsMissingIDsBeforeTheRepeatCheck(t *testing.T) {

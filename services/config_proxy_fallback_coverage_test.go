@@ -8,7 +8,7 @@ import (
 	"time"
 )
 
-// CodeRabbit's seventh review of PR 145: when the upstream could not be
+// When the upstream could not be
 // read, the fallback compared the last good build with the entry point
 // reading counted before the fetch. A reading that changed during the fetch
 // went unseen, so the build went out once without being merged against it.

@@ -52,7 +52,7 @@ describe('browser gateways in the resource list', () => {
     ])
   })
 
-  // CodeRabbit on PR 145: a protection on some of a gateway's routers read
+  // A protection on some of a gateway's routers read
   // the same as one on all of them.
   it('says when a protection is on only some of the routers', async () => {
     const partial = [
@@ -213,7 +213,7 @@ describe('the gateway panel on a gateway router', () => {
     ])
   })
 
-  // CodeRabbit on PR 145: a router whose entry point already adds the
+  // A router whose entry point already adds the
   // middleware is skipped by the server, and that is not the gateway changing.
   it('fills the other routers when one already gets the middleware from its entry point', async () => {
     const preview = {

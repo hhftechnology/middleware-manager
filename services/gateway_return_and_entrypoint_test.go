@@ -15,7 +15,7 @@ import (
 	"github.com/hhftechnology/middleware-manager/models"
 )
 
-// CodeRabbit on PR 145: a router coming back from maintenance had its saved
+// A router coming back from maintenance had its saved
 // TLS domains and TCP settings replaced by the blanks of a data source that
 // does not supply them (Pangolin supplies neither).
 func TestResourceWatcherKeepsSavedTLSAndTCPSettingsWhenARouterReturns(t *testing.T) {
@@ -77,7 +77,7 @@ func jsonUpstream(t *testing.T, body []byte) *httptest.Server {
 	return server
 }
 
-// CodeRabbit on PR 145 (major): holding back an ambiguous returning router
+// Holding back an ambiguous returning router
 // took it out of the configuration before overrides ran, so a stale active
 // resource on the same host found its one remaining sibling by host and put
 // its custom service on it. Upstream, the host had two routers, which host
@@ -120,7 +120,7 @@ func TestHoldingBackARouterLeavesItsSiblingToItself(t *testing.T) {
 	}
 }
 
-// CodeRabbit on PR 145: in the window before the watcher disables it, an
+// In the window before the watcher disables it, an
 // active resource of a gateway router that maintenance took away found the
 // lone maintenance router by host and put its middleware on it.
 func TestAGoneGatewayRouterDoesNotLendItsMiddlewareToTheMaintenanceRouter(t *testing.T) {
@@ -154,7 +154,7 @@ func TestAGoneGatewayRouterDoesNotLendItsMiddlewareToTheMaintenanceRouter(t *tes
 	}
 }
 
-// CodeRabbit on PR 145: Traefik pages its lists (100 a page by default) and
+// Traefik pages its lists (100 a page by default) and
 // the middleware list was read once, so an entry point middleware on page 2
 // read as missing.
 func TestFetchFullDataReadsEveryPageOfTheMiddlewareList(t *testing.T) {
@@ -190,7 +190,7 @@ func TestFetchFullDataReadsEveryPageOfTheMiddlewareList(t *testing.T) {
 	}
 }
 
-// CodeRabbit on PR 145: a static file found next to the configured path can
+// A static file found next to the configured path can
 // be an old copy. When Traefik itself reports the entry point's file
 // middleware as working, it is not reported missing for want of a file
 // provider in that file.
@@ -205,7 +205,7 @@ func TestNoMissingFileProviderWhenTraefikSaysTheMiddlewareWorks(t *testing.T) {
 	}
 }
 
-// CodeRabbit on PR 145: when Traefik has not confirmed the entry point adds
+// When Traefik has not confirmed the entry point adds
 // a chain's member, the warning says it may run twice, not that it does.
 func TestChainWarningIsConditionalWhenCoverageIsUnconfirmed(t *testing.T) {
 	members := []chainMember{{Ref: "crowdsec@file"}}
@@ -231,7 +231,7 @@ func TestChainWarningIsConditionalWhenCoverageIsUnconfirmed(t *testing.T) {
 	}
 }
 
-// CodeRabbit on PR 145: a router the source lists without entry points was
+// A router the source lists without entry points was
 // stored as on websecure, so the API could refuse, as already added by
 // websecure, a middleware the proxy keeps because the router's real entry
 // points are unknown. Unknown entry points are now stored as unknown.
@@ -302,7 +302,7 @@ func omissionSetupServing(t *testing.T, serve http.HandlerFunc) *ConfigProxy {
 	return cp
 }
 
-// CodeRabbit on PR 145: leaving a router's own copy out rests on a Traefik
+// Leaving a router's own copy out rests on a Traefik
 // read that counts for two minutes. A cached build must not outlive it, and
 // the last good build kept while the upstream is down must not either. The
 // proxy's clock is the test's, so nothing here hangs on how fast it runs.
@@ -347,7 +347,7 @@ func TestALeftOutMiddlewareDoesNotOutliveItsConfirmation(t *testing.T) {
 	}
 }
 
-// CodeRabbit on PR 145: what one Traefik said its entry points add says
+// What one Traefik said its entry points add says
 // nothing about another. Once the Traefik address changes, the old read no
 // longer confirms anything, until the new Traefik is read.
 func TestAnotherTraefikAddressDropsTheOldConfirmation(t *testing.T) {

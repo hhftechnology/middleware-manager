@@ -305,7 +305,7 @@ describe('resources', () => {
     expect(middlewareCount(makeResource({ middlewares: 'a:A:1,b:B:2' }))).toBe(2)
   })
 
-  // CodeRabbit on PR 145: a gateway with only crowdsec@file counted 1 while
+  // A gateway with only crowdsec@file counted 1 while
   // each of its routers showed 0.
   it('counts middlewares from other providers too', () => {
     expect(middlewareCount(makeResource({ external_middlewares: 'crowdsec@file:150:file' }))).toBe(1)

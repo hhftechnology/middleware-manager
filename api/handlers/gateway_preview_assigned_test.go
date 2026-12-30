@@ -10,7 +10,7 @@ import (
 	"github.com/hhftechnology/middleware-manager/services"
 )
 
-// CodeRabbit's second review of PR 145: a router that already has the
+// A router that already has the
 // middleware is skipped as already assigned even when its entry point also
 // adds it. The panel counts only a router's own assignments as covered, so an
 // entry point skip on such a router read as the gateway having changed.

@@ -8,7 +8,7 @@ import { Toast } from '@/design-system/components/Toast'
 
 import { useChange } from './useChange'
 
-// CodeRabbit on PR 145: the status can wait on Traefik or Pangolin, and a
+// The status can wait on Traefik or Pangolin, and a
 // change waited for its refresh, so a write that had gone through could stay
 // pending with no success message.
 describe('useChange', () => {

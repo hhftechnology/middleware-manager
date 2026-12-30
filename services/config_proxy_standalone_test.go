@@ -145,8 +145,7 @@ func routerNames(config *ProxiedTraefikConfig) []string {
 	return names
 }
 
-// TestGetMergedConfigStandaloneTraefik covers issue #107 and what PR #108
-// meant by it: with the Traefik source active the proxy never asks Pangolin,
+// TestGetMergedConfigStandaloneTraefik covers standalone Traefik mode: with the Traefik source active the proxy never asks Pangolin,
 // serves every middleware and service created here, and puts a resource's
 // settings in front of its traffic through a copy of the router Traefik runs.
 func TestGetMergedConfigStandaloneTraefik(t *testing.T) {
