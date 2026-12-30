@@ -322,9 +322,13 @@ func TestTheUpdateCheckUsesTheInventorysStaticConfiguration(t *testing.T) {
 
 // TestThePluginListSendsNoMiddlewareSettings checks the settings of a
 // middleware that uses a plugin, which can hold a credential such as a
-// bouncer key, are not sent with the plugin list.
+// bouncer key, are not sent with the plugin list. The list must show the
+// middleware Pangolin reported, so the check runs on Pangolin's answer and not
+// only on the static configuration, which also lists the plugin.
 func TestThePluginListSendsNoMiddlewareSettings(t *testing.T) {
+	var reads atomic.Int32
 	pangolin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		reads.Add(1)
 		_, _ = w.Write([]byte(`{"http":{"middlewares":{"crowdsec":{"plugin":{"crowdsec":{"crowdsecLapiKey":"secret-lapi-key"}}}}}}`))
 	}))
 	defer pangolin.Close()
@@ -334,8 +338,18 @@ func TestThePluginListSendsNoMiddlewareSettings(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("GET /api/plugins = %d: %s", rec.Code, rec.Body)
 	}
-	if !strings.Contains(rec.Body.String(), `"crowdsec"`) {
+	if reads.Load() == 0 {
+		t.Fatal("the plugin list never asked Pangolin")
+	}
+	var plugins []models.PluginResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &plugins); err != nil {
+		t.Fatalf("decoding the plugin list: %v: %s", err, rec.Body)
+	}
+	if len(plugins) != 1 || plugins[0].Name != "crowdsec" {
 		t.Fatalf("the plugin is not listed: %s", rec.Body)
+	}
+	if got := plugins[0]; got.Provider != "pangolin" || got.UsageCount != 1 || len(got.UsedBy) != 1 || got.UsedBy[0] != "crowdsec" {
+		t.Fatalf("the list does not show the middleware Pangolin reported: %s", rec.Body)
 	}
 	if strings.Contains(rec.Body.String(), "secret-lapi-key") || strings.Contains(rec.Body.String(), `"config"`) {
 		t.Errorf("the plugin list carries the middleware's settings: %s", rec.Body)
