@@ -38,6 +38,14 @@ const STATUS: Record<string, { label: string; color: 'green' | 'red' | 'neutral'
   unknown: { label: 'Not checked', color: 'neutral' },
 }
 
+/** The status shown for a middleware: Traefik's own, unless it only says the middleware loaded. */
+function shownStatus(middleware: EntrypointMiddleware) {
+  if (middleware.status === 'enabled' && middleware.backend === 'unchecked') {
+    return { label: 'Loaded, backend not checked', color: 'neutral' as const }
+  }
+  return STATUS[middleware.status] ?? STATUS.unknown
+}
+
 const SOURCE: Record<string, string> = {
   traefik_api: "Read from Traefik's API.",
   static_file:
@@ -71,7 +79,7 @@ export function EntrypointMiddlewares({ entrypoints }: { entrypoints: string }) 
       key: 'status',
       header: 'Status',
       renderCell: (middleware) => {
-        const shown = STATUS[middleware.status] ?? STATUS.unknown
+        const shown = shownStatus(middleware)
         return <Badge color={shown.color}>{shown.label}</Badge>
       },
     },
@@ -83,10 +91,18 @@ export function EntrypointMiddlewares({ entrypoints }: { entrypoints: string }) 
         <Text size="sm" color="subtle">
           Traefik runs these first on every router of the entry point, this one included. They are set in Traefik&apos;s
           static configuration, not here. The same middleware assigned below is left off only when Traefik confirms that
-          every entry point of this router adds it and that it works; otherwise it stays, so no entry point loses it.{' '}
+          every entry point of this router adds it and that it loaded; otherwise it stays, so no entry point loses it.{' '}
           {SOURCE[status.data?.entrypoints.source ?? ''] ?? ''}
         </Text>
         <Table label="Middlewares the entry point adds" idKey="ref" columns={columns} data={added} />
+        {added.some((middleware) => middleware.backend === 'unchecked') && (
+          <Text size="sm" color="subtle">
+            Traefik&apos;s API shows that a plugin or ForwardAuth middleware loaded, not that it reaches the service it
+            calls, such as CrowdSec&apos;s LAPI. A CrowdSec bouncer that cannot reach its LAPI refuses requests while it
+            still shows here as loaded. Check the bouncer&apos;s last contact with <code>cscli bouncers list</code> and
+            Traefik&apos;s log.
+          </Text>
+        )}
       </ContentBlock.Content>
     </ContentBlock>
   )

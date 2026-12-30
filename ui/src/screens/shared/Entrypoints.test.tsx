@@ -57,6 +57,32 @@ describe('entry point middlewares', () => {
     expect(screen.getByText(/Read from Traefik's API\./)).toBeInTheDocument()
   })
 
+  it('says a plugin loaded, not that it reaches its backend', async () => {
+    renderApp(
+      '/resources/app1-router/middlewares',
+      status({
+        source: 'traefik_api',
+        entrypoints: [
+          {
+            name: 'websecure',
+            middlewares: [
+              { ref: 'crowdsec@file', kind: 'crowdsec', status: 'enabled', backend: 'unchecked' },
+              { ref: 'secure@file', kind: 'headers', status: 'enabled' },
+            ],
+          },
+        ],
+        problems: [],
+      }),
+    )
+    const table = await screen.findByRole('table', { name: 'Middlewares the entry point adds' })
+    const crowdsec = within(table).getByText('crowdsec@file').closest('tr') as HTMLElement
+    expect(within(crowdsec).getByText('Loaded, backend not checked')).toBeInTheDocument()
+    expect(within(crowdsec).queryByText('Working')).not.toBeInTheDocument()
+    const headers = within(table).getByText('secure@file').closest('tr') as HTMLElement
+    expect(within(headers).getByText('Working')).toBeInTheDocument()
+    expect(screen.getByText(/not that it reaches the service it calls/)).toBeInTheDocument()
+  })
+
   it('shows nothing when the entry points add nothing, and copes with an older server', async () => {
     renderApp('/resources/app1-router/middlewares', {
       'GET /api/traefik-config/status': { body: { status: 'healthy', message: 'ok', warnings: [], pangolin_mtls: [] } },

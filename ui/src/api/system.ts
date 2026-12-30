@@ -18,6 +18,11 @@ const entrypointMiddlewareSchema = z.object({
   kind: z.string(),
   /** enabled, missing, error, or unknown when only the static file was read. */
   status: z.string(),
+  /**
+   * unchecked when Traefik enabled a plugin or ForwardAuth: it loaded, but
+   * whether it reaches the service it calls, such as CrowdSec's LAPI, is not known.
+   */
+  backend: z.string().optional(),
 })
 export type EntrypointMiddleware = z.infer<typeof entrypointMiddlewareSchema>
 
