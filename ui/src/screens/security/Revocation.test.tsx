@@ -85,7 +85,8 @@ describe('Security: revocation read back from Traefik', () => {
       'GET /api/mtls/config': { body: withCA },
       'GET /api/mtls/clients': { body: [{ ...laptop, revoked: false }] },
     })
-    await user.click(await screen.findByRole('button', { name: 'Delete Laptop' }))
+    await user.click(await screen.findByRole('button', { name: 'More actions for Laptop' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Delete' }))
     expect(await screen.findByText(/Traefik keeps accepting a copy still in use/)).toBeInTheDocument()
   })
 

@@ -1,5 +1,6 @@
+import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Users } from 'lucide-react'
+import { Ellipsis, Users } from 'lucide-react'
 
 import { keys } from '@/api/keys'
 import { ApiError } from '@/api/client'
@@ -10,6 +11,7 @@ import { Badge } from '@/design-system/components/Badge'
 import { Banner } from '@/design-system/components/Banner'
 import { Button } from '@/design-system/components/Button'
 import { ContentBlock } from '@/design-system/components/ContentBlock'
+import { Menu } from '@/design-system/components/Menu'
 import { Table, type TableColumn } from '@/design-system/components/Table'
 import { formatDate, isPast } from '@/lib/dates'
 import { saveFile } from '@/lib/download'
@@ -64,6 +66,7 @@ const DELETE_NOT_ENFORCED =
   "The certificate is marked revoked and then removed from Middleware Manager. Traefik keeps accepting a copy still in use until it loads HHF Technology's mtlswhitelist v0.5.0 or later, the only build that checks the revocation list."
 
 function ClientActions({ client, enforced }: { client: MTLSClient; enforced: boolean }) {
+  const [asking, setAsking] = useState<'revoke' | 'delete' | null>(null)
   const revoke = useChange(() => mtlsApi.revokeClient(client.id), {
     invalidate,
     success: (_args, result) => {
@@ -100,25 +103,30 @@ function ClientActions({ client, enforced }: { client: MTLSClient; enforced: boo
           onConfirm={() => download.mutateAsync(undefined)}
         />
       )}
-      {client.revoked ? null : (
-        <ConfirmAction
-          trigger={
-            <Button appearance="ghost" size="small" aria-label={`Revoke ${client.name}`}>
-              Revoke
-            </Button>
+      <Menu>
+        <Menu.Trigger
+          render={
+            <Button appearance="ghost" size="small" startIcon={Ellipsis} aria-label={`More actions for ${client.name}`} />
           }
-          title={`Revoke ${client.name}?`}
-          description={enforced ? REVOKE_ENFORCED : REVOKE_NOT_ENFORCED}
-          actionLabel="Revoke certificate"
-          onConfirm={() => revoke.mutateAsync(undefined)}
         />
-      )}
-      <ConfirmAction
-        trigger={
-          <Button appearance="ghost" size="small" aria-label={`Delete ${client.name}`}>
+        <Menu.Popup>
+          {client.revoked ? null : <Menu.Item onClick={() => setAsking('revoke')}>Revoke</Menu.Item>}
+          <Menu.Item destructive onClick={() => setAsking('delete')}>
             Delete
-          </Button>
-        }
+          </Menu.Item>
+        </Menu.Popup>
+      </Menu>
+      <ConfirmAction
+        open={asking === 'revoke'}
+        onOpenChange={(open) => setAsking(open ? 'revoke' : null)}
+        title={`Revoke ${client.name}?`}
+        description={enforced ? REVOKE_ENFORCED : REVOKE_NOT_ENFORCED}
+        actionLabel="Revoke certificate"
+        onConfirm={() => revoke.mutateAsync(undefined)}
+      />
+      <ConfirmAction
+        open={asking === 'delete'}
+        onOpenChange={(open) => setAsking(open ? 'delete' : null)}
         title={`Delete ${client.name}?`}
         description={
           client.revoked || isPast(client.expiry)

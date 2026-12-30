@@ -260,12 +260,14 @@ describe('Security: mutual TLS', () => {
       'PUT /api/mtls/clients/c1/revoke': { body: { supported: true, enforced: true, state: 'enforced' } },
       'DELETE /api/mtls/clients/c1': { body: {} },
     })
-    await user.click(await screen.findByRole('button', { name: 'Revoke Laptop' }))
+    await user.click(await screen.findByRole('button', { name: 'More actions for Laptop' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Revoke' }))
     let dialog = await screen.findByRole('alertdialog', { name: 'Revoke Laptop?' })
     server.set('GET /api/mtls/clients', { body: [{ ...laptop, revoked: true }] })
     await user.click(within(dialog).getByRole('button', { name: 'Revoke certificate' }))
     expect(await screen.findByText('Laptop revoked')).toBeInTheDocument()
-    await user.click(await screen.findByRole('button', { name: 'Delete Laptop' }))
+    await user.click(await screen.findByRole('button', { name: 'More actions for Laptop' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Delete' }))
     dialog = await screen.findByRole('alertdialog', { name: 'Delete Laptop?' })
     server.set('GET /api/mtls/clients', { body: [] })
     await user.click(within(dialog).getByRole('button', { name: 'Delete certificate' }))
@@ -299,7 +301,8 @@ describe('Security: mutual TLS', () => {
     })
     expect(await screen.findByText("Switch to HHF Technology's mtlswhitelist plugin")).toBeInTheDocument()
     expect(screen.getByRole('button', { name: "Switch to HHF Technology's build" })).toBeInTheDocument()
-    await user.click(await screen.findByRole('button', { name: 'Revoke Laptop' }))
+    await user.click(await screen.findByRole('button', { name: 'More actions for Laptop' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Revoke' }))
     const dialog = await screen.findByRole('alertdialog', { name: 'Revoke Laptop?' })
     server.set('GET /api/mtls/clients', { body: [{ ...laptop, revoked: true }] })
     await user.click(within(dialog).getByRole('button', { name: 'Revoke certificate' }))
@@ -312,7 +315,8 @@ describe('Security: mutual TLS', () => {
       'GET /api/mtls/clients': { body: [laptop] },
       'PUT /api/mtls/clients/c1/revoke': { body: { supported: false, enforced: false, state: 'pending' } },
     })
-    await user.click(await screen.findByRole('button', { name: 'Revoke Laptop' }))
+    await user.click(await screen.findByRole('button', { name: 'More actions for Laptop' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Revoke' }))
     const dialog = await screen.findByRole('alertdialog', { name: 'Revoke Laptop?' })
     server.set('GET /api/mtls/clients', { body: [{ ...laptop, revoked: true }] })
     await user.click(within(dialog).getByRole('button', { name: 'Revoke certificate' }))

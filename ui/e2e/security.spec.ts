@@ -246,12 +246,16 @@ test('set up mutual TLS: authority, client certificate, default rules, a resourc
     })
 
   await open(page, '/security/mtls', 'Security')
-  await pressAndConfirm(page, 'Revoke Laptop', 'Revoke Laptop?', 'Revoke certificate')
+  await page.getByRole('button', { name: 'More actions for Laptop' }).click()
+  await page.getByRole('menuitem', { name: 'Revoke' }).click()
+  await page.getByRole('alertdialog', { name: 'Revoke Laptop?' }).getByRole('button', { name: 'Revoke certificate', exact: true }).click()
   // This Traefik's static configuration does not name HHF Technology's plugin.
   await confirmed(page, 'Laptop marked revoked, but Traefik still accepts it')
   await expect(row.getByText('Revoked')).toBeVisible()
   await expect(row.getByRole('button', { name: 'Download Laptop' })).toHaveCount(0)
-  await pressAndConfirm(page, 'Delete Laptop', 'Delete Laptop?', 'Delete certificate')
+  await page.getByRole('button', { name: 'More actions for Laptop' }).click()
+  await page.getByRole('menuitem', { name: 'Delete' }).click()
+  await page.getByRole('alertdialog', { name: 'Delete Laptop?' }).getByRole('button', { name: 'Delete certificate', exact: true }).click()
   await confirmed(page, 'Laptop deleted')
   await expect(page.getByText('No client certificates yet. Make one for each person or device.')).toBeVisible()
 })
