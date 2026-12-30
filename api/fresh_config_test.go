@@ -25,7 +25,7 @@ func TestFreshConfigAfterWrites(t *testing.T) {
 		{name: "a read", method: http.MethodGet, path: "/api/v1/traefik-config", status: http.StatusOK, want: 0},
 		{name: "a check of the allowed methods", method: http.MethodOptions, path: "/api/middlewares", status: http.StatusNoContent, want: 0},
 		{name: "outside the API", method: http.MethodPost, path: "/resources", status: http.StatusOK, want: 0},
-		// CodeRabbit on PR 145: a gateway preview rolls its change back, so
+		// A gateway preview rolls its change back, so
 		// it must not drop the last good build Traefik falls back on.
 		{name: "a gateway preview", method: http.MethodPost, path: "/api/browser-gateways/g/middlewares?dry_run=true", status: http.StatusOK, want: 0},
 		{name: "a gateway preview with other parameters", method: http.MethodPost, path: "/api/browser-gateways/g/middlewares?dry_run=true&x=1", status: http.StatusOK, want: 0},

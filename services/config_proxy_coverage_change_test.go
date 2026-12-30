@@ -39,7 +39,7 @@ func failingTraefikAPI(t *testing.T, fail *atomic.Bool, entrypoints, middlewares
 	return fetcher
 }
 
-// CodeRabbit's sixth review of PR 145: the entry point reader ended the
+// The entry point reader ended the
 // cache by invalidating it, which also dropped the last good build and its
 // base. In standalone mode Traefik's routers and its entry points are read
 // from the same API, so in an ordinary outage there was nothing left to fall

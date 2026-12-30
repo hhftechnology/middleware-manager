@@ -573,8 +573,8 @@ func TestResourceWatcher_CreateWithDefaults(t *testing.T) {
 		t.Fatalf("failed to query resource: %v", err)
 	}
 
-	// Entry points the source does not give stay unknown (CodeRabbit on
-	// PR 145): a guessed websecure counted as confirmed entry point coverage.
+	// Entry points the source does not give stay unknown, since a guessed
+	// websecure would count as confirmed entry point coverage.
 	if entrypoints != "" {
 		t.Errorf("expected no entrypoints stored, got %q", entrypoints)
 	}

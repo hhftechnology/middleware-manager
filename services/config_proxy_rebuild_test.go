@@ -31,7 +31,7 @@ func expireDuringFirstBuild(t *testing.T, cp *ConfigProxy, fail func()) {
 	t.Cleanup(func() { afterMerge = nil })
 }
 
-// CodeRabbit's third review of PR 145: the build made again because its
+// The build made again because its
 // Traefik read stopped counting fetched Pangolin a second time, so a failed
 // second fetch threw away the first one's good answer. It now merges the
 // first answer again.

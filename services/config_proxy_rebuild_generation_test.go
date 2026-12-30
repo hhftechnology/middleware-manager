@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-// CodeRabbit's fourth review of PR 145: the base kept for a rebuild was not
+// The base kept for a rebuild was not
 // tied to the setup it was read under. When the cache was invalidated during
 // the build, as a data-source change does, the rebuild merged the old
 // source's answer again and published it as current. It now reads the source

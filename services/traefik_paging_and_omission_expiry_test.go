@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// CodeRabbit's second review of PR 145 (major): resource discovery reads every
+// Resource discovery reads every
 // page of Traefik's routers, but the reader the standalone copies are built
 // from read only the first, so a middleware on a router past the first 100
 // never reached Traefik.
@@ -45,7 +45,7 @@ func TestRunningHTTPRoutersReadsEveryPage(t *testing.T) {
 	}
 }
 
-// CodeRabbit's second review of PR 145: the Traefik read a build left a
+// The Traefik read a build left a
 // middleware out on can stop counting while the build runs. That build is
 // not answered with; it is made again, and the router keeps its own copy.
 func TestABuildIsNotAnsweredWithAnOmissionThatExpiredWhileItRan(t *testing.T) {

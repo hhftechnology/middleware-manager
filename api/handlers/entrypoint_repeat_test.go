@@ -177,3 +177,28 @@ func TestAssignRefusesOnlyWhatEveryEntrypointConfirmedAdds(t *testing.T) {
 		t.Errorf("confirmed on its only entry point: %d, want 409", code)
 	}
 }
+
+// TestARepeatRefusalSaysWhenTheEntryPointsWereRead covers a router whose
+// entry points were just changed upstream: the refusal says it goes by the
+// last read and to try again once the change is read.
+func TestARepeatRefusalSaysWhenTheEntryPointsWereRead(t *testing.T) {
+	db := testutil.NewTempDB(t)
+	testutil.MustExec(t, db, `INSERT INTO resources (id, pangolin_router_id, host, service_id, org_id, site_id, status, entrypoints)
+		VALUES ('secure', 'r1', 'a.example.test', 's', 'o', 'x', 'active', 'websecure')`)
+	h := NewResourceHandler(db.DB)
+	h.Entrypoints = crowdsecOnWebsecure
+	req, rec := testutil.NewRequest(t, http.MethodPost, "/x", strings.NewReader(`{"middleware_name":"crowdsec@file"}`))
+	req.SetPathValue("id", "secure")
+	h.AssignExternalMiddleware(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("repeat on websecure = %d: %s", rec.Code, rec.Body)
+	}
+	if body := rec.Body.String(); !strings.Contains(body, "as last read") || !strings.Contains(body, "try again") {
+		t.Errorf("the refusal does not say it goes by the last read: %s", body)
+	}
+	// The read interval is CHECK_INTERVAL_SECONDS, which can be set, so the
+	// refusal names no fixed time.
+	if body := rec.Body.String(); strings.Contains(body, "seconds") {
+		t.Errorf("the refusal names a fixed read interval: %s", body)
+	}
+}
