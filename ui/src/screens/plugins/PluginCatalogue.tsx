@@ -16,6 +16,7 @@ import { Link } from '@/design-system/components/Link'
 import { Pagination } from '@/design-system/components/Pagination'
 import { Heading, Text } from '@/design-system/components/Text'
 import { CATALOGUE_PAGE, CATALOGUE_PAGE_SIZES, pageOf, searchCatalogue } from '@/lib/plugins'
+import { width } from '@/lib/widths'
 
 import { useChange } from '../shared/useChange'
 import { CATALOGUE_FRESH_MS } from './catalogueQuery'
@@ -76,7 +77,7 @@ function CatalogueCard({ plugin, onInstall, pending }: CatalogueCardProps) {
         <div className="flex min-w-0 items-start gap-3">
           <PluginLogo />
           <div className="flex min-w-0 flex-1 flex-col">
-            <Heading level={3} size="base">
+            <Heading level={2} size="base">
               <Link href={`https://plugins.traefik.io/plugins/${plugin.id}/${plugin.name}`} external>
                 {plugin.displayName}
               </Link>
@@ -165,6 +166,7 @@ export function PluginCatalogue() {
     <div className="flex flex-col gap-4 pt-4">
       <ChangeError error={install.error} />
       <Input
+        className={width.name}
         aria-label="Search the catalogue"
         placeholder="Search by name, author or purpose"
         value={query}

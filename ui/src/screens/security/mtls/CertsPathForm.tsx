@@ -7,6 +7,7 @@ import { Button } from '@/design-system/components/Button'
 import { Field } from '@/design-system/components/Field'
 import { Form } from '@/design-system/components/Form'
 import { Input } from '@/design-system/components/Input'
+import { width } from '@/lib/widths'
 
 import { useChange } from '../../shared/useChange'
 
@@ -31,7 +32,7 @@ export function CertsPathForm({ initial }: { initial: string }) {
         label="Certificate folder"
         description="Where Middleware Manager writes ca.crt for Traefik to read. Mount the same folder into both containers."
       >
-        <Input className="font-mono" value={path} onValueChange={(next) => setPath(next)} required />
+        <Input className={`${width.full} font-mono`} value={path} onValueChange={(next) => setPath(next)} required />
       </Field>
       <Form.Actions>
         <Button type="submit" appearance="secondary" disabled={save.isPending || path.trim() === ''}>

@@ -52,7 +52,11 @@ const icon = tv({
 
 type IconVariants = VariantProps<typeof icon>
 
-export interface IconProps extends Omit<ComponentPropsWithRef<'svg'>, 'ref'> {
+/**
+ * `ref` included: it reaches the `<svg>` through `{...props}` (React 19 passes
+ * it as a prop and Lucide forwards it), as every other primitive's does.
+ */
+export interface IconProps extends ComponentPropsWithRef<'svg'> {
   /** The Lucide icon to render, e.g. `import { Plus } from 'lucide-react'`. */
   icon: LucideIcon
   /** Glyph size. Maps to the Figma `Size` property. */

@@ -1,4 +1,4 @@
-import { useCallback, useContext, useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import type { ComponentPropsWithRef, ReactNode } from 'react'
 import { ChevronsUpDown } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
@@ -7,7 +7,7 @@ import { cn } from '../../lib/cn'
 import { dismissesOverlay } from './dismiss'
 import { findSelected } from './selected'
 import { navLayer, overlayLayer } from '../../lib/layers'
-import { AppShellContext } from '../AppShell/context'
+import { useNavShell } from '../AppShell/context'
 import { Drawer } from '../Drawer'
 import { drawerBackdrop, drawerViewport } from '../Drawer/styles'
 import { Icon } from '../Icon'
@@ -172,12 +172,12 @@ export function MobileNav({
   className,
   ...props
 }: MobileNavProps) {
-  const shell = useContext(AppShellContext)
+  const shell = useNavShell()
   // The rail's two reads: the shell knows what the bar sits in. On its own the
   // default is the other way round from the rail's, because out here the bar is
   // `fixed` over a page that scrolls under it. Flush and painted in the page's
   // own canvas, nothing would say where it ends.
-  const floating = floatingProp ?? (shell ? shell.mode === 'floating' && shell.frame : true)
+  const floating = floatingProp ?? (shell ? shell.page === 'floating' && shell.frame : true)
   const docked = shell ? !shell.frame : false
   const [uncontrolled, setUncontrolled] = useState(defaultOpen)
   const open = openProp ?? uncontrolled

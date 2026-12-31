@@ -10,6 +10,7 @@ import { Field } from '@/design-system/components/Field'
 import { Form } from '@/design-system/components/Form'
 import { Input } from '@/design-system/components/Input'
 import { NumberInput } from '@/design-system/components/NumberInput'
+import { width } from '@/lib/widths'
 
 import { useChange } from '../../shared/useChange'
 
@@ -75,10 +76,10 @@ export function NewClientForm() {
           error={badName}
           invalid={badName !== undefined}
         >
-          <Input value={draft.name} onValueChange={set('name')} maxLength={MAX_NAME_LENGTH} required />
+          <Input className={width.name} value={draft.name} onValueChange={set('name')} maxLength={MAX_NAME_LENGTH} required />
         </Field>
         <Field name="client-validity" label="Valid for, in days" description="Up to 3 years (1095 days).">
-          <NumberInput
+          <NumberInput className={width.number}
             min={1}
             max={MAX_VALIDITY_DAYS}
             value={draft.validity_days}
@@ -93,7 +94,7 @@ export function NewClientForm() {
         error={shortPassword ? `Use at least ${MIN_PASSWORD_LENGTH} characters.` : undefined}
         invalid={shortPassword}
       >
-        <Input
+        <Input className={width.name}
           type="password"
           autoComplete="new-password"
           value={draft.p12_password}

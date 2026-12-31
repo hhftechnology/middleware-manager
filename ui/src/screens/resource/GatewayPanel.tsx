@@ -9,7 +9,8 @@ import { traefikApi } from '@/api/traefik'
 import { resourcePath } from '@/app/routes'
 import { ChangeError } from '@/components/ChangeError'
 import { ConfirmAction } from '@/components/ConfirmAction'
-import { FieldRow } from '@/components/FieldRow'
+import { InlineFields } from '@/components/InlineFields'
+import { NamePicker } from '@/components/NamePicker'
 import { LoadError, LoadingRows } from '@/components/QueryState'
 import { AppLink } from '@/components/RouterLinks'
 import { Button } from '@/design-system/components/Button'
@@ -17,10 +18,10 @@ import { ContentBlock } from '@/design-system/components/ContentBlock'
 import { Field } from '@/design-system/components/Field'
 import { Form } from '@/design-system/components/Form'
 import { NumberInput } from '@/design-system/components/NumberInput'
-import { Select } from '@/design-system/components/Select'
 import { Table, type TableColumn } from '@/design-system/components/Table'
 import { Text } from '@/design-system/components/Text'
 import { middlewareCount } from '@/lib/resources'
+import { width } from '@/lib/widths'
 import {
   GATEWAY_KIND,
   gatewayIdOf,
@@ -313,30 +314,41 @@ function ApplyToEveryRouter({ gatewayId }: { gatewayId: number }) {
       }}
     >
       <ChangeError error={apply.error ?? preview.error} />
-      <FieldRow>
+      <InlineFields
+        action={
+          <Button type="submit" appearance="secondary" disabled={apply.isPending || !picked || !preview.data || changes.length === 0}>
+            {changes.length > 0 ? `Apply to ${changes.length} ${changes.length === 1 ? 'router' : 'routers'}` : 'Apply to every router'}
+          </Button>
+        }
+      >
         <Field
           name="gateway-middleware"
           label="Middleware for every router"
           description="Made here, or loaded in Traefik from another provider, such as crowdsec@file."
           nativeLabel={false}
         >
-          <Select
+          <NamePicker
+            options={choices.map((item) => ({
+              value: item.value,
+              label: item.label,
+              group: item.target.kind === 'manager' ? 'Made in Middleware Manager' : 'From other providers',
+            }))}
             placeholder="Choose a middleware"
+            searchPlaceholder="Search middlewares"
             value={choice}
-            onValueChange={(value) => setChoice(typeof value === 'string' ? value : null)}
-            required
-          >
-            {choices.map((item) => (
-              <Select.Item key={item.value} value={item.value}>
-                {item.label}
-              </Select.Item>
-            ))}
-          </Select>
+            onChange={setChoice}
+          />
         </Field>
         <Field name="gateway-priority" label="Priority" description="Higher runs first.">
-          <NumberInput min={1} max={1000} value={priority} onValueChange={(value) => setPriority(value)} />
+          <NumberInput
+            className={width.number}
+            min={1}
+            max={1000}
+            value={priority}
+            onValueChange={(value) => setPriority(value)}
+          />
         </Field>
-      </FieldRow>
+      </InlineFields>
       {picked && preview.data ? (
         <Text size="sm" color="subtle" aria-live="polite">
           {changes.length > 0 ? `Adds ${picked.label} to ${routerList(changes)}.` : `${picked.label} is already on every router.`}
@@ -344,11 +356,6 @@ function ApplyToEveryRouter({ gatewayId }: { gatewayId: number }) {
           {onEntrypoint.length > 0 ? ` Left off ${routerList(onEntrypoint)}, whose entry points already add it.` : ''}
         </Text>
       ) : null}
-      <Form.Actions>
-        <Button type="submit" disabled={apply.isPending || !picked || !preview.data || changes.length === 0}>
-          {changes.length > 0 ? `Apply to ${changes.length} ${changes.length === 1 ? 'router' : 'routers'}` : 'Apply to every router'}
-        </Button>
-      </Form.Actions>
     </Form>
   )
 }

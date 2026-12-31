@@ -277,10 +277,8 @@ type TraefikInstance struct {
 	Source models.DataSourceConfig
 }
 
-// TraefikAPISources lists every data source that reads a Traefik's own API,
-// by name, each address once, so a revocation is confirmed on every Traefik
-// this service knows of and not on one picked among them. The active source
-// counts too when it is a Traefik that no named source reaches.
+// TraefikAPISources lists each known address once and every source with
+// no address, so an uncheckable Traefik cannot disappear from the result.
 func TraefikAPISources(active models.DataSourceConfig, sources map[string]models.DataSourceConfig) []TraefikInstance {
 	names := make([]string, 0, len(sources))
 	for name := range sources {
@@ -290,12 +288,12 @@ func TraefikAPISources(active models.DataSourceConfig, sources map[string]models
 	seen := map[string]bool{}
 	var instances []TraefikInstance
 	for _, name := range names {
-		if s := sources[name]; s.Type == models.TraefikAPI && s.URL != "" && !seen[s.URL] {
+		if s := sources[name]; s.Type == models.TraefikAPI && (strings.TrimSpace(s.URL) == "" || !seen[s.URL]) {
 			seen[s.URL] = true
 			instances = append(instances, TraefikInstance{Name: name, Source: s})
 		}
 	}
-	if active.Type == models.TraefikAPI && active.URL != "" && !seen[active.URL] {
+	if active.Type == models.TraefikAPI && !seen[active.URL] {
 		instances = append(instances, TraefikInstance{Name: "active", Source: active})
 	}
 	return instances

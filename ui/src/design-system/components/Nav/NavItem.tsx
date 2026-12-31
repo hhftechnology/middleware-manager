@@ -34,10 +34,10 @@ import { navItem, type NavItemSize } from './styles'
  * case — the one `page` exists for.
  *
  * **The element follows what you pass**, the same contract as `Link` and
- * `ClickableCard`: `href` makes an `<a>`, everything else a
- * `<button type="button">`, and `render={<NextLink href="/inbox" />}` replaces
- * either with a router link. `useRender` from Base UI, so the library still has
- * one polymorphism idiom and no `asChild`.
+ * `ClickableCard`: `href` makes an `<a>`, `render={<NextLink href="/inbox" />}`
+ * hands it to a router link, and everything else is a `<button type="button">`.
+ * `useRender` from Base UI, so the library still has one polymorphism idiom and
+ * no `asChild`.
  *
  * **Collapsed, it grows a tooltip — which Figma does not draw.** A 40x40 icon
  * with its label hidden has no accessible name and no way to find out what it
@@ -110,7 +110,10 @@ interface NavItemBaseProps
    * has a `status` prop meaning presence, and these are different things.
    */
   newIndicator?: boolean
-  /** Renders the item at 40% opacity, out of the tab order, and inert. */
+  /**
+   * Renders the item at 40% opacity, out of the tab order, and inert. An item
+   * that is a link becomes a `<span>`, and `render` is dropped.
+   */
   disabled?: boolean
   /**
    * Adds the 16px leading indent Figma gives a child of an open group. Set for
@@ -123,7 +126,10 @@ interface NavItemBaseProps
    * make anything open.
    */
   expandable?: boolean
-  /** Replaces the element with your own — a router link, usually. */
+  /**
+   * Renders the item as your own link, a router's usually. The item counts as a
+   * link, so it takes no `type` and no `disabled` attribute.
+   */
   render?: useRender.RenderProp
 }
 
@@ -156,7 +162,8 @@ export function NavItem({
   ...props
 }: NavItemProps) {
   const ctx = useContext(NavContext)
-  const isLink = href !== undefined
+  const isLink = href !== undefined || render !== undefined
+  const disabledLink = isLink && disabled
   const resolvedSize = size ?? ctx.size
   const resolvedIndent = indent ?? ctx.indent
 
@@ -172,15 +179,19 @@ export function NavItem({
   const hasStart = startIcon !== undefined || start !== undefined || newIndicator
 
   const element = useRender({
-    render,
-    ref: ref as Ref<HTMLElement>,
     /*
       A disabled link is not a link. `<a>` has no disabled attribute and
       `pointer-events-none` alone would leave it in the tab order, so a disabled
       link becomes a `<span>`. ClickableCard's answer, and Link's before it.
+      `render` is dropped too, because a router link still follows its own `to`.
     */
-    defaultTagName: isLink ? (disabled ? 'span' : 'a') : 'button',
+    render: disabledLink ? undefined : render,
+    ref: ref as Ref<HTMLElement>,
+    defaultTagName: disabledLink ? 'span' : isLink ? 'a' : 'button',
     props: {
+      // The span keeps the role, as Button's does: an icon-only or collapsed
+      // item is named by `aria-label`, which a bare span may not carry.
+      ...(disabledLink && { role: 'link' }),
       ...props,
       className: cn(
         // Derived, not passed: an item with no visible label is a 40x40 square
@@ -188,10 +199,17 @@ export function NavItem({
         // header, an icon utility in the top bar. Keying this off `collapsed`
         // instead left the header's toggle stretching across everything to the
         // right of the logo, because the row recipe is `w-full`.
-        navItem({ size: resolvedSize, selected: selected || holdsSelected, iconOnly: !showLabel }),
+        navItem({
+          size: resolvedSize,
+          selected: selected || holdsSelected,
+          iconOnly: !showLabel,
+          disabled,
+        }),
         className,
       ),
-      href: disabled ? undefined : href,
+      // Only when there is one: an explicit undefined would overwrite the `href`
+      // a router link in `render` works out for itself.
+      ...(href !== undefined && !disabled && { href }),
       // Not `submit`, which is what a bare <button> in a form defaults to.
       type: isLink ? undefined : 'button',
       disabled: isLink ? undefined : disabled || undefined,
@@ -200,7 +218,7 @@ export function NavItem({
         opacity-40 puts the label below 4.5:1 — axe only exempts an inactive
         control by finding a disabled or aria-disabled ancestor.
       */
-      'aria-disabled': isLink && disabled ? true : undefined,
+      'aria-disabled': disabledLink ? true : undefined,
       /*
         `page`, not `true`: this is the navigation entry for the current page,
         which is the case the value exists for.
@@ -212,7 +230,9 @@ export function NavItem({
         merges its props into this element, and an explicit undefined wins over
         what it put there.
       */
-      ...(accessibleName ? { 'aria-label': accessibleName } : {}),
+      ...(accessibleName
+        ? { 'aria-label': newIndicator ? `${accessibleName}, new` : accessibleName }
+        : {}),
       children: (
         <>
           {/*
@@ -240,7 +260,15 @@ export function NavItem({
             // truncate rather than wrap: the rail is a fixed 224px and a
             // two-line row breaks the rhythm of the stack. px-1 is Figma's
             // spacing/1, which it sets on both sides of the label frame.
-            <span className="min-w-0 flex-1 truncate px-1">{children}</span>
+            <span className="min-w-0 flex-1 truncate px-1">
+              {children}
+              {/*
+                The dot is drawn and `aria-hidden`, so "new" is said in words:
+                "Inbox, new". Collapsed, the label is the `aria-label`, which
+                gains the word above, while the tooltip keeps the bare label.
+              */}
+              {newIndicator && !accessibleName ? <span className="sr-only">, new</span> : null}
+            </span>
           ) : null}
           {end !== undefined && !ctx.collapsed ? (
             <span className="flex shrink-0 items-center gap-1">{end}</span>

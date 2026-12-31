@@ -1,7 +1,7 @@
 {
   "name": "middleware-manager-ui",
   "private": true,
-  "version": "5.1.0",
+  "version": "5.4.0",
   "type": "module",
   "packageManager": "pnpm@10.28.0",
   "engines": {
@@ -18,7 +18,7 @@
     "test:e2e:ui": "playwright test --ui",
     "audit:high": "pnpm audit --audit-level=high",
     "check:ui": "node scripts/check-ui.mjs",
-    "test:rules": "node --test scripts/ui-rules.test.mjs"
+    "test:rules": "node --test scripts/ui-rules.test.mjs scripts/yads-verify.test.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.7.0",

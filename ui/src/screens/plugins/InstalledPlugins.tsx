@@ -68,7 +68,7 @@ function InstalledCard({ plugin, entry }: { plugin: Plugin; entry: CataloguePlug
           <PluginLogo />
           <div className="flex min-w-0 flex-1 flex-col">
             <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-              <Heading level={3} size="base" truncate>
+              <Heading level={2} size="base" truncate>
                 {plugin.name}
               </Heading>
               <Text size="sm" color="subtle" mono>
@@ -129,10 +129,19 @@ export function InstalledPlugins() {
           const notice = restartNotice(installed)
           return (
             <>
-              {notice ? (
+              {notice?.urgent ? (
                 <Banner type="info" title={notice.title}>
                   {notice.body}
                 </Banner>
+              ) : null}
+              {/* A reminder that holds whatever changed, so it is a line, not a notice. */}
+              {notice && !notice.urgent ? (
+                <Text size="sm" color="subtle">
+                  <Text render={<span />} size="sm" weight="semibold">
+                    {notice.title}
+                  </Text>{' '}
+                  {notice.body}
+                </Text>
               ) : null}
               {installed.length === 0 ? (
                 <Card emphasis="default" className="items-center py-8 text-center">

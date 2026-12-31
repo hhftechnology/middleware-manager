@@ -23,10 +23,10 @@ import {
 /**
  * Drawer — a surface that slides in from an edge of the screen, over the page.
  *
- * **No Figma node yet; the code goes first.** The `↪ Panel (In Progress)` page
- * draws the in-flow `Panel` and nothing for this, so the shape here is Base
- * UI's `Drawer` under Dialog's wrapper, and the file owes a page. Composed the
- * way Dialog is:
+ * **The code went first; the file has caught up.** The shape here is Base UI's
+ * `Drawer` under Dialog's wrapper, and Figma's `↪ Drawer` page drew it from the
+ * built component (the `Drawer` set, `40005378:46033`, `Side` Right | Left |
+ * Bottom). Composed the way Dialog is:
  *
  *     <Drawer>
  *       <Drawer.Trigger render={<Button>Filters</Button>} />

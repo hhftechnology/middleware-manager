@@ -85,6 +85,16 @@ async function expectAligned(page: Page) {
     if (spread(labels) > 1) found.push(`labels out of line in the row starting ${name}`)
     if (spread(controls) > 1) found.push(`controls out of line in the row starting ${name}`)
   }
+  for (const row of await page.locator('[data-slot="inline-fields"]').all()) {
+    const fields = await row.locator(':scope > :not([data-slot="inline-fields-action"])').all()
+    const starts = await Promise.all(fields.map(top))
+    // Below the small breakpoint the fields and the button stack.
+    if (fields.length < 1 || spread(starts) > 1) continue
+    const name = (await fields[0].locator(':scope > *').first().textContent()) ?? 'a row'
+    const controls = await Promise.all(fields.map((field) => top(field.locator(':scope > *').nth(1))))
+    const button = await top(row.locator('[data-slot="inline-fields-action"] button').first())
+    if (spread([...controls, button]) > 1) found.push(`controls and button out of line in the row starting ${name}`)
+  }
   for (const list of await page.locator('[data-slot="fact-list"]').all()) {
     const byLine = new Map<number, number[]>()
     for (const fact of await list.locator(':scope > *').all()) {
@@ -136,10 +146,11 @@ export async function makeMiddleware(page: Page, name: string, type: string, con
   return ((await response.json()) as { id: string }).id
 }
 
-/** Picks an option in a design-system Select, found by its field label. */
+/** Picks an option in a design-system Select, found by its field label, and waits until the menu has closed. */
 export async function choose(scope: Page | Locator, page: Page, label: string, option: string) {
   await scope.getByRole('combobox', { name: label, exact: true }).click()
   await page.getByRole('option', { name: option, exact: true }).click()
+  await expect(page.getByRole('listbox')).toHaveCount(0)
 }
 
 /** The folder the test manager may keep certificates in, as e2e/serve.mjs sets it. */

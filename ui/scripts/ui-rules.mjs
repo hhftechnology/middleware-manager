@@ -1,10 +1,13 @@
-// The rules that keep the UI on the design system. Two families:
+// The rules that keep the UI on the design system. Two families here, and
+// the Yads guide's own in yads-rules.mjs:
 // colour rules (the design system's golden rule: paint with semantic tokens
 // only) and structure rules (no inline styles, no one-off values, no
 // overrides, no extra stylesheets, small files, no silenced checks). Only
 // string literals and syntax are read, through the TypeScript parser, so a
 // comment or rendered text that mentions a rule is never a hit.
 import ts from 'typescript'
+
+import { checkYadsClass, checkYadsNode, inClassName } from './yads-rules.mjs'
 
 export const MAX_LINES = 400
 
@@ -59,13 +62,13 @@ function isClassList(tokens) {
 }
 
 /** Every rule a string literal can break, as readable messages. */
-export function checkString(text, rules) {
+export function checkString(text, rules, { classes = false } = {}) {
   const hits = []
   for (const m of text.matchAll(rules.primitiveVar)) hits.push(`primitive colour variable ${m[0]}`)
   for (const m of text.matchAll(tierVar)) hits.push(`neutral tier variable ${m[0]}`)
   if (colourLiteral.test(text)) hits.push(`literal colour ${text.trim()}`)
   const tokens = text.split(/\s+/).filter(Boolean)
-  if (!isClassList(tokens)) return hits
+  if (!classes && !isClassList(tokens)) return hits
   for (const token of tokens) {
     const { variants, utility } = splitVariants(token)
     if (utility.startsWith('!') || utility.endsWith('!')) hits.push(`important override ${token}`)
@@ -74,6 +77,7 @@ export function checkString(text, rules) {
     if (variants.includes('dark')) hits.push(`dark: override ${token}`)
     if (rules.primitiveUtility.test(bare)) hits.push(`primitive utility ${token}`)
     if (rules.weight?.test(bare)) hits.push(`undefined font weight ${token}`)
+    hits.push(...checkYadsClass(bare, token))
   }
   return hits
 }
@@ -165,6 +169,20 @@ const ownedLayouts = [
   { tag: 'dl', owner: 'src/components/FactList.tsx', message: 'definition list built by hand, use FactList so the values line up' },
 ]
 
+/**
+ * Form controls that fill whatever holds them unless told otherwise. Each one
+ * takes its width from src/lib/widths.ts, so a priority is not drawn as wide
+ * as a URL.
+ */
+const sizedControls = new Set(['Combobox', 'Input', 'NumberInput', 'Select', 'TextArea'])
+
+/** Whether a className attribute names a width from src/lib/widths.ts. */
+function namesWidth(attribute, sf) {
+  const value = attribute?.initializer
+  if (!value || !ts.isJsxExpression(value) || !value.expression) return false
+  return /\bwidth\.(digits|number|name|full)\b/.test(value.expression.getText(sf))
+}
+
 export function checkSource(name, source, rules, { entry = false } = {}) {
   const hits = []
   const at = (line, message) => hits.push(`${name}:${line}  ${message}`)
@@ -181,6 +199,7 @@ export function checkSource(name, source, rules, { entry = false } = {}) {
 
   const lucide = new Set()
   const visit = (node) => {
+    for (const h of checkYadsNode(node, name)) at(lineOf(node), h)
     if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
       const from = node.moduleSpecifier.text
       if (from.endsWith('.css') && !(entry && entryStyles.test(from))) at(lineOf(node), `stylesheet import ${from}`)
@@ -196,6 +215,12 @@ export function checkSource(name, source, rules, { entry = false } = {}) {
     if (ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)) {
       const tag = node.tagName.getText(sf)
       for (const layout of ownedLayouts) if (tag === layout.tag && name !== layout.owner) at(lineOf(node), layout.message)
+      if (sizedControls.has(tag)) {
+        const className = node.attributes.properties.find(
+          (prop) => ts.isJsxAttribute(prop) && prop.name.getText(sf) === 'className',
+        )
+        if (!namesWidth(className, sf)) at(lineOf(node), `${tag} without a width, give it className={width.…} from lib/widths`)
+      }
     }
     if (ts.isCallExpression(node)) {
       const callee = node.expression.getText(sf)
@@ -203,7 +228,7 @@ export function checkSource(name, source, rules, { entry = false } = {}) {
       if (/^console\./.test(callee)) at(lineOf(node), `console output ${callee}`)
     }
     if (isString(node) && !isRenderedText(node)) {
-      for (const h of checkString(node.text, rules)) at(lineOf(node), h)
+      for (const h of checkString(node.text, rules, { classes: inClassName(node) })) at(lineOf(node), h)
     }
     ts.forEachChild(node, visit)
   }

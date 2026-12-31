@@ -26,6 +26,10 @@ export interface ToastAddOptions extends Omit<BaseAddOptions, 'type' | 'actionPr
    * Renders the action button. Base UI's own shape is a raw `actionProps` bag;
    * this narrows it to the two things a toast action ever is, so callers never
    * hand-assemble button props.
+   *
+   * Pressing it runs `onClick`, then closes the toast. To say what happened
+   * next, add another toast from the handler; one with this toast's `id`
+   * updates it in place, and it stays.
    */
   action?: ToastActionOptions
 }
@@ -67,12 +71,14 @@ export function useToast(): ToastManagerValue {
   const { add: baseAdd } = manager
 
   const add = useCallback(
-    ({ type = 'default', action, ...options }: ToastAddOptions) =>
+    ({ type = 'default', action, timeout, ...options }: ToastAddOptions) =>
       baseAdd({
         type,
-        // Before the spread, so an explicit timeout still wins — the same
-        // ordering trick Banner uses to let a caller override `role`.
-        ...(type === 'danger' ? { timeout: 0 } : null),
+        // A number the caller sets wins; an `undefined` one does not. Spreading
+        // the options after danger's `0` let `timeout: undefined` (what a
+        // wrapper passing its own optional prop writes) put the 5s default
+        // back, and a danger toast left before it could be read.
+        ...(timeout !== undefined ? { timeout } : type === 'danger' ? { timeout: 0 } : null),
         ...options,
         actionProps: action ? { children: action.label, onClick: action.onClick } : undefined,
       }),

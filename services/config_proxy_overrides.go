@@ -123,7 +123,7 @@ func (cp *ConfigProxy) applyResourceOverrides(config *ProxiedTraefikConfig, stat
 			// Avoid duplicates
 			found := false
 			for _, nm := range newMiddlewares {
-				if em == nm {
+				if em == nm || (ownRouter && nm == resourceMTLSName(resource.ID) && em == nm+"@http") {
 					found = true
 					break
 				}
@@ -132,6 +132,8 @@ func (cp *ConfigProxy) applyResourceOverrides(config *ProxiedTraefikConfig, stat
 				finalMiddlewares = append(finalMiddlewares, em)
 			}
 		}
+
+		cp.warnAboutRepeatedPluginsOn(config, state, resource.ID, routerKey, router, finalMiddlewares, allAssigned)
 
 		// Update router
 		if len(finalMiddlewares) > 0 {
@@ -250,7 +252,11 @@ func resourceMTLSMiddleware(resource *resourceData, mtlsCfg *mtlsConfigData, not
 		}
 	}
 
-	middlewareName := util.TraefikObjectName(fmt.Sprintf("%s-mtlsauth", resource.ID))
+	// An empty object here, such as the {} saved for an External Data field
+	// left blank, would reach Traefik as an empty string and disable the route.
+	dropEmptyPluginValues(pluginConfig)
+
+	middlewareName := resourceMTLSName(resource.ID)
 	return middlewareName, map[string]interface{}{
 		"plugin": map[string]interface{}{
 			"mtlswhitelist": pluginConfig,
@@ -388,6 +394,24 @@ func (cp *ConfigProxy) dropEntrypointDuplicates(config *ProxiedTraefikConfig, st
 		kept = append(kept, entry)
 	}
 	return kept
+}
+
+// warnAboutRepeatedPluginsOn warns when the router runs one plugin as two or
+// more middlewares. It only warns: what is served stays as built.
+func (cp *ConfigProxy) warnAboutRepeatedPluginsOn(config *ProxiedTraefikConfig, state *mergeState, resourceID, routerKey string,
+	router map[string]interface{}, served []string, assigned []assignedMiddleware) {
+	var snapshot *EntrypointSnapshot
+	if cp.entrypoints != nil {
+		snapshot = cp.entrypoints()
+	}
+	checked := map[string]bool{}
+	if snapshot != nil {
+		for _, entry := range assigned {
+			checked[QualifyRef(entry.Name, "http")] = true
+		}
+	}
+	instances := routerPluginInstances(config.HTTP.Middlewares, snapshot, routerEntrypoints(router), served, checked)
+	warnAboutRepeatedPlugins(state, resourceID, routerKey, instances)
 }
 
 // routerEntrypoints returns a router's entry points as strings.

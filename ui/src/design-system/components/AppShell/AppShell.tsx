@@ -2,12 +2,12 @@ import { useContext, useMemo } from 'react'
 import type { ComponentPropsWithRef, ReactNode } from 'react'
 
 import { cn } from '../../lib/cn'
-import { AppShellContext, type AppShellContextValue } from './context'
+import { AppShellContext, AppShellPageContext, type AppShellContextValue } from './context'
 import {
   appShell,
   appShellContent,
   appShellPage,
-  type AppShellMode,
+  type AppShellPageStyle,
   type AppShellNavigation,
 } from './styles'
 
@@ -15,9 +15,9 @@ import {
  * AppShell — the frame an application sits in: a nav, and the page beside or
  * below it.
  *
- * Mirrors the frames on the Figma page `↪ App Shell` (`40004484:26623`). There is
- * no component set there yet — four frames and two worked examples — so this is
- * the code going first, with the file owing a component. Composed, like
+ * Mirrors the Figma page `↪ App Shell` (`40004484:26623`): the `App Shell` set
+ * (`40005265:10346`, `Page` × `Navigation` × `Frame`) and its worked examples.
+ * The code went first and the file caught up with the set. Composed, like
  * `SideNav`:
  *
  *     <AppShell>
@@ -28,7 +28,7 @@ import {
  *       </AppShell.Page>
  *     </AppShell>
  *
- * **Two modes, and they are about the page, not the nav.** `contained`, the
+ * **`page` is how the page is drawn, not the nav.** `contained`, the
  * default, is Example 2 (`40005257:47448`) and how Yet Social is drawn: the page
  * is a `Surface/Background Primary` panel inside a `Surface/Border`, the content
  * sits in it with 16px of room, and the nav is flush with the canvas. `floating`
@@ -43,8 +43,8 @@ import {
  *
  * **The nav's `floating` default comes from here.** A shadow under a rail that is
  * meant to sit flush is the mistake `contained` invites, and a caller who has
- * picked a mode should not have to say it a second time on the `SideNav`. So the
- * shell publishes its mode through context and both bars read it for their default: floating in `floating`, flush in `contained`, flush
+ * picked a page style should not have to say it a second time on the `SideNav`. So the
+ * shell publishes `page` through context and both bars read it for their default: floating in `floating`, flush in `contained`, flush
  * whenever the frame is off. An explicit `floating` on the bar still wins. A rail
  * or a top bar outside a shell is flush too; only a `MobileNav`, which pins
  * itself over the page there, is lifted on its own.
@@ -80,11 +80,12 @@ export interface AppShellProps extends Omit<
   /** The nav and the page: a `SideNav` or `TopNav`, then an `AppShell.Page`. */
   children: ReactNode
   /**
-   * How the page is drawn. `contained` puts the blocks inside a bordered surface
-   * with the nav flush; `floating` puts them on the canvas with the nav lifted
-   * above it. Figma's Example 2 and Example 1.
+   * How `AppShell.Page` is drawn — the set's `Page` property in Figma.
+   * `contained` puts the blocks inside a bordered surface with the nav flush;
+   * `floating` puts them on the canvas with the nav lifted above it. Figma's
+   * Example 2 and Example 1.
    */
-  mode?: AppShellMode
+  page?: AppShellPageStyle
   /** Where the nav is. `side` lays the frame as a row, `top` as a column. */
   navigation?: AppShellNavigation
   /**
@@ -98,19 +99,19 @@ export interface AppShellProps extends Omit<
 
 export function AppShell({
   children,
-  mode = 'contained',
+  page = 'contained',
   navigation = 'side',
   frame = true,
   className,
   ...props
 }: AppShellProps) {
   const ctx = useMemo<AppShellContextValue>(
-    () => ({ mode, frame, navigation }),
-    [mode, frame, navigation],
+    () => ({ page, frame, navigation }),
+    [page, frame, navigation],
   )
 
   return (
-    <div className={cn(appShell({ mode, navigation, frame }), className)} {...props}>
+    <div className={cn(appShell({ page, navigation, frame }), className)} {...props}>
       <AppShellContext.Provider value={ctx}>{children}</AppShellContext.Provider>
     </div>
   )
@@ -130,10 +131,13 @@ function AppShellPage({ children, className, ...props }: AppShellPageProps) {
 
   return (
     <div
-      className={cn(appShellPage({ mode: shell?.mode, frame: shell?.frame }), className)}
+      className={cn(appShellPage({ page: shell?.page, frame: shell?.frame }), className)}
+      // The marker the frame's `:has()` rules stop at: what is in here is the
+      // page's, not the shell's.
+      data-shell-page=""
       {...props}
     >
-      {children}
+      <AppShellPageContext.Provider value={true}>{children}</AppShellPageContext.Provider>
     </div>
   )
 }
@@ -154,7 +158,7 @@ function AppShellContent({ children, className, ...props }: AppShellContentProps
 
   return (
     <main
-      className={cn(appShellContent({ mode: shell?.mode, frame: shell?.frame }), className)}
+      className={cn(appShellContent({ page: shell?.page, frame: shell?.frame }), className)}
       {...props}
     >
       {children}

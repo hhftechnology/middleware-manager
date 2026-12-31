@@ -1,4 +1,4 @@
-import type { ComponentPropsWithRef, ReactNode } from 'react'
+import { useEffect, useState, type ComponentPropsWithRef, type ReactNode } from 'react'
 import { X } from 'lucide-react'
 import { Toast as ToastPrimitive } from '@base-ui/react/toast'
 
@@ -131,14 +131,60 @@ Toast.displayName = 'Toast'
 /* The managed stack                                                          */
 /* -------------------------------------------------------------------------- */
 
-export interface ToastViewportProps
-  extends Omit<ComponentPropsWithRef<typeof ToastPrimitive.Viewport>, 'children'> {
+export interface ToastViewportProps extends Omit<
+  ComponentPropsWithRef<typeof ToastPrimitive.Viewport>,
+  'children'
+> {
   /** Where the stack sits. Swipe direction and stack growth follow from it. */
   position?: ToastPosition
   /** Accessible name for the dismiss button on every toast. */
   dismissLabel?: string
   /** Renders the stack into a different element. */
   container?: ComponentPropsWithRef<typeof ToastPrimitive.Portal>['container']
+}
+
+type ManagedToast = ReturnType<typeof ToastPrimitive.useToastManager>['toasts'][number]
+
+/**
+ * The action button on a managed toast. Base UI's `Toast.Action` only runs the
+ * handler, which left "Item deleted" on screen after Undo had put the item
+ * back, so this closes the toast once the handler has run.
+ *
+ * **Unless the handler rewrote this same toast.** A Retry that adds "Retrying…"
+ * under the same `id` updates the card in place, and closing it would take the
+ * new message away. The handler's update and `setPressed` land in one render,
+ * so the effect compares the toast as it was pressed with the toast as it is
+ * now: `updateKey` counts updates, and `actionProps` is a new object when the
+ * handler closed the toast and added it again, which starts the count over.
+ */
+function ManagedToastAction({
+  toast,
+  close,
+}: {
+  toast: ManagedToast
+  close: (id: string) => void
+}) {
+  const [pressed, setPressed] = useState<ManagedToast | null>(null)
+
+  useEffect(() => {
+    if (!pressed) return
+    setPressed(null)
+    if (toast.updateKey === pressed.updateKey && toast.actionProps === pressed.actionProps) {
+      close(toast.id)
+    }
+  }, [pressed, toast, close])
+
+  return (
+    <ToastPrimitive.Action
+      // Base UI merges this with the toast's own onClick, and runs that one first.
+      onClick={() => setPressed(toast)}
+      render={
+        <Button appearance="overlay" size="small">
+          {toast.actionProps?.children}
+        </Button>
+      }
+    />
+  )
 }
 
 /**
@@ -160,14 +206,11 @@ export function ToastViewport({
   className,
   ...props
 }: ToastViewportProps) {
-  const { toasts } = ToastPrimitive.useToastManager()
+  const { toasts, close } = ToastPrimitive.useToastManager()
 
   return (
     <ToastPrimitive.Portal container={container}>
-      <ToastPrimitive.Viewport
-        className={cn(toastViewport({ position }), className)}
-        {...props}
-      >
+      <ToastPrimitive.Viewport className={cn(toastViewport({ position }), className)} {...props}>
         {toasts.map((toast) => (
           <ToastPrimitive.Root
             key={toast.id}
@@ -234,13 +277,7 @@ export function ToastViewport({
                    * what the button actually is.
                    */}
                   {toast.actionProps?.children != null && (
-                    <ToastPrimitive.Action
-                      render={
-                        <Button appearance="overlay" size="small">
-                          {toast.actionProps.children}
-                        </Button>
-                      }
-                    />
+                    <ManagedToastAction toast={toast} close={close} />
                   )}
 
                   <ToastPrimitive.Close

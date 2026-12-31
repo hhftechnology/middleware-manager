@@ -174,8 +174,8 @@ describe('Resource security', () => {
 
   it("locks the TLS rows before anything is tried when Pangolin's own mutual TLS covers the resource", async () => {
     renderApp(PATH, { ...readyMTLS, ...coveredByPangolin })
-    const reasons = await screen.findAllByText(/Pangolin's own mutual TLS covers this resource/)
-    expect(reasons).toHaveLength(2)
+    expect(await screen.findByText("Pangolin's own mutual TLS covers this resource")).toBeInTheDocument()
+    expect(screen.getAllByText('Pangolin sets this for the resource.')).toHaveLength(2)
     expect(screen.queryByRole('button', { name: 'Turn on Mutual TLS' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Turn on TLS hardening' })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Turn on Secure headers' })).toBeInTheDocument()
@@ -188,13 +188,31 @@ describe('Resource security', () => {
       'GET /api/resources/app1-router': { body: makeResource({ mtls_enabled: true }) },
       'PUT /api/resources/app1-router/config/mtls': { body: {} },
     })
-    expect(await screen.findByText(/so this setting is not applied/)).toBeInTheDocument()
+    expect(await screen.findByText('Not applied while Pangolin covers the resource.')).toBeInTheDocument()
     expect(screen.queryByRole('form', { name: 'Certificate rules' })).not.toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: 'Turn off Mutual TLS' }))
     expect(await screen.findByText('Mutual TLS turned off')).toBeInTheDocument()
     expect(server.writes()).toEqual([
       { method: 'PUT', path: '/api/resources/app1-router/config/mtls', body: { mtls_enabled: false } },
     ])
+  })
+
+  it('keeps invalid certificate policy values on the form without saving', async () => {
+    const { user, server } = renderApp(PATH, {
+      ...readyMTLS,
+      'GET /api/resources/app1-router': { body: makeResource({ mtls_enabled: true }) },
+    })
+    const form = await screen.findByRole('form', { name: 'Certificate rules' })
+    await user.click(within(form).getByRole('textbox', { name: 'Rules' }))
+    await user.paste('[{"type":"anyOf","rules":[{"type":"header","headers":{}}]}]')
+    await user.type(within(form).getByRole('textbox', { name: 'Refresh interval' }), 'abc')
+    await user.click(within(form).getByRole('textbox', { name: 'External data' }))
+    await user.paste('{"url":"http://policy.example.org"}')
+    await user.click(within(form).getByRole('button', { name: 'Save rules' }))
+    expect(await within(form).findByText(/at least one header/i)).toBeInTheDocument()
+    expect(within(form).getByText(/positive duration/i)).toBeInTheDocument()
+    expect(within(form).getByText(/https url/i)).toBeInTheDocument()
+    expect(server.writes()).toEqual([])
   })
 
   it('saves certificate rules and checks every field first', async () => {
@@ -218,7 +236,7 @@ describe('Resource security', () => {
     expect(server.writes()).toEqual([])
 
     await user.clear(rules)
-    await user.paste('[{"type": "allowAll"}]')
+    await user.paste('[{"type": "ipRange","ranges":["192.0.2.0/24"]}]')
     await user.clear(within(form).getByRole('textbox', { name: 'External data' }))
     await user.type(within(form).getByRole('textbox', { name: 'Message when refused' }), 'No certificate')
     await user.click(within(form).getByRole('button', { name: 'Save rules' }))
@@ -228,7 +246,7 @@ describe('Resource security', () => {
         method: 'PUT',
         path: '/api/resources/app1-router/config/mtlswhitelist',
         body: {
-          rules: [{ type: 'allowAll' }],
+          rules: [{ type: 'ipRange', ranges: ['192.0.2.0/24'] }],
           request_headers: {},
           reject_message: 'No certificate',
           reject_code: 403,
@@ -237,6 +255,34 @@ describe('Resource security', () => {
         },
       },
     ])
+  })
+
+  it('says what to change in Traefik when mutual TLS is refused, and stays off', async () => {
+    const message = 'router b@file shares app1.example.test and must also use mm-mtls-verify@http with its own mTLS middleware first'
+    const { user } = renderApp(PATH, {
+      ...readyMTLS,
+      'PUT /api/resources/app1-router/config/mtls': { status: 409, body: { message } },
+    })
+    await user.click(await screen.findByRole('button', { name: 'Turn on Mutual TLS' }))
+    expect(await screen.findByText(message)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Turn on Mutual TLS' })).toBeEnabled()
+    expect(screen.queryByText('Mutual TLS turned on')).not.toBeInTheDocument()
+  })
+
+  it('keeps what was typed when the server refuses the certificate rules', async () => {
+    const rules = '[{"type":"ipRange","ranges":["10.0.0.0/99"]}]'
+    const { user } = renderApp(PATH, {
+      ...readyMTLS,
+      'GET /api/resources/app1-router': { body: makeResource({ mtls_enabled: true }) },
+      'PUT /api/resources/app1-router/config/mtlswhitelist': { status: 400, body: { message: '10.0.0.0/99 is not a network.' } },
+    })
+    const form = await screen.findByRole('form', { name: 'Certificate rules' })
+    await user.click(within(form).getByRole('textbox', { name: 'Rules' }))
+    await user.paste(rules)
+    await user.click(within(form).getByRole('button', { name: 'Save rules' }))
+    expect(await screen.findByText('10.0.0.0/99 is not a network.')).toBeInTheDocument()
+    expect(within(form).getByRole('textbox', { name: 'Rules' })).toHaveValue(rules)
+    expect(screen.queryByText('Certificate rules saved')).not.toBeInTheDocument()
   })
 
   it('turns mutual TLS off for a resource that has it', async () => {

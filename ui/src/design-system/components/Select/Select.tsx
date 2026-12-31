@@ -1,4 +1,12 @@
-import { Children, Fragment, isValidElement, useMemo } from 'react'
+import {
+  Children,
+  Fragment,
+  isValidElement,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useState,
+} from 'react'
 import type { ComponentPropsWithRef, ReactNode } from 'react'
 import { Select as SelectPrimitive } from '@base-ui/react/select'
 import { Check, ChevronDown, ChevronUp } from 'lucide-react'
@@ -491,7 +499,16 @@ export interface SelectItemProps
  * end; multi select puts a 20px box at the start.
  */
 function SelectItem({ children, startIcon, description, className, ...props }: SelectItemProps) {
-  const { multiple } = useSelect()
+  const { multiple, registerItem } = useSelect()
+  const { value } = props
+
+  // Tell the Select this row's label, for the trigger. `collectItems` reads
+  // rows written directly in the children; this catches the ones a wrapper
+  // component renders, which it can't see into. Layout, so the trigger has the
+  // label before the browser paints the selection.
+  useLayoutEffect(() => {
+    registerItem?.({ value, label: children, startIcon })
+  }, [registerItem, value, children, startIcon])
 
   return (
     <SelectPrimitive.Item className={cn(item(), className)} {...props}>
@@ -560,7 +577,28 @@ export function Select({
     [items, children],
   )
 
-  const resolvedItems = items ?? derivedItems
+  // Rows that registered themselves as the list rendered them. Kept after the
+  // list closes, so a value picked from a wrapper's row keeps its label.
+  const [registered, setRegistered] = useState<ReadonlyMap<unknown, DerivedItem>>(() => new Map())
+  const registerItem = useCallback((entry: DerivedItem) => {
+    setRegistered((previous) => {
+      const known = previous.get(entry.value)
+      if (known && known.label === entry.label && known.startIcon === entry.startIcon) {
+        return previous
+      }
+      return new Map(previous).set(entry.value, entry)
+    })
+  }, [])
+
+  // What the JSX says first; a registered row only fills a gap in it.
+  const mergedItems = useMemo(() => {
+    if (derivedItems == null || registered.size === 0) return derivedItems
+    const seen = new Set(derivedItems.map((entry) => entry.value))
+    const extra = [...registered.values()].filter((entry) => !seen.has(entry.value))
+    return extra.length > 0 ? [...derivedItems, ...extra] : derivedItems
+  }, [derivedItems, registered])
+
+  const resolvedItems = items ?? mergedItems
   // Only take over the single trigger's rendering when there is an icon to show.
   const hasIcons =
     Array.isArray(resolvedItems) &&
@@ -569,7 +607,7 @@ export function Select({
 
   return (
     <SelectPrimitive.Root multiple={multiple} items={resolvedItems} {...props}>
-      <SelectContext.Provider value={{ multiple, size }}>
+      <SelectContext.Provider value={{ multiple, size, registerItem }}>
         <SelectPrimitive.Trigger
           aria-invalid={invalid || undefined}
           // These follow `className` onto the trigger rather than the root,

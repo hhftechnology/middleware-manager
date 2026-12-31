@@ -133,7 +133,7 @@ export const box = tv({
      *
      * Focus lands on the `<input>` inside rather than on the box, so the ring
      * goes here and the input draws none of its own — the Checkbox
-     * `inContainer` case, and the reason the upstream notes warn about two rings on one
+     * `inContainer` case, and the reason upstream warns about two rings on one
      * control. Unlike a `<button>`, an `<input>` matches `:focus-visible` on a
      * mouse click too, which is right here: Figma draws a focus state for
      * clicking into the field.
@@ -294,7 +294,7 @@ export type InputGroupAddonAlign = NonNullable<AddonVariants['align']>
  * independent. Figma binds width/w-3 at small and width/w-4 above it.
  */
 export const ICON_SIZE: Record<InputSize, IconProps['size']> = {
-  small: 'small', // 12px
+  small: 'small', // 14px, Icon's small (Figma's w-3 is 12)
   default: 'base', // 16px
   large: 'base', // 16px
 }

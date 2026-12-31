@@ -29,7 +29,7 @@ describe('Installed plugins', () => {
     const list = await screen.findByRole('list', { name: 'Installed plugins' })
     expect(within(list).getAllByRole('listitem')).toHaveLength(2)
     const crowdsec = card(list, 'crowdsec')
-    expect(within(crowdsec).getByRole('heading', { name: 'crowdsec', level: 3 })).toBeInTheDocument()
+    expect(within(crowdsec).getByRole('heading', { name: 'crowdsec', level: 2 })).toBeInTheDocument()
     expect(within(crowdsec).getByText('Loaded')).toBeInTheDocument()
     expect(within(crowdsec).getByText('In use')).toBeInTheDocument()
     expect(within(crowdsec).getByText('Used by 1 middleware')).toBeInTheDocument()

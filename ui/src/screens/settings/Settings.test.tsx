@@ -28,6 +28,12 @@ function pangolinOnly(credential: boolean, providerTokenSet: boolean) {
 
 const openWarning = 'Traefik reads Pangolin\'s configuration from here without a token'
 
+/** Opens the Traefik block, which stays one line while Pangolin is in use, and returns its form. */
+async function openTraefik(user: ReturnType<typeof renderApp>['user']) {
+  await user.click(await screen.findByRole('button', { name: 'Edit Traefik settings' }))
+  return screen.findByRole('form', { name: 'Traefik connection' })
+}
+
 describe('Settings', () => {
   it('lists each data source and marks the one in use', async () => {
     renderApp('/settings', { 'GET /api/datasource': twoSources })
@@ -80,7 +86,7 @@ describe('Settings', () => {
       'GET /api/datasource': twoSources,
       'PUT /api/datasource/traefik': { body: {} },
     })
-    const form = await screen.findByRole('form', { name: 'Traefik connection' })
+    const form = await openTraefik(user)
     await user.click(within(form).getByRole('checkbox', { name: /Remove the saved token/ }))
     await user.click(within(form).getByRole('button', { name: 'Save Traefik settings' }))
     expect(await screen.findByText('Traefik settings saved')).toBeInTheDocument()
@@ -108,7 +114,7 @@ describe('Settings', () => {
     })
     const pangolin = await screen.findByRole('form', { name: 'Pangolin connection' })
     expect(within(pangolin).queryByLabelText(/Static configuration file/)).not.toBeInTheDocument()
-    const form = await screen.findByRole('form', { name: 'Traefik connection' })
+    const form = await openTraefik(user)
     await user.type(within(form).getByLabelText(/Static configuration file/), ' edge.yml ')
     await user.click(within(form).getByRole('button', { name: 'Save Traefik settings' }))
     expect(await screen.findByText('Traefik settings saved')).toBeInTheDocument()
@@ -141,7 +147,7 @@ describe('Settings', () => {
       if (init?.method === 'PUT') await held
       return answer(input, init)
     })
-    const form = await screen.findByRole('form', { name: 'Traefik connection' })
+    const form = await openTraefik(user)
     const token = within(form).getByLabelText(/Bearer token/)
     await user.type(token, 'first-token')
     await user.click(within(form).getByRole('button', { name: 'Save Traefik settings' }))
@@ -159,7 +165,7 @@ describe('Settings', () => {
       'GET /api/datasource': twoSources,
       'PUT /api/datasource/traefik': { status: 500, body: { message: 'The database is busy' } },
     })
-    const form = await screen.findByRole('form', { name: 'Traefik connection' })
+    const form = await openTraefik(user)
     await user.click(within(form).getByRole('checkbox', { name: /Remove the saved token/ }))
     await user.click(within(form).getByRole('button', { name: 'Save Traefik settings' }))
     expect(await within(form).findByText(/The database is busy/)).toBeInTheDocument()

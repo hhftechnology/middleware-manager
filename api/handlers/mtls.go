@@ -114,6 +114,9 @@ func (h *MTLSHandler) EnableMTLS(w http.ResponseWriter, r *http.Request) {
 
 // DisableMTLS disables mTLS globally
 func (h *MTLSHandler) DisableMTLS(w http.ResponseWriter, r *http.Request) {
+	if !(&ConfigHandler{DB: h.DB, Sources: h.Sources}).checkStandaloneMTLS(w, r, "", false) {
+		return
+	}
 	defer h.forgetRevocationStatus()
 	if err := h.CertGenerator.DisableMTLS(); err != nil {
 		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to disable mTLS", err)
@@ -138,6 +141,10 @@ func (h *MTLSHandler) CreateCA(w http.ResponseWriter, r *http.Request) {
 	// The folder is read when the CA is saved, so a folder change saved
 	// while the keys were being made is kept.
 	newConfig, err := h.CertGenerator.CreateCA(req)
+	if errors.Is(err, services.ErrCAInUse) {
+		ResponseWithErrorFor(w, r, http.StatusConflict, caInUse, err)
+		return
+	}
 	if reason, ok := services.RefusalReason(err); ok {
 		ResponseWithErrorFor(w, r, http.StatusBadRequest, reason, err)
 		return
@@ -165,10 +172,17 @@ func (h *MTLSHandler) CreateCA(w http.ResponseWriter, r *http.Request) {
 	httpjson.Write(w, http.StatusCreated, newConfig)
 }
 
+const caInUse = "Resources still have mutual TLS enabled. Check active and disabled resources. To keep them protected, use Replace certificate authority."
+
 // DeleteCA deletes the CA and all client certificates
 func (h *MTLSHandler) DeleteCA(w http.ResponseWriter, r *http.Request) {
 	defer h.forgetRevocationStatus()
-	h.answerFilesLeft(w, r, h.CertGenerator.DeleteCA(),
+	err := h.CertGenerator.DeleteCA()
+	if errors.Is(err, services.ErrCAInUse) {
+		ResponseWithErrorFor(w, r, http.StatusConflict, caInUse, err)
+		return
+	}
+	h.answerFilesLeft(w, r, err,
 		"CA and all client certificates deleted successfully",
 		"The certificate authority could not be deleted.")
 }
@@ -370,7 +384,7 @@ func (h *MTLSHandler) RevokeClient(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case status.State == services.RevocationRecorded:
 		message = RevokedNotEnforced
-	case !supported:
+	case !supported, status.State == services.RevocationUnchecked:
 		message = RevokedUnconfirmed + status.Message
 	}
 	httpjson.Write(w, http.StatusOK, map[string]interface{}{
@@ -640,13 +654,17 @@ func (h *MTLSHandler) GetMiddlewareConfig(w http.ResponseWriter, r *http.Request
 
 // UpdateMiddlewareConfig updates the mTLS middleware configuration
 func (h *MTLSHandler) UpdateMiddlewareConfig(w http.ResponseWriter, r *http.Request) {
-	defer h.forgetRevocationStatus()
 	var input models.MTLSMiddlewareConfig
 	if err := httpjson.Decode(r, &input); err != nil {
 		ResponseWithErrorFor(w, r, http.StatusBadRequest, "The request body is not valid.", err)
 		return
 	}
 
+	if err := validateMTLSDefaults(input); err != nil {
+		ResponseWithError(w, r, http.StatusBadRequest, err.Error())
+		return
+	}
+	defer h.forgetRevocationStatus()
 	if err := h.CertGenerator.UpdateMiddlewareConfig(&input); err != nil {
 		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "The middleware configuration could not be updated.", err)
 		return

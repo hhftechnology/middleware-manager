@@ -12,7 +12,7 @@ import {
 import { RoutedTabs } from '@/components/RoutedTabs'
 import { Screen } from '@/components/Screen'
 import { Badge } from '@/design-system/components/Badge'
-import type { TableColumn } from '@/design-system/components/Table'
+import { pixel, proportional, type TableColumn } from '@/design-system/components/Table'
 import { Text } from '@/design-system/components/Text'
 import { readTab, type TabName } from '@/lib/tabs'
 
@@ -32,16 +32,17 @@ const mono = (value: string | undefined) => (
 )
 
 const ROUTER_COLUMNS: TableColumn<TraefikRouter>[] = [
-  { key: 'name', header: 'Router', renderCell: (r) => mono(r.name) },
-  { key: 'rule', header: 'Rule', sortable: false, renderCell: (r) => mono(r.rule) },
+  { key: 'name', header: 'Router', width: proportional(2, 200), renderCell: (r) => mono(r.name) },
+  { key: 'rule', header: 'Rule', width: proportional(3, 240), sortable: false, renderCell: (r) => mono(r.rule) },
   {
     key: 'middlewares',
     header: 'Middlewares',
+    width: proportional(2, 200),
     sortable: false,
     renderCell: (r) => mono(r.middlewares?.join(', ')),
   },
-  { key: 'service', header: 'Service', renderCell: (r) => mono(r.service) },
-  { key: 'status', header: 'Status', renderCell: (r) => <StatusBadge status={r.status} /> },
+  { key: 'service', header: 'Service', width: proportional(2, 180), renderCell: (r) => mono(r.service) },
+  { key: 'status', header: 'Status', width: pixel(120), renderCell: (r) => <StatusBadge status={r.status} /> },
 ]
 
 const SERVICE_COLUMNS: TableColumn<TraefikService>[] = [
@@ -76,6 +77,7 @@ export function TraefikScreen() {
     <Screen title="Traefik live view" actions={<TraefikVersion />}>
       <RoutedTabs
         label="Traefik objects"
+        crowded
         current={readTab(TRAEFIK_TABS, tab)}
         pathFor={(next) => `/traefik/${next}`}
         tabs={[

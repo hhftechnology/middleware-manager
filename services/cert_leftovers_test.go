@@ -237,7 +237,7 @@ func TestCreateCAUsesTheFolderSetWhenItIsSaved(t *testing.T) {
 		t.Errorf("the CA was made in %q, want the folder set when it was saved, %q", made.CertsBasePath, second)
 	}
 
-	// A change by another process between the write and the save stops it.
+	// A change by another process between choosing the folder and saving stops it.
 	cg2 := NewCertGenerator(newTestSQLDB(t))
 	cg2.SetCertsRoot(root)
 	if _, err := cg2.UpdateCertsBasePath(context.Background(), "third"); err != nil {

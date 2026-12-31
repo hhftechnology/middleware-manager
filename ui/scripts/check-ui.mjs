@@ -4,6 +4,7 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { join, relative } from 'node:path'
 
 import { checkBrandTokens, checkSource, colourRules } from './ui-rules.mjs'
+import { MANIFEST, verifyYads } from './yads-verify.mjs'
 
 const ROOT = new URL('..', import.meta.url).pathname
 const SRC = join(ROOT, 'src')
@@ -28,11 +29,13 @@ const hits = sources.flatMap((p) => checkSource(relative(ROOT, p), readFileSync(
 for (const css of all.filter((p) => p.endsWith('.css') && p !== STYLESHEET && p !== BRAND)) {
   hits.push(`${relative(ROOT, css)}:1  extra stylesheet, style through the design system instead`)
 }
-const entryCss = readFileSync(STYLESHEET, 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').trim()
+const entryCss = readFileSync(STYLESHEET, 'utf8').replaceAll('\r\n', '\n').replace(/\/\*[\s\S]*?\*\//g, '').trim()
 if (entryCss !== ENTRY_CSS) {
   hits.push('src/index.css:1  the stylesheet may only import the design system theme and the brand colours')
 }
 hits.push(...checkBrandTokens(relative(ROOT, BRAND), readFileSync(BRAND, 'utf8')))
+const yads = join(SRC, 'design-system')
+hits.push(...verifyYads(yads, JSON.parse(readFileSync(join(yads, MANIFEST), 'utf8'))).map((hit) => `src/design-system/${hit}`))
 
 if (hits.length > 0) {
   console.error('The UI must be styled through the design system only:')

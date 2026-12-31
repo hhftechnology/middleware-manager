@@ -27,12 +27,15 @@ import (
 // without changing anything, so the interface can show the list before the
 // change is made.
 
-// gatewayRouter is one active router of a browser gateway.
+// gatewayRouter is one stored router of a browser gateway.
 type gatewayRouter struct {
-	ResourceID  string `json:"resource_id"`
-	Router      string `json:"router"`
-	Role        string `json:"role"`
-	entrypoints string
+	ResourceID      string `json:"resource_id"`
+	Router          string `json:"router"`
+	Role            string `json:"role"`
+	Status          string `json:"status,omitempty"`
+	Host            string `json:"host,omitempty"`
+	mtls, hardening bool
+	entrypoints     string
 	// Reason is set on a router that was left alone.
 	Reason string `json:"reason,omitempty"`
 }
@@ -129,6 +132,9 @@ func revisionOf(answer gatewayChange, assign bool) string {
 	for _, list := range [][]gatewayRouter{answer.Changed, answer.Skipped} {
 		for _, router := range list {
 			fmt.Fprintf(&b, "%s|%s|%s|%s\n", router.ResourceID, router.Router, router.Role, router.Reason)
+			if router.Status != "" {
+				fmt.Fprintf(&b, "tls|%s|%q|%t|%t\n", router.Status, router.Host, router.mtls, router.hardening)
+			}
 		}
 		b.WriteString("--\n")
 	}
@@ -150,33 +156,39 @@ func gatewayID(w http.ResponseWriter, r *http.Request) (int, bool) {
 	return id, true
 }
 
-// gatewayRouters returns the active routers of browser gateway id, in a
-// stable order. Only rows from the Pangolin data source whose exact router
-// name belongs to this gateway are returned.
+// gatewayRouters returns active routers in a stable order. A gateway TLS
+// change includes dormant members so they return with the same policy.
 func gatewayRouters(q interface {
 	Query(string, ...any) (*sql.Rows, error)
-}, id int) ([]gatewayRouter, error) {
+}, id int, includeDormant bool) ([]gatewayRouter, error) {
 	rows, err := q.Query(`
-		SELECT id, COALESCE(pangolin_router_id, ''), COALESCE(source_type, ''), COALESCE(entrypoints, '')
+		SELECT id, COALESCE(pangolin_router_id, id), source_type, COALESCE(entrypoints, ''),
+		       status, host, COALESCE(mtls_enabled, 0), COALESCE(tls_hardening_enabled, 0)
 		FROM resources
-		WHERE status = 'active' AND source_type = ? AND pangolin_router_id LIKE ? ESCAPE '\'
+		WHERE (status = 'active' OR (? AND status = 'disabled')) AND source_type = ? AND COALESCE(pangolin_router_id, id) LIKE ?
 		ORDER BY pangolin_router_id, id`,
-		string(models.PangolinAPI), "bg-r"+strconv.Itoa(id)+`-%`)
+		includeDormant, string(models.PangolinAPI), "bg-r"+strconv.Itoa(id)+`-%`)
 	if err != nil {
 		return nil, fmt.Errorf("listing the gateway's routers: %w", err)
 	}
 	defer rows.Close()
 	var routers []gatewayRouter
 	for rows.Next() {
-		var resourceID, router, source, entrypoints string
-		if err := rows.Scan(&resourceID, &router, &source, &entrypoints); err != nil {
+		var source string
+		var router gatewayRouter
+		if err := rows.Scan(&router.ResourceID, &router.Router, &source, &router.entrypoints,
+			&router.Status, &router.Host, &router.mtls, &router.hardening); err != nil {
 			return nil, fmt.Errorf("reading a gateway router: %w", err)
 		}
-		group, ok := models.ClassifyRouter(source, router)
+		group, ok := models.ClassifyRouter(source, router.Router)
 		if !ok || group.PangolinResourceID != id {
 			continue
 		}
-		routers = append(routers, gatewayRouter{ResourceID: resourceID, Router: router, Role: group.Role, entrypoints: entrypoints})
+		router.Role = group.Role
+		if !includeDormant {
+			router.Status, router.Host = "", ""
+		}
+		routers = append(routers, router)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("reading the gateway's routers: %w", err)
@@ -296,7 +308,7 @@ func (h *ResourceHandler) changeGateway(w http.ResponseWriter, r *http.Request, 
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	routers, err := gatewayRouters(tx, id)
+	routers, err := gatewayRouters(tx, id, false)
 	if err != nil {
 		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Database error", err)
 		return

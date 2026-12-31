@@ -5,6 +5,7 @@ import { keys } from '@/api/keys'
 import { mtlsApi, type CAFileCleanupResult, type CARollover, type MTLSConfig, type NewCA } from '@/api/mtls'
 import { ChangeError } from '@/components/ChangeError'
 import { ConfirmAction } from '@/components/ConfirmAction'
+import { DangerRow } from '@/components/DangerRow'
 import { FactList, type Fact } from '@/components/FactList'
 import { FieldRow } from '@/components/FieldRow'
 import { Banner } from '@/design-system/components/Banner'
@@ -16,6 +17,7 @@ import { Input } from '@/design-system/components/Input'
 import { NumberInput } from '@/design-system/components/NumberInput'
 import { formatDate } from '@/lib/dates'
 import { saveFile } from '@/lib/download'
+import { width } from '@/lib/widths'
 
 import { useChange } from '../../shared/useChange'
 import { CertsPathForm } from './CertsPathForm'
@@ -43,18 +45,18 @@ function NewAuthority() {
     >
       <ChangeError error={create.error} />
       <Field name="ca-common-name" label="Name" description="Shown on every certificate it signs, such as Home Lab CA.">
-        <Input value={draft.common_name} onValueChange={set('common_name')} required />
+        <Input className={width.name} value={draft.common_name} onValueChange={set('common_name')} required />
       </Field>
       <FieldRow>
         <Field name="ca-organization" label="Organization">
-          <Input value={draft.organization} onValueChange={set('organization')} />
+          <Input className={width.name} value={draft.organization} onValueChange={set('organization')} />
         </Field>
         <Field name="ca-country" label="Country code" description="Two letters, such as IN.">
-          <Input value={draft.country} onValueChange={set('country')} maxLength={2} />
+          <Input className={width.digits} value={draft.country} onValueChange={set('country')} maxLength={2} />
         </Field>
       </FieldRow>
       <Field name="ca-validity" label="Valid for, in days">
-        <NumberInput min={1} max={MAX_CA_DAYS} value={draft.validity_days} onValueChange={(v) => set('validity_days')(v ?? FIVE_YEARS)} />
+        <NumberInput className={width.number} min={1} max={MAX_CA_DAYS} value={draft.validity_days} onValueChange={(v) => set('validity_days')(v ?? FIVE_YEARS)} />
       </Field>
       <Form.Actions>
         <Button type="submit" disabled={create.isPending || draft.common_name.trim() === ''}>
@@ -138,11 +140,11 @@ function RolloverForm({ config }: { config: MTLSConfig }) {
         label="New name"
         description="New client certificates are signed by the new authority. The current one stays trusted until the overlap ends."
       >
-        <Input value={draft.common_name} onValueChange={set('common_name')} required />
+        <Input className={width.name} value={draft.common_name} onValueChange={set('common_name')} required />
       </Field>
       <FieldRow>
         <Field name="rollover-validity" label="Valid for, in days">
-          <NumberInput
+          <NumberInput className={width.number}
             min={1}
             max={MAX_CA_DAYS}
             value={draft.validity_days}
@@ -150,7 +152,7 @@ function RolloverForm({ config }: { config: MTLSConfig }) {
           />
         </Field>
         <Field name="rollover-overlap" label="Keep the current one trusted for, in days">
-          <NumberInput
+          <NumberInput className={width.number}
             min={1}
             max={365}
             value={draft.overlap_days}
@@ -247,15 +249,19 @@ function ExistingAuthority({ config, reportCleanup }: { config: MTLSConfig; repo
       <ChangeError error={crl.error} />
       <CertsPathForm initial={config.certs_base_path} />
       {config.previous_ca_until ? null : <RolloverForm config={config} />}
-      <div>
-        <ConfirmAction
-          trigger={<Button appearance="destructive">Delete certificate authority</Button>}
-          title="Delete the certificate authority?"
-          description="Every client certificate it signed stops working, and resources with mutual TLS refuse all visitors until you make a new one. This cannot be undone."
-          actionLabel="Delete certificate authority"
-          onConfirm={() => remove.mutateAsync(undefined)}
-        />
-      </div>
+      <DangerRow
+        title="Delete the certificate authority"
+        description="Deletion removes all client certificates. To switch authorities while keeping resources protected, use Replace certificate authority."
+        action={
+          <ConfirmAction
+            trigger={<Button appearance="destructive">Delete certificate authority</Button>}
+            title="Delete the certificate authority?"
+            description="You cannot delete this authority while any resource has mutual TLS enabled, including disabled resources. Deletion permanently removes the authority and all client certificates."
+            actionLabel="Delete certificate authority"
+            onConfirm={() => remove.mutateAsync(undefined)}
+          />
+        }
+      />
     </div>
   )
 }

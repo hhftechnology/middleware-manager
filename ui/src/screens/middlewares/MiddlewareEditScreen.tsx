@@ -41,7 +41,7 @@ function NewMiddleware() {
     success: (input) => `${input.name} created`,
   })
   return (
-    <Screen title="New middleware" trail={<Trail name="New middleware" />}>
+    <Screen title="New middleware" layout="column" trail={<Trail name="New middleware" />}>
       <TypedConfigForm
         noun="New middleware"
         types={MIDDLEWARE_TYPES}
@@ -79,7 +79,7 @@ function EditMiddleware({ middleware }: { middleware: Middleware }) {
   })
 
   return (
-    <Screen title={middleware.name} trail={<Trail name={middleware.name} />}>
+    <Screen title={middleware.name} layout="column" trail={<Trail name={middleware.name} />}>
       <ProxyWarnings middlewareId={middleware.id} />
       <TypedConfigForm
         noun="Middleware"

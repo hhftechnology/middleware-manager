@@ -14,7 +14,6 @@ import { logicalResources } from '@/lib/resourceGroups'
 import { EntrypointProblems } from '../shared/Entrypoints'
 import { ProxyWarnings } from '../shared/ProxyWarnings'
 import { ConnectionBlock } from './ConnectionBlock'
-import { ProjectBlock } from './ProjectBlock'
 import { EntrypointsBlock, TraefikOverviewBlocks } from './TraefikBlocks'
 
 function count(value: number | undefined): string {
@@ -53,7 +52,6 @@ export function DashboardScreen() {
         <ConnectionBlock sources={sources} />
         <EntrypointsBlock entrypoints={entrypoints} />
         <TraefikOverviewBlocks overview={overview} />
-        <ProjectBlock />
       </div>
     </Screen>
   )

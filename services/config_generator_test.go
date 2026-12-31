@@ -247,6 +247,14 @@ func TestConfigGeneratorWritesMTLSOptions(t *testing.T) {
 			wantPlugin: []string{"caFiles"},
 		},
 		{
+			name: "empty objects inside the global rules are left out of the file",
+			statements: []string{`UPDATE mtls_config SET enabled = 1, ca_cert_path = '/certs/ca.pem',
+				middleware_rules = '[{"type":"header","headers":{}},{"type":"ipRange","ranges":[]}]', middleware_request_headers = '{}',
+				middleware_reject_message = '', middleware_refresh_interval = 60`},
+			wantOn:     true,
+			wantPlugin: []string{"caFiles", "refreshInterval", "rules"},
+		},
+		{
 			name: "on with revoked certificates",
 			statements: []string{`UPDATE mtls_config SET enabled = 1, ca_cert_path = '/certs/ca.pem'`,
 				`INSERT INTO mtls_revoked (serial, name, expiry) VALUES ('99', 'phone', '2999-01-01 00:00:00')`,
@@ -295,6 +303,11 @@ func TestConfigGeneratorWritesMTLSOptions(t *testing.T) {
 			}
 			if !tt.wantOn {
 				return
+			}
+			// Traefik's file provider reads {} and [] as empty strings,
+			// which the plugin refuses.
+			if strings.Contains(string(written), "{}") || strings.Contains(string(written), "[]") {
+				t.Errorf("the file holds an empty object or list:\n%s", written)
 			}
 			keys := slices.Sorted(maps.Keys(mw.Plugin.MTLSWhitelist))
 			if !slices.Equal(keys, tt.wantPlugin) {

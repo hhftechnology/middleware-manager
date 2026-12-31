@@ -217,8 +217,8 @@ func TestMTLSHandler_UpdateMiddlewareConfig(t *testing.T) {
 	handler := NewMTLSHandler(db.DB)
 
 	body := bytes.NewBufferString(`{
-		"rules": "*.example.com",
-		"request_headers": "X-Client-CN,X-Client-Serial",
+		"rules": "[{\"type\":\"header\",\"headers\":{\"X-A\":\"1\"}}]",
+		"request_headers": "{\"X-Client-CN\":\"[[.Cert.Subject.CommonName]]\"}",
 		"reject_message": "Access denied",
 		"refresh_interval": 300
 	}`)
@@ -233,8 +233,8 @@ func TestMTLSHandler_UpdateMiddlewareConfig(t *testing.T) {
 	// Verify database was updated
 	var rules string
 	db.DB.QueryRow("SELECT middleware_rules FROM mtls_config WHERE id = 1").Scan(&rules)
-	if rules != "*.example.com" {
-		t.Errorf("expected rules '*.example.com', got %q", rules)
+	if rules != `[{"type":"header","headers":{"X-A":"1"}}]` {
+		t.Errorf("stored rules = %q", rules)
 	}
 }
 

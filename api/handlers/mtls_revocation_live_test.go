@@ -291,6 +291,31 @@ func TestMTLSHandler_RevocationReadBackFromTraefik(t *testing.T) {
 	twoTraefiks("traefik.yml", "traefik.yml")
 	wantState(status(), services.RevocationEnforced, revocationEnforcedMessage)
 
+	// A named source without an API URL makes confirmation impossible
+	// even when its static configuration supports revocation.
+	sources := map[string]models.DataSourceConfig{
+		"traefik": {Type: models.TraefikAPI, URL: server.URL, StaticConfigPath: "traefik.yml"},
+		"north":   {Type: models.TraefikAPI, StaticConfigPath: "edge.yml"},
+	}
+	handler.Sources = fakeSources{sources: sources}
+	wantState(status(), services.RevocationUnchecked, "")
+	retry := wantStatus(t, call(t, handler.RevokeClient, http.MethodPut, "/api/mtls/clients/"+id+"/revoke", "", params("id", id)), http.StatusOK)
+	if retry["supported"] != true || retry["enforced"] != false || retry["state"] != services.RevocationUnchecked || !strings.Contains(retry["message"].(string), "north") {
+		t.Errorf("revoke omitted the uncheckable Traefik source: %v", retry)
+	}
+
+	// Missing addresses cannot be deduplicated as one known Traefik.
+	sources["south"] = models.DataSourceConfig{Type: models.TraefikAPI, StaticConfigPath: "edge.yml"}
+	sources["west"] = models.DataSourceConfig{Type: models.TraefikAPI, URL: "   "}
+	got = status()
+	wantState(got, services.RevocationUnchecked, "")
+	for _, name := range []string{"north", "south", "west"} {
+		if !strings.Contains(got["message"].(string), name) {
+			t.Errorf("unchecked source %q missing from %v", name, got)
+		}
+	}
+	twoTraefiks("traefik.yml", "traefik.yml")
+
 	// Each Traefik must list the serial itself: one with no mtlswhitelist
 	// middleware refuses nothing, whatever the other one lists.
 	edge.set(http.StatusOK, `[]`)

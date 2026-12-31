@@ -9,6 +9,7 @@ import { Field } from '@/design-system/components/Field'
 import { Form } from '@/design-system/components/Form'
 import { Input } from '@/design-system/components/Input'
 import { Heading, Text } from '@/design-system/components/Text'
+import { width } from '@/lib/widths'
 
 /**
  * Asks for the admin token the operator set as ADMIN_TOKEN. The token is sent
@@ -46,7 +47,7 @@ export function SignIn({ onSignedIn }: { onSignedIn: () => void | Promise<void> 
             </Banner>
           ) : null}
           <Field name="admin-token" label="Admin token">
-            <Input type="password" autoComplete="current-password" value={token} onValueChange={setToken} required />
+            <Input className={width.full} type="password" autoComplete="current-password" value={token} onValueChange={setToken} required />
           </Field>
           <Form.Actions>
             <Button type="submit" disabled={pending || token.trim() === ''}>

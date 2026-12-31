@@ -8,7 +8,7 @@ import { datasourceApi } from './datasource'
 import { middlewaresApi } from './middlewares'
 import { mtlsApi } from './mtls'
 import { pluginsApi } from './plugins'
-import { resourcesApi } from './resources'
+import { gatewaysApi, resourcesApi } from './resources'
 import { securityApi } from './security'
 import { servicesApi } from './services'
 import { systemApi } from './system'
@@ -23,6 +23,15 @@ const section = { routers: counts, services: counts, middlewares: counts }
 const middleware = { id: 'm1', name: 'auth', type: 'basicAuth', config: {} }
 const client = { id: 'c1', name: 'laptop', subject: 'CN=laptop', revoked: false, downloaded: false, created_at: '2026-01-01T00:00:00Z' }
 const change = { message: 'Restart Traefik', moduleName: 'github.com/x/y' }
+const gatewayMTLS = {
+  gateway_id: 18,
+  middleware_id: '',
+  middleware_name: '',
+  revision: 'rev18',
+  dry_run: true,
+  changed: [{ resource_id: 'ui', router: 'bg-r18-ui-router-auth', role: 'ui', status: 'active' }],
+  skipped: [],
+}
 const whitelistInput = {
   rules: [],
   request_headers: {},
@@ -85,6 +94,24 @@ const cases: Case[] = [
     method: 'GET',
     path: '/api/resources/a%20b',
     answer: { body: makeResource() },
+  },
+  {
+    name: 'gateway mutual TLS preview',
+    call: () => gatewaysApi.setMTLS(18, true, { dryRun: true }),
+    method: 'PUT',
+    path: '/api/browser-gateways/18/mtls?dry_run=true',
+    sent: { mtls_enabled: true },
+    answer: { body: gatewayMTLS },
+    want: gatewayMTLS,
+  },
+  {
+    name: 'gateway mutual TLS change, tied to the preview it was read from',
+    call: () => gatewaysApi.setMTLS(18, false, { revision: 'rev18' }),
+    method: 'PUT',
+    path: '/api/browser-gateways/18/mtls',
+    sent: { mtls_enabled: false, revision: 'rev18' },
+    answer: { body: gatewayMTLS },
+    want: gatewayMTLS,
   },
   { name: 'resource delete', call: () => resourcesApi.remove('r'), method: 'DELETE', path: '/api/resources/r' },
   {

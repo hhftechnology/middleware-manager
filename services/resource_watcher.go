@@ -217,6 +217,9 @@ func (rw *ResourceWatcher) checkResources() error {
 	if storeErr != nil {
 		return fmt.Errorf("resource reconciliation incomplete; active resources retained: %w", storeErr)
 	}
+	if err := rw.syncGatewayMTLS(); err != nil {
+		return fmt.Errorf("reconciling gateway mutual TLS: %w", err)
+	}
 
 	// Mark resources as disabled if they no longer exist in the data source
 	// Now we compare internal UUIDs, which is correct

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 # Validates CHANGELOG.md against the rules in the release specification:
-# top version is 5.1.0, dates are ISO, headings come from the allowed set, no
+# top version is the one internal/buildinfo/buildinfo.go declares, dates are ISO, headings come from the allowed set, no
 # section is empty, compare links resolve to a definition, and no AI or
 # co-author strings appear.
 set -euo pipefail
 
 CHANGELOG="${1:-CHANGELOG.md}"
-EXPECTED_TOP_VERSION="${EXPECTED_TOP_VERSION:-5.1.0}"
+EXPECTED_TOP_VERSION="${EXPECTED_TOP_VERSION:-$(sed -nE 's/^var Version = "([0-9]+\.[0-9]+\.[0-9]+)"$/\1/p' internal/buildinfo/buildinfo.go | head -1)}"
 fail=0
 
 err() { printf 'check-changelog: %s\n' "$1" >&2; fail=1; }

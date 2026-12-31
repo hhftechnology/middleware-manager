@@ -6,11 +6,10 @@ import { Dialog } from '../Dialog'
 /**
  * AlertDialog — a dialog that asks you to confirm something you cannot undo.
  *
- * **No Figma node.** The file draws a Dialog and nothing else, so this is
- * BentoGrid's situation rather than Accordion's: a whole component with no
- * drawing behind it, built because Astryx documents it as its own component and
- * Base UI ships the primitive. It owes the file a drawing, and that is recorded
- * rather than quietly left.
+ * **Code went first; the file has caught up.** It was built with no drawing
+ * behind it, because Astryx documents it as its own component and Base UI ships
+ * the primitive. Figma now has `↪ Alert Dialog` (`40004405:463`), with the
+ * component at `40004406:491`.
  *
  * **This is the sharing rule at its strongest so far, and it is worth being
  * precise about how strong.** ContextMenu re-attached Menu's *items*. Autocomplete
@@ -32,8 +31,9 @@ import { Dialog } from '../Dialog'
  * **What the Root changes, and it is all it changes.** `modal` is forced to
  * `true`, `disablePointerDismissal` to `true`, and `role` to `alertdialog`.
  * Escape still closes — Astryx agrees ("Escape cancels"), and so does the
- * WAI-ARIA Alert Dialog pattern. Do not pass `modal={false}`; the Root ignores
- * it, which is Base UI being right rather than Base UI being surprising.
+ * WAI-ARIA Alert Dialog pattern. `modal={false}` doesn't type-check (Base UI's
+ * props leave it out), and the Root would ignore it anyway, which is Base UI
+ * being right rather than surprising.
  *
  * **Anatomy is Astryx's, and every part of it is required**: a Title (the
  * question), a Description (the consequence), a Cancel and an Action. There is
@@ -46,7 +46,8 @@ import { Dialog } from '../Dialog'
  * takes initial focus, so the least destructive option is the one a Return key
  * lands on — pass a ref to `initialFocus` on the popup, as `Destructive` does.
  * And below 640px Astryx stacks the actions with the destructive one on top and
- * both full width, which is `max-sm:` on the footer row. Neither is built as a
+ * both full width, which is `flex-col-reverse gap-2 sm:flex-row sm:justify-end`
+ * on the footer row. Neither is built as a
  * `Footer` part, for the reason Popover's record gives for not building
  * `Header`: the call site is already the whole of it.
  */

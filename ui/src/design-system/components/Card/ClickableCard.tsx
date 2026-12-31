@@ -18,8 +18,8 @@ import { clickableCard, type CardPadding, type ClickableCardEmphasis } from './s
  * together with `ghost`, which no variant in the file draws and no caller wants.
  *
  * **The element follows what you pass** — the library's rule about deriving a
- * variant from a value that already says it. `href` makes an `<a>`, everything
- * else a `<button>`, and `render` replaces either with a router link. That is
+ * variant from a value that already says it. `href` makes an `<a>`, `render`
+ * hands it to a router link, and everything else is a `<button>`. That is
  * `useRender` from `@base-ui/react/use-render`, the same contract `Link`,
  * `Tooltip.Trigger` and `Menu.Trigger` already expose, so the library still has
  * one polymorphism idiom and no `asChild`. Thirteenth Base UI component, and
@@ -50,7 +50,8 @@ export interface ClickableCardProps
   /** Makes the card an `<a>`. Without it, it is a `<button type="button">`. */
   href?: string
   /**
-   * Renders the card at 40% opacity, out of the tab order, and inert.
+   * Renders the card at 40% opacity, out of the tab order, and inert. A card
+   * that is a link becomes a `<span>`, and `render` is dropped.
    */
   disabled?: boolean
   /**
@@ -63,8 +64,9 @@ export interface ClickableCardProps
    */
   selected?: boolean
   /**
-   * Replaces the element with your own — a router link, usually:
-   * `render={<NextLink href="/mail/1" />}`. Base UI's `render` contract.
+   * Renders the card as your own link, a router's usually:
+   * `render={<NextLink href="/mail/1" />}`. Base UI's `render` contract. The
+   * card counts as a link, so it takes no `type` and no `disabled` attribute.
    */
   render?: useRender.RenderProp
 }
@@ -81,23 +83,30 @@ export function ClickableCard({
   ref,
   ...props
 }: ClickableCardProps) {
-  const isLink = href !== undefined
+  const isLink = href !== undefined || render !== undefined
+  const disabledLink = isLink && disabled
 
   return useRender({
-    render,
-    ref: ref as Ref<HTMLElement>,
     /*
       A disabled link is not a link. `<a>` has no disabled attribute and
       `pointer-events-none` alone would leave it in the tab order, so a disabled
       link becomes a `<span>`, which cannot be tabbed to or followed. Link's
-      answer, and Breadcrumbs' before it. A disabled button keeps its element and
-      takes the native attribute.
+      answer, and Breadcrumbs' before it. `render` is dropped too, because a
+      router link still follows its own `to`. A disabled button keeps its element
+      and takes the native attribute.
     */
-    defaultTagName: isLink ? (disabled ? 'span' : 'a') : 'button',
+    render: disabledLink ? undefined : render,
+    ref: ref as Ref<HTMLElement>,
+    defaultTagName: disabledLink ? 'span' : isLink ? 'a' : 'button',
     props: {
+      // The span keeps the role, as Button's does: a card can be named by
+      // `aria-label`, which a bare span may not carry.
+      ...(disabledLink && { role: 'link' }),
       ...props,
       className: cn(clickableCard({ emphasis, padding, selected, disabled }), className),
-      href: disabled ? undefined : href,
+      // Only when there is one: an explicit undefined would overwrite the `href`
+      // a router link in `render` works out for itself.
+      ...(href !== undefined && !disabled && { href }),
       // Not `submit`, which is what a bare <button> inside a form defaults to.
       type: isLink ? undefined : 'button',
       disabled: isLink ? undefined : disabled || undefined,
@@ -107,7 +116,7 @@ export function ClickableCard({
         exempts an inactive component by walking up from the text looking for a
         disabled control or `aria-disabled`. Link's finding, Slider's before it.
       */
-      'aria-disabled': isLink && disabled ? true : undefined,
+      'aria-disabled': disabledLink ? true : undefined,
       // `true` rather than `page`: the card is an item in a list, not the
       // navigation entry for the page you are on.
       'aria-current': selected ? true : undefined,

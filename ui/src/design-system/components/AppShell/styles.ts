@@ -37,13 +37,19 @@ export const appShell = tv({
     // the page — and every wide nav inside it hides. The navs carry only the
     // two markers (`data-mobile-nav`, `data-wide-nav`); the breakpoint is
     // written here once, the way ResponsiveNav writes it once for the bars.
-    'max-md:has-data-mobile-nav:flex-col',
-    'max-md:has-data-mobile-nav:[&_[data-wide-nav]]:hidden',
+    //
+    // **Only beside the `Page`, never inside it** (site FINDINGS 47). Each rule
+    // reads a marker that is a child of the frame, or inside a child that is
+    // not the Page: a wrapper still works (an app's `display: contents` host
+    // for portalled panels), but a nav or panel drawn *in* the page, as a doc
+    // site's examples are, is the page's and moves nothing.
+    'max-md:has-[>[data-mobile-nav],>:not([data-shell-page])_[data-mobile-nav]]:flex-col',
+    'max-md:has-[>[data-mobile-nav],>:not([data-shell-page])_[data-mobile-nav]]:[&>[data-wide-nav],&>:not([data-shell-page])_[data-wide-nav]]:hidden',
     // A `Panel` does the same on its own: below 768 it cannot sit beside the
     // page, so it goes under it — a column, in DOM order, which puts a right
     // panel between the page and a bottom bar. It hides no nav; a phone shell
     // with a rail and no `MobileNav` was already the case not to build.
-    'max-md:has-data-panel:flex-col',
+    'max-md:has-[>[data-panel],>:not([data-shell-page])_[data-panel]]:flex-col',
   ],
   variants: {
     /**
@@ -51,7 +57,7 @@ export const appShell = tv({
      * either way — the axis lives here so `Page` and `Content` can read it
      * from one place through context.
      */
-    mode: {
+    page: {
       contained: '',
       floating: '',
     },
@@ -71,7 +77,7 @@ export const appShell = tv({
     },
   },
   defaultVariants: {
-    mode: 'contained',
+    page: 'contained',
     navigation: 'side',
     frame: true,
   },
@@ -90,7 +96,7 @@ export const appShellPage = tv({
   // instead of scrolling inside `Content`.
   base: 'flex min-h-0 min-w-0 flex-1 flex-col',
   variants: {
-    mode: {
+    page: {
       contained: [
         'rounded-container-outer border border-surface-border bg-surface-background-primary',
         // The scrolling `<main>` inside has square corners; without this its
@@ -112,9 +118,9 @@ export const appShellPage = tv({
     // Docked, the panel is hard against the window edge, where a rounded
     // corner shows canvas behind it — the same reason the nav squares off.
     // The border stays: it is what separates the panel from the nav.
-    { mode: 'contained', frame: false, class: 'rounded-none' },
+    { page: 'contained', frame: false, class: 'rounded-none' },
   ],
-  defaultVariants: { mode: 'contained', frame: true },
+  defaultVariants: { page: 'contained', frame: true },
 })
 
 /**
@@ -133,7 +139,7 @@ export const appShellContent = tv({
   // what keeps a 1px box inside the region that scrolls.
   base: 'relative flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto py-4',
   variants: {
-    mode: {
+    page: {
       // Example 1 is `px-0 py-4`: the blocks line up with the TopBar's edges.
       // The `px-1 -mx-1` pair is SideNav's clip trick — `overflow-y-auto`
       // establishes a clip box, the focus ring paints 4px outside a block, and
@@ -155,11 +161,11 @@ export const appShellContent = tv({
     // 8px frame to hold them off it — so the content takes `spacing/4` at the
     // sides. Nathan's call on the docked story; the Figma frame draws an empty
     // slot and does not say.
-    { mode: 'floating', frame: false, class: 'mx-0 px-4' },
+    { page: 'floating', frame: false, class: 'mx-0 px-4' },
   ],
-  defaultVariants: { mode: 'contained', frame: true },
+  defaultVariants: { page: 'contained', frame: true },
 })
 
 type AppShellVariants = VariantProps<typeof appShell>
-export type AppShellMode = NonNullable<AppShellVariants['mode']>
+export type AppShellPageStyle = NonNullable<AppShellVariants['page']>
 export type AppShellNavigation = NonNullable<AppShellVariants['navigation']>

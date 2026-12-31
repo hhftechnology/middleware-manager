@@ -5,7 +5,7 @@ import { PanelLeft } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 
 import { cn } from '../../lib/cn'
-import { AppShellContext } from '../AppShell/context'
+import { useNavShell } from '../AppShell/context'
 import { ResizeHandle } from '../Resize'
 import { dismissesOverlay } from './dismiss'
 import { findSelected } from './selected'
@@ -174,11 +174,11 @@ export function SideNav({
   className,
   ...props
 }: SideNavProps) {
-  const shell = useContext(AppShellContext)
+  const shell = useNavShell()
   // The shell knows what the rail is sitting in and the rail does not, so the
   // default is the ancestor's to state — once, on the shell, rather than again
   // here. An explicit prop still wins.
-  const floating = floatingProp ?? (shell ? shell.mode === 'floating' && shell.frame : false)
+  const floating = floatingProp ?? (shell ? shell.page === 'floating' && shell.frame : false)
   // Square corners against the window edge. Only the shell can say it.
   const docked = shell ? !shell.frame : false
   const [uncontrolled, setUncontrolled] = useState(defaultCollapsed)

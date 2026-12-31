@@ -5,6 +5,7 @@ import { keys } from '@/api/keys'
 import { systemApi, type EntrypointMiddleware, type EntrypointStatus } from '@/api/system'
 import { Badge } from '@/design-system/components/Badge'
 import { Banner } from '@/design-system/components/Banner'
+import { Code } from '@/design-system/components/Code'
 import { ContentBlock } from '@/design-system/components/ContentBlock'
 import { Table, type TableColumn } from '@/design-system/components/Table'
 import { Text } from '@/design-system/components/Text'
@@ -99,7 +100,7 @@ export function EntrypointMiddlewares({ entrypoints }: { entrypoints: string }) 
           <Text size="sm" color="subtle">
             Traefik&apos;s API shows that a plugin or ForwardAuth middleware loaded, not that it reaches the service it
             calls, such as CrowdSec&apos;s LAPI. A CrowdSec bouncer that cannot reach its LAPI refuses requests while it
-            still shows here as loaded. Check the bouncer&apos;s last contact with <code>cscli bouncers list</code> and
+            still shows here as loaded. Check the bouncer&apos;s last contact with <Code color="secondary">cscli bouncers list</Code> and
             Traefik&apos;s log.
           </Text>
         )}

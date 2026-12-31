@@ -85,6 +85,8 @@ export function ThemeControl({
       // The icon is the destination, not the current state: a moon while you
       // are in the light theme. Figma swaps the same two glyphs.
       startIcon={theme === 'light' ? Moon : Sun}
+      // Before `{...props}` on purpose: a caller's label replaces it, for a
+      // translation. Name the destination and follow the theme, as this does.
       aria-label={`Switch to ${next} theme`}
       onClick={handleClick}
       {...props}

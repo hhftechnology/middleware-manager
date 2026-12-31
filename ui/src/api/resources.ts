@@ -41,6 +41,7 @@ const gatewayRouterSchema = z.object({
   resource_id: z.string(),
   router: z.string(),
   role: z.string(),
+  status: z.string().optional(),
   reason: z.string().optional(),
 })
 export const gatewayChangeSchema = z.object({
@@ -70,6 +71,10 @@ interface GatewayCallOptions {
 
 /** Every router of one Pangolin browser gateway at once. A dry run changes nothing and says what would change. */
 export const gatewaysApi = {
+  setMTLS: (id: number, enabled: boolean, options: GatewayCallOptions) =>
+    request('PUT', `/api/browser-gateways/${id}/mtls${options.dryRun ? '?dry_run=true' : ''}`, gatewayChangeSchema, {
+      body: { mtls_enabled: enabled, revision: options.revision },
+    }),
   assign: (id: number, target: GatewayTarget, priority: number, options: GatewayCallOptions = {}) =>
     request('POST', `${gatewayPath(id, target)}${options.dryRun ? '?dry_run=true' : ''}`, gatewayChangeSchema, {
       body: {

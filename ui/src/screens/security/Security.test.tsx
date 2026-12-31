@@ -260,12 +260,14 @@ describe('Security: mutual TLS', () => {
       'PUT /api/mtls/clients/c1/revoke': { body: { supported: true, enforced: true, state: 'enforced' } },
       'DELETE /api/mtls/clients/c1': { body: {} },
     })
-    await user.click(await screen.findByRole('button', { name: 'Revoke Laptop' }))
+    await user.click(await screen.findByRole('button', { name: 'More actions for Laptop' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Revoke' }))
     let dialog = await screen.findByRole('alertdialog', { name: 'Revoke Laptop?' })
     server.set('GET /api/mtls/clients', { body: [{ ...laptop, revoked: true }] })
     await user.click(within(dialog).getByRole('button', { name: 'Revoke certificate' }))
     expect(await screen.findByText('Laptop revoked')).toBeInTheDocument()
-    await user.click(await screen.findByRole('button', { name: 'Delete Laptop' }))
+    await user.click(await screen.findByRole('button', { name: 'More actions for Laptop' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Delete' }))
     dialog = await screen.findByRole('alertdialog', { name: 'Delete Laptop?' })
     server.set('GET /api/mtls/clients', { body: [] })
     await user.click(within(dialog).getByRole('button', { name: 'Delete certificate' }))
@@ -299,7 +301,8 @@ describe('Security: mutual TLS', () => {
     })
     expect(await screen.findByText("Switch to HHF Technology's mtlswhitelist plugin")).toBeInTheDocument()
     expect(screen.getByRole('button', { name: "Switch to HHF Technology's build" })).toBeInTheDocument()
-    await user.click(await screen.findByRole('button', { name: 'Revoke Laptop' }))
+    await user.click(await screen.findByRole('button', { name: 'More actions for Laptop' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Revoke' }))
     const dialog = await screen.findByRole('alertdialog', { name: 'Revoke Laptop?' })
     server.set('GET /api/mtls/clients', { body: [{ ...laptop, revoked: true }] })
     await user.click(within(dialog).getByRole('button', { name: 'Revoke certificate' }))
@@ -312,7 +315,8 @@ describe('Security: mutual TLS', () => {
       'GET /api/mtls/clients': { body: [laptop] },
       'PUT /api/mtls/clients/c1/revoke': { body: { supported: false, enforced: false, state: 'pending' } },
     })
-    await user.click(await screen.findByRole('button', { name: 'Revoke Laptop' }))
+    await user.click(await screen.findByRole('button', { name: 'More actions for Laptop' }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Revoke' }))
     const dialog = await screen.findByRole('alertdialog', { name: 'Revoke Laptop?' })
     server.set('GET /api/mtls/clients', { body: [{ ...laptop, revoked: true }] })
     await user.click(within(dialog).getByRole('button', { name: 'Revoke certificate' }))
@@ -426,6 +430,40 @@ describe('Security: mutual TLS', () => {
     ])
   })
 
+  it('rejects an empty rule group and negative default refresh without saving', async () => {
+    const { user, server } = renderApp(PATH, { 'GET /api/mtls/config': { body: withCA } })
+    const form = await screen.findByRole('form', { name: 'Default certificate rules' })
+    await user.click(within(form).getByRole('textbox', { name: 'Rules' }))
+    await user.paste('[{"type":"noneOf","rules":[]}]')
+    const refresh = within(form).getByLabelText('Refresh external data every, in seconds')
+    await user.clear(refresh)
+    await user.type(refresh, '-1')
+    await user.click(within(form).getByRole('button', { name: 'Save default rules' }))
+    expect(await within(form).findByText(/at least one rule/i)).toBeInTheDocument()
+    expect(within(form).getByText(/whole number of seconds/i)).toBeInTheDocument()
+    expect(server.writes()).toEqual([])
+  })
+
+  // The most seconds Go's duration holds, and 0, which means never.
+  it.each([
+    ['0', 'Default rules saved', [0]],
+    ['9223372036', 'Default rules saved', [9223372036]],
+    ['9223372037', 'Enter a whole number of seconds from 0 to 9223372036.', []],
+    ['1.5', 'Enter a whole number of seconds from 0 to 9223372036.', []],
+  ])('answers a default refresh of %s seconds with: %s', async (typed, answer, saved) => {
+    const { user, server } = renderApp(PATH, {
+      'GET /api/mtls/config': { body: withCA },
+      'PUT /api/mtls/middleware/config': { body: {} },
+    })
+    const form = await screen.findByRole('form', { name: 'Default certificate rules' })
+    const refresh = within(form).getByLabelText('Refresh external data every, in seconds')
+    await user.clear(refresh)
+    await user.type(refresh, typed)
+    await user.click(within(form).getByRole('button', { name: 'Save default rules' }))
+    expect(await screen.findByText(answer)).toBeInTheDocument()
+    expect(server.writes().map((write) => (write.body as { refresh_interval: number }).refresh_interval)).toEqual(saved)
+  })
+
   it('saves the default rules and names a bad line first', async () => {
     const { user, server } = renderApp(PATH, {
       'GET /api/mtls/config': { body: withCA },
@@ -440,7 +478,7 @@ describe('Security: mutual TLS', () => {
     expect(await within(form).findByText('The rules must be a JSON list, written between [ and ].')).toBeInTheDocument()
     expect(within(form).getByText('Line 1 is not a header. Write it as Name: value.')).toBeInTheDocument()
     await user.clear(rules)
-    await user.paste('[{"type":"allowAll"}]')
+    await user.paste('[{"type":"header","headers":{"X-A":"1"}}]')
     await user.click(within(form).getByRole('textbox', { name: 'Headers to pass on' }))
     await user.paste(': [[.Cert.Subject.CommonName]]')
     await user.click(within(form).getByRole('button', { name: 'Save default rules' }))
@@ -450,7 +488,7 @@ describe('Security: mutual TLS', () => {
         method: 'PUT',
         path: '/api/mtls/middleware/config',
         body: {
-          rules: '[{"type":"allowAll"}]',
+          rules: '[{"type":"header","headers":{"X-A":"1"}}]',
           request_headers: '{"X-Cert":"[[.Cert.Subject.CommonName]]"}',
           reject_message: 'Access denied',
           refresh_interval: 300,

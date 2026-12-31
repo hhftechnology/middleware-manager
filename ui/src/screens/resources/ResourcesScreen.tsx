@@ -14,6 +14,7 @@ import { SegmentedControl } from '@/design-system/components/SegmentedControl'
 import { Toast } from '@/design-system/components/Toast'
 import { readStatusFilter } from '@/lib/resources'
 import { dormantGatewayRouters, logicalResources, matchesLogical } from '@/lib/resourceGroups'
+import { width } from '@/lib/widths'
 
 import { ResourcesTable } from './ResourcesTable'
 
@@ -98,7 +99,7 @@ export function ResourcesScreen() {
           placeholder="Filter by host or router"
           value={query}
           onValueChange={(value) => setQuery(value)}
-          className="sm:max-w-80"
+          className={width.name}
         />
       </div>
       <QueryState query={resources} label="resources" rows={5}>

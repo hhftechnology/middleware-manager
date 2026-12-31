@@ -90,8 +90,16 @@ export interface BadgeProps extends Omit<ComponentPropsWithRef<'span'>, 'color'>
 }
 
 export function Badge({ color, startIcon, endIcon, className, children, ...props }: BadgeProps) {
+  // Icon-only, the badge has no text to read, so its `aria-label` is all of
+  // it, and a role-less `<span>` can't carry a name (axe rejects the label and
+  // screen readers skip it). `img` is the role for a picture with a name.
+  const iconOnly = children === undefined || children === null || children === false
   return (
-    <span className={cn(badge({ color }), className)} {...props}>
+    <span
+      role={iconOnly ? 'img' : undefined}
+      className={cn(badge({ color }), className)}
+      {...props}
+    >
       {startIcon && <Icon icon={startIcon} size="small" />}
       {children}
       {endIcon && <Icon icon={endIcon} size="small" />}

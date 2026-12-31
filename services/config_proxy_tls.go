@@ -215,8 +215,12 @@ func mtlsVerifyOptions(mtlsCfg *mtlsConfigData) map[string]interface{} {
 	}
 }
 
-// sanitizeMTLSWhitelist ensures requestHeaders is a map in the mtlswhitelist
-// middlewares this service added. The upstream's middlewares are its own.
+// sanitizeMTLSWhitelist ensures requestHeaders and externalData are maps in
+// the mtlswhitelist middlewares this service added, and drops the empty
+// objects and lists Traefik would read as empty strings, so a middleware
+// saved before this was checked, such as one whose External Data was stored
+// as {}, no longer disables its routes. The upstream's middlewares are its
+// own.
 func (cp *ConfigProxy) sanitizeMTLSWhitelist(config *ProxiedTraefikConfig, ours map[string]struct{}) {
 	if config == nil || config.HTTP == nil {
 		return
@@ -256,6 +260,15 @@ func (cp *ConfigProxy) sanitizeMTLSWhitelist(config *ProxiedTraefikConfig, ours 
 				slog.Debug("dropped mtlswhitelist requestHeaders that were not a map", slog.String("middleware", key), slog.String("was", fmt.Sprintf("%T", v)))
 			}
 		}
+		if ed, exists := mtlsVal["externalData"]; exists {
+			if _, isMap := ed.(map[string]interface{}); !isMap {
+				// The plugin reads External Data into an object; anything
+				// else makes Traefik refuse the whole middleware.
+				delete(mtlsVal, "externalData")
+				slog.Debug("dropped mtlswhitelist externalData that was not a map", slog.String("middleware", key), slog.String("was", fmt.Sprintf("%T", ed)))
+			}
+		}
+		dropEmptyPluginValues(mtlsVal)
 	}
 }
 

@@ -24,6 +24,30 @@ func newMTLSHandlerIn(t *testing.T, root string) (*MTLSHandler, *database.DB) {
 	return handler, db
 }
 
+func TestMTLSHandler_ProtectedResourceKeepsItsCA(t *testing.T) {
+	root := t.TempDir()
+	handler, db := newMTLSHandlerIn(t, root)
+	testutil.MustExec(t, db, `UPDATE mtls_config SET certs_base_path = ? WHERE id = 1`, root)
+	const create = `{"common_name":"Test CA","validity_days":30}`
+	wantStatus(t, call(t, handler.CreateCA, http.MethodPost, "/api/mtls/ca", create, nil), http.StatusCreated)
+	wantStatus(t, call(t, handler.EnableMTLS, http.MethodPut, "/api/mtls/enable", "", nil), http.StatusOK)
+	testutil.MustExec(t, db, `INSERT INTO resources (id,host,service_id,org_id,site_id,mtls_enabled)
+		VALUES ('private','private.test','service','org','site',1)`)
+
+	wantError(t, call(t, handler.DeleteCA, http.MethodDelete, "/api/mtls/ca", "", nil), http.StatusConflict, "conflict")
+	wantError(t, call(t, handler.CreateCA, http.MethodPost, "/api/mtls/ca", create, nil), http.StatusConflict, "conflict")
+
+	// A router can return with its policy intact, even after an explicit global pause.
+	testutil.MustExec(t, db, `UPDATE resources SET status = 'disabled'`)
+	wantStatus(t, call(t, handler.DisableMTLS, http.MethodPut, "/api/mtls/disable", "", nil), http.StatusOK)
+	wantError(t, call(t, handler.DeleteCA, http.MethodDelete, "/api/mtls/ca", "", nil), http.StatusConflict, "conflict")
+	testutil.MustExec(t, db, `UPDATE resources SET mtls_enabled = 0`)
+	wantStatus(t, call(t, handler.DeleteCA, http.MethodDelete, "/api/mtls/ca", "", nil), http.StatusOK)
+	// An installation affected by an earlier deletion can still create its missing CA.
+	testutil.MustExec(t, db, `UPDATE resources SET mtls_enabled = 1`)
+	wantStatus(t, call(t, handler.CreateCA, http.MethodPost, "/api/mtls/ca", create, nil), http.StatusCreated)
+}
+
 func TestMTLSHandler_UpdateCertsBasePath(t *testing.T) {
 	root := t.TempDir()
 	outside := t.TempDir()

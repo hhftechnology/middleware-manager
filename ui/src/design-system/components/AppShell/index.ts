@@ -1,3 +1,3 @@
 export { AppShell } from './AppShell'
 export type { AppShellProps, AppShellPageProps, AppShellContentProps } from './AppShell'
-export type { AppShellMode, AppShellNavigation } from './styles'
+export type { AppShellPageStyle, AppShellNavigation } from './styles'

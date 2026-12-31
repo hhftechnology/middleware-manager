@@ -159,9 +159,19 @@ middleware-manager:
 
 In this mode Middleware Manager reads the routers Traefik runs from `TRAEFIK_API_URL` and never contacts Pangolin. For each resource you give a middleware, a custom service, headers or a TLS setting, it serves a copy of that resource's router named `<router>-auth`, with the original's own middlewares kept and your additions applied, at one priority step above the original so it takes the traffic. Every middleware and service you create is also served on its own, so a router in your Docker labels or files can use it as `name@http`.
 
-Mutual TLS and hardened TLS need one more step in this mode. Traefik picks a host's TLS options during the handshake, before router priority counts, so the copy and the original router must name the same option, or Traefik falls back to its defaults and asks for no client certificate. Set `tls.options` on the original router to `mm-mtls-verify@http` (or `mm-tls-hardened@http` for hardening alone), for example with the label `traefik.http.routers.<router>.tls.options=mm-mtls-verify@http`. Until it does, the setting is not applied and `/api/traefik-config/status` explains why with `standalone_tls_option`.
+**Standalone mTLS migration required.** Traefik can fall back to the original router whenever a higher-priority copy fails. The TLS option alone allows a missing client certificate. Put the same client check on the original **before upgrading** or enabling a resource. Schedule a maintenance window. A reference to a middleware that has not been published yet will temporarily disable the route.
 
-Standalone mode is partial in 5.0.0 and will be completed in 5.1.
+1. Sync the router and copy the resource ID from its Security tab. Install the supported plugin and configure the CA as described below.
+2. In the original file or Docker labels, set both references together. Replace the placeholders, retain any existing middlewares after the guard, and cover every HTTPS route for the hostname. Keep plain HTTP limited to redirects.
+
+   ```yaml
+   labels:
+     - "traefik.http.routers.<router>.tls.options=mm-mtls-verify@http"
+     - "traefik.http.routers.<router>.middlewares=<resource-id>-mtlsauth@http,<existing-middlewares>"
+   ```
+
+3. Enable mutual TLS on the resource. Verify both routers in Traefik and test with and without a client certificate. A missing or incorrect guard on an original referencing the shared option causes Middleware Manager to withhold that option **for all standalone consumers** until corrected. Check `standalone_tls_option` in `/api/traefik-config/status`. Middleware Manager cannot modify routes in your own providers. Removing the references outside the app can expose the origin immediately.
+4. To intentionally return to ordinary HTTPS, remove both references together in the original configuration first. Then disable the resource or global setting. The app refuses changes that would leave the original depending on removed definitions. Hardening alone uses `mm-tls-hardened@http`.
 
 </details>
 
@@ -530,7 +540,11 @@ The menu folds into a sheet on small screens, and on a desktop the rail collapse
 2. Set `MTLS_CA_KEY_PASSPHRASE_FILE` (or `MTLS_CA_KEY_PASSPHRASE`) on the Middleware Manager container, so the authority's private keys are stored encrypted. Middleware Manager reads it only when it starts, so recreate the container before you create the authority (with Compose, `docker compose up -d middleware-manager`). A key created before that is stored unencrypted.
 3. In **Security**, **Mutual TLS**: set the certificate folder (inside `MTLS_CERTS_ROOT`, and mounted into Traefik at the same path), create the certificate authority, then turn mutual TLS on.
 4. Create a client certificate for each device and download its `.p12` file. Each file downloads once, and Middleware Manager then forgets its private key, so keep the file; a lost one is replaced by creating a new client certificate. Import it as shown in [Importing a client certificate](#importing-a-client-certificate).
-5. On the resource's **Security** tab, turn **Mutual TLS** on. A request without a certificate from your authority gets your refusal message instead of the site.
+5. In standalone mode configure both references on the original router first. On the resource's **Security** tab, turn **Mutual TLS** on. For a Pangolin browser gateway, review the affected routers before applying. The change covers the entire gateway, including returning roles. Pangolin's own mutual TLS takes precedence.
+
+Use a nonnegative number of seconds for the shared refresh interval (zero omits it). A resource accepts a positive duration such as `30s` or `5m`, or a blank value to inherit. External policy URLs require HTTPS without embedded credentials. Saving checks syntax. Traefik still needs to be able to reach the policy server.
+
+Use rollover to change a live CA. Deletion and replacement are blocked while any resource still has mutual TLS selected, including disabled resources and those paused with the global switch. Clear those assignments explicitly before retiring the CA. If an earlier version already deleted the CA, keep affected hosts offline until you recreate it, issue replacement clients, explicitly re-enable global mutual TLS and verify access.
 
 ### Revoking client certificates
 
@@ -679,6 +693,7 @@ What changes when both global and per-resource CrowdSec are set:
 - **A second CrowdSec is allowed, with a notice.** Middleware Manager's own **Crowdsec** template on a resource is a different middleware (`crowdsec@http`), so Traefik runs both: two checks against CrowdSec, and two AppSec inspections, for every request. The status reports `entrypoint_same_kind` and the resource shows it. Keep one of them unless you mean to run both.
 - **A middleware made here can be the global one.** Name it on the entry point with `@http`, by the name you gave it or by its id as Traefik's dashboard shows it (for example `my-crowdsec@http`), and Middleware Manager serves its definition, and its chain members', even if no resource has it, so Traefik finds it. Without that, only middlewares assigned to a resource were served and Traefik turned off every router on the entry point.
 - **A chain that runs it again gets a notice too.** A chain made here that lists `crowdsec@file`, directly or inside another chain, runs it a second time on every router of that entry point. The chain is shared, so it is still served whole; the status reports `entrypoint_in_chain` and names the chain. Take the member out of the chain, or keep the chain off those routers.
+- **One plugin twice on a router gets a notice, wherever it comes from.** Middleware Manager's **Crowdsec** and `crowdsec@file`, both assigned to a resource, are two middlewares of the same plugin, so Traefik runs the bouncer twice on every request. The status reports `repeated_plugin` for the router and the resource shows it. It looks at everything the router runs: what its entry points add, its own list, and the chains in it, made here or, as Traefik's API reports them, from another provider. A plugin is told by the key under `experimental.plugins` (or `localPlugins`) that a middleware names, or by the module that key loads when the static configuration is readable, never by the middleware's name; a middleware from another provider counts only when Traefik's API reports it as a plugin. Nothing is removed or refused: two instances with settings of their own can be meant. The same middleware named twice is handled as above, and a repeat that `entrypoint_same_kind` already reports gets no second notice.
 - **Raw TCP and UDP resources are not covered.** HTTP middlewares, CrowdSec included, run only on HTTP routers. A TCP or UDP resource is not protected by them, on the entry point or here.
 
 ### If Traefik turned off your sites after the change
@@ -836,13 +851,15 @@ Keeping certificates safe:
   - `pangolin_mtls`: Pangolin's own mutual TLS covers the resource, so Middleware Manager leaves its TLS as Pangolin set it.
   - `upstream_tls_options`: Pangolin already chose TLS options for the router.
   - `router_without_tls`: the router does not use TLS, so there is nothing to harden.
-  - `standalone_tls_option`: with the Traefik API as the data source, the router Traefik already runs for the host names other TLS options than mutual TLS or hardening needs. Traefik picks a host's TLS options before router priority counts, so different options on the copy would make it fall back to its defaults and ask for no client certificate. Set `tls.options` on that router to `mm-mtls-verify@http` (or `mm-tls-hardened@http`) and the setting applies at the next refresh.
+  - `standalone_tls_option` means an original router needs attention. For mutual TLS, set both `tls.options=mm-mtls-verify@http` and the first middleware `<resource-id>-mtlsauth@http` on the original. For hardening alone use `mm-tls-hardened@http`.
+  - `gateway_mtls_held`: mutual TLS is on for a browser gateway but cannot cover all of its routers, for example because one does not use TLS or another router serves the same host with other TLS options. The gateway is not served, rather than served open; other sites are not affected.
   - `name_in_use`: Pangolin already declares an object with that name.
   - `file_provider_reference`: a chain names a member with `@file` while file output is off.
   - `entrypoint_duplicate`: every entry point of the router already adds that middleware, as Traefik confirmed, so it is not added to the router a second time.
   - `entrypoint_partial`: some, not all, of the router's entry points add it, so it stays on the router.
   - `entrypoint_unconfirmed`: an entry point is said to add it, but Traefik has not confirmed that recently, so it stays on the router.
   - `entrypoint_same_kind`: the entry point adds a middleware of the same kind, such as a second CrowdSec bouncer, so both run.
+  - `repeated_plugin`: the router runs two or more middlewares of one plugin, such as Middleware Manager's Crowdsec and `crowdsec@file`, counting what its entry points add and the chains in it. Both stay on the router.
   - `entrypoint_in_chain`: a chain on the router runs a middleware the entry point already adds, so it runs twice, or may run twice when Traefik has not confirmed just now that the entry point adds it. The chain is still served.
 - **Traefik says `middleware "crowdsec@file" does not exist` and sites are down.** The entry point names a file provider middleware and no file provider defines it. See [If Traefik turned off your sites after the change](#if-traefik-turned-off-your-sites-after-the-change). `/api/traefik-config/status` reports it under `entrypoints.problems` as `entrypoint_file_provider_missing` or `entrypoint_middleware_missing`.
 - **Pangolin shows fewer resources than Middleware Manager has routers.** A browser gateway is several routers, shown as one row. Counts on the Resources list and the dashboard are of Pangolin resources; `GET /api/resources` still lists one object per router, with `group_key`, `group_kind` and `group_role` naming its gateway.
@@ -864,7 +881,7 @@ make test-ui    # interface unit tests
 make e2e        # browser tests against the real binary
 ```
 
-The interface is React with TypeScript, built with Vite and pnpm on a vendored copy of the YADS design system in `ui/src/design-system`. Styling uses the design system's semantic tokens only; `pnpm run check:ui` fails on inline styles and raw colours.
+The interface is React with TypeScript, built with Vite and pnpm on a vendored copy of the YADS design system in `ui/src/design-system`. Styling uses the design system's semantic tokens only; `pnpm run check:ui` fails on inline styles, raw colours, raw elements and wording the design system rules out, and on any vendored file that differs from `YADS-MANIFEST.json`, which pins the upstream commit and records each patch with its reason.
 
 ## Get help and get involved
 

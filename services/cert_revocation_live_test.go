@@ -119,7 +119,8 @@ func TestTraefikAPISources(t *testing.T) {
 		sources map[string]models.DataSourceConfig
 		want    []string
 	}{
-		{"every Traefik source by name", pangolin, map[string]models.DataSourceConfig{"traefik": traefik, "edge": edge, "p": pangolin, "blank": {Type: models.TraefikAPI}}, []string{"edge", "traefik"}},
+		{"every Traefik source by name", pangolin, map[string]models.DataSourceConfig{"traefik": traefik, "edge": edge, "p": pangolin, "blank": {Type: models.TraefikAPI}}, []string{"blank", "edge", "traefik"}},
+		{"unaddressed active source", models.DataSourceConfig{Type: models.TraefikAPI}, map[string]models.DataSourceConfig{"edge": edge}, []string{"edge", "active"}},
 		{"an address listed twice is read once", traefik, map[string]models.DataSourceConfig{"a": traefik, "b": traefik}, []string{"a"}},
 		{"an active Traefik no named source reaches", lone, map[string]models.DataSourceConfig{"traefik": traefik}, []string{"traefik", "active"}},
 		{"none", pangolin, map[string]models.DataSourceConfig{"p": pangolin}, nil},

@@ -39,6 +39,15 @@ func newCAGenerator(t *testing.T) (*CertGenerator, *sql.DB, string) {
 	return cg, db, root
 }
 
+func TestEnableMTLSRequiresSavedChange(t *testing.T) {
+	cg, db, _ := newCAGenerator(t)
+	mustExec(t, db, `CREATE TRIGGER refuse_enable BEFORE UPDATE OF enabled ON mtls_config
+		BEGIN SELECT RAISE(IGNORE); END`)
+	if err := cg.EnableMTLS(); err == nil {
+		t.Fatal("reported enabled when no CA row was updated")
+	}
+}
+
 func TestCertGeneratorReportsFailedWrites(t *testing.T) {
 	cg, db, _ := newCAGenerator(t)
 	ctx := context.Background()

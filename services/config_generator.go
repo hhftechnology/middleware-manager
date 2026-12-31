@@ -311,6 +311,10 @@ func (cg *ConfigGenerator) processMTLSOptions(config *TraefikConfig) error {
 		pluginConfig["revokedSerials"] = serials
 	}
 
+	// Traefik's file provider reads an empty object or list as an empty
+	// string, which the plugin refuses along with the whole middleware.
+	dropEmptyPluginValues(pluginConfig)
+
 	config.HTTP.Middlewares["mtls-auth"] = map[string]interface{}{
 		"plugin": map[string]interface{}{
 			"mtlswhitelist": pluginConfig,

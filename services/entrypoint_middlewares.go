@@ -131,6 +131,17 @@ type EntrypointSnapshot struct {
 	// kinds maps every middleware reference Traefik reported to its kind,
 	// so an external middleware's kind can be compared too.
 	kinds map[string]string
+	// plugins maps every middleware Traefik reported plugin settings for to
+	// its plugin key, in lower case. A plugin's kind alone can match a
+	// built-in type's.
+	plugins map[string]string
+	// chains maps every chain Traefik reported to its members, qualified by
+	// the chain's provider, so a chain from another provider can be followed.
+	chains map[string][]string
+	// modules maps a plugin key from the static configuration
+	// (experimental.plugins and experimental.localPlugins), in lower case, to
+	// the module it loads, without its version. Two keys can load one module.
+	modules map[string]string
 	// origin is the address of the Traefik API it was read from.
 	origin string
 }
@@ -177,6 +188,34 @@ func (s *EntrypointSnapshot) KindOf(ref string) string {
 		return ""
 	}
 	return s.kinds[ref]
+}
+
+// PluginOf returns the plugin key, in lower case, of a middleware Traefik
+// reported plugin settings for, or "" when it reported none.
+func (s *EntrypointSnapshot) PluginOf(ref string) string {
+	if s == nil {
+		return ""
+	}
+	return s.plugins[ref]
+}
+
+// ChainOf returns the members of a chain Traefik reported, qualified by the
+// chain's provider, and whether it reported one.
+func (s *EntrypointSnapshot) ChainOf(ref string) ([]string, bool) {
+	if s == nil {
+		return nil, false
+	}
+	members, ok := s.chains[ref]
+	return members, ok
+}
+
+// ModuleOf returns the module a plugin key loads, as the static
+// configuration declares it, or "" when that is not known.
+func (s *EntrypointSnapshot) ModuleOf(key string) string {
+	if s == nil {
+		return ""
+	}
+	return s.modules[strings.ToLower(key)]
 }
 
 // QualifyRef returns a middleware reference as Traefik resolves it from a
@@ -321,18 +360,25 @@ func sameSnapshot(a, b *EntrypointSnapshot) bool {
 		return false
 	}
 	// Kinds are only compared against what an entry point adds.
-	return len(a.Entrypoints) == 0 || maps.Equal(a.kinds, b.kinds)
+	if len(a.Entrypoints) > 0 && !maps.Equal(a.kinds, b.kinds) {
+		return false
+	}
+	// Which plugins run, and what chains hold, decide the notices about a
+	// plugin that runs twice on a router, entry point or not.
+	return maps.Equal(a.plugins, b.plugins) && maps.Equal(a.modules, b.modules) &&
+		maps.EqualFunc(a.chains, b.chains, slices.Equal[[]string])
 }
 
 // staticView is what the static file says.
 type staticView struct {
 	entrypoints  map[string][]string
+	modules      map[string]string
 	fileProvider bool
 	read         bool
 }
 
 func (r *EntrypointReader) readStatic() (staticView, error) {
-	view := staticView{entrypoints: map[string][]string{}}
+	view := staticView{entrypoints: map[string][]string{}, modules: map[string]string{}}
 	if r.static == nil {
 		return view, nil
 	}
@@ -343,6 +389,19 @@ func (r *EntrypointReader) readStatic() (staticView, error) {
 	view.read = true
 	if providers, ok := config["providers"].(map[string]interface{}); ok {
 		_, view.fileProvider = providers["file"]
+	}
+	if experimental, ok := config["experimental"].(map[string]interface{}); ok {
+		for _, section := range []string{"plugins", "localPlugins"} {
+			declared, _ := experimental[section].(map[string]interface{})
+			for key, raw := range declared {
+				entry, _ := raw.(map[string]interface{})
+				module, _ := entry["moduleName"].(string)
+				module = strings.ToLower(strings.TrimSpace(strings.Split(module, "@")[0]))
+				if module != "" {
+					view.modules[strings.ToLower(key)] = module
+				}
+			}
+		}
 	}
 	entryPoints, _ := config["entryPoints"].(map[string]interface{})
 	for name, raw := range entryPoints {
@@ -359,11 +418,13 @@ func (r *EntrypointReader) readStatic() (staticView, error) {
 }
 
 func (r *EntrypointReader) read(ctx context.Context) *EntrypointSnapshot {
-	snapshot := &EntrypointSnapshot{Source: EntrypointSourceNone, ReadAt: time.Now().UTC(), kinds: map[string]string{}}
+	snapshot := &EntrypointSnapshot{Source: EntrypointSourceNone, ReadAt: time.Now().UTC(), kinds: map[string]string{},
+		plugins: map[string]string{}, chains: map[string][]string{}}
 	static, staticErr := r.readStatic()
 	if staticErr != nil {
 		slog.Debug("the static configuration could not be read for entry point middlewares", slog.String("error", staticErr.Error()))
 	}
+	snapshot.modules = static.modules
 
 	var data *models.FullTraefikData
 	if r.traefik != nil {
@@ -392,6 +453,15 @@ func (r *EntrypointReader) read(ctx context.Context) *EntrypointSnapshot {
 			snapshot.kinds[ref] = strings.ToLower(mw.Type)
 			if mw.IsPlugin {
 				plugins[ref] = true
+				snapshot.plugins[ref] = strings.ToLower(mw.Type)
+			}
+			if mw.ChainMembers != nil {
+				_, provider, _ := strings.Cut(ref, "@")
+				members := make([]string, 0, len(mw.ChainMembers))
+				for _, member := range mw.ChainMembers {
+					members = append(members, QualifyRef(strings.TrimSpace(member), provider))
+				}
+				snapshot.chains[ref] = members
 			}
 		}
 		for _, ep := range data.Entrypoints {

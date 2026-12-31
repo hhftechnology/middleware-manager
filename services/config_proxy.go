@@ -37,6 +37,9 @@ type ProxiedTraefikConfig struct {
 	// router's own middleware out on stops counting; zero if it left none
 	// out. Neither the cache nor the last good build outlives it.
 	omitUntil time.Time
+	// Original routers depending on the shared option without enforcing
+	// the corresponding middleware. Keep this evidence on re-merges too.
+	unsafeOrigins []ProxyWarning
 }
 
 // omissionsExpired reports whether a middleware this build left out rests on
@@ -205,10 +208,11 @@ func (cp *ConfigProxy) mergedConfig(ctx context.Context) (config *ProxiedTraefik
 // generation is the one it was read under: once the cache is invalidated, as
 // when the data source changes, it no longer counts.
 type baseCopy struct {
-	raw        []byte
-	pangolin   bool
-	owned      map[string]string
-	generation uint64
+	unsafeOrigins []ProxyWarning
+	raw           []byte
+	pangolin      bool
+	owned         map[string]string
+	generation    uint64
 }
 
 // copyBase keeps the base configuration of a build. Pangolin's own bytes are
@@ -222,7 +226,7 @@ func copyBase(config *ProxiedTraefikConfig, owned map[string]string, generation 
 	if err != nil {
 		return nil
 	}
-	return &baseCopy{raw: raw, owned: maps.Clone(owned), generation: generation}
+	return &baseCopy{raw: raw, owned: maps.Clone(owned), generation: generation, unsafeOrigins: config.unsafeOrigins}
 }
 
 // restoreBase decodes a kept base configuration afresh.
@@ -236,6 +240,7 @@ func (cp *ConfigProxy) restoreBase(base *baseCopy) (*ProxiedTraefikConfig, map[s
 		return nil, nil, fmt.Errorf("failed to decode the kept base configuration: %w", err)
 	}
 	cp.initializeConfigMaps(&config)
+	config.unsafeOrigins = base.unsafeOrigins
 	return &config, maps.Clone(base.owned), nil
 }
 
