@@ -64,3 +64,11 @@ test('a patch without a reason, or for an unknown file, is refused', (t) => {
     ['lib/b.ts  is patched but not in the manifest'],
   )
 })
+
+// `printf '// See NOTES.md\n' | git hash-object --stdin`.
+test('a comment that points at a notes file we do not ship is refused', (t) => {
+  const files = { 'lib/a.ts': 'ef8b9e054bc336fe8f83e64194c1324fca638d43' }
+  assert.deepEqual(verifyYads(vendored(t, { 'lib/a.ts': '// See NOTES.md\n' }), manifest({ files })), [
+    'lib/a.ts  points at NOTES.md, which is not here, reword it and record the patch',
+  ])
+})

@@ -146,10 +146,11 @@ export async function makeMiddleware(page: Page, name: string, type: string, con
   return ((await response.json()) as { id: string }).id
 }
 
-/** Picks an option in a design-system Select, found by its field label. */
+/** Picks an option in a design-system Select, found by its field label, and waits until the menu has closed. */
 export async function choose(scope: Page | Locator, page: Page, label: string, option: string) {
   await scope.getByRole('combobox', { name: label, exact: true }).click()
   await page.getByRole('option', { name: option, exact: true }).click()
+  await expect(page.getByRole('listbox')).toHaveCount(0)
 }
 
 /** The folder the test manager may keep certificates in, as e2e/serve.mjs sets it. */

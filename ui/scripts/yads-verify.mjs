@@ -13,6 +13,11 @@ function blobHash(path) {
   return createHash('sha1').update(`blob ${content.length}\0`).update(content).digest('hex')
 }
 
+/** The Markdown file a source file mentions. None is vendored, so the pointer leads nowhere. */
+function missingNotes(path) {
+  return /[\w-]+\.md\b/.exec(readFileSync(path, 'utf8'))?.[0]
+}
+
 function walk(dir, under = '') {
   return readdirSync(join(dir, under), { withFileTypes: true }).flatMap((entry) => {
     const path = under ? `${under}/${entry.name}` : entry.name
@@ -38,6 +43,8 @@ export function verifyYads(dir, { files, patches }) {
   for (const path of Object.keys(patches)) if (!(path in files)) hits.push(`${path}  is patched but not in the manifest`)
   for (const path of walk(dir)) {
     if (path !== MANIFEST && !(path in files)) hits.push(`${path}  is not from Yads, keep app code outside the design system`)
+    const notes = path === MANIFEST ? undefined : missingNotes(join(dir, path))
+    if (notes) hits.push(`${path}  points at ${notes}, which is not here, reword it and record the patch`)
   }
   return hits
 }

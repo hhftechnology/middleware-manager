@@ -161,6 +161,42 @@
     "components/Table/styles.ts": {
       "hash": "8018122dd68b64f0c2ab848581591b2bee42bbe5",
       "reason": "An unbroken router name or rule breaks inside a wrapping cell, where it would paint over the next column."
+    },
+    "components/Combobox/Combobox.tsx": {
+      "hash": "baefd409276ab924011494d079f442d5130d8184",
+      "reason": "Comments only: upstream points at notes files that are not vendored here."
+    },
+    "components/Combobox/styles.ts": {
+      "hash": "aa9555534070a426e0c4ab4126aa0dec2297fc03",
+      "reason": "Comments only: upstream points at notes files that are not vendored here."
+    },
+    "components/Dialog/styles.ts": {
+      "hash": "cfc602c8c9f6d6a677eb5f24e6bb84a935ebab03",
+      "reason": "Comments only: upstream points at notes files that are not vendored here."
+    },
+    "components/Input/styles.ts": {
+      "hash": "0d730f28b6e48da42bd18440c8176c1c04c654a0",
+      "reason": "Comments only: upstream points at notes files that are not vendored here."
+    },
+    "components/Nav/styles.ts": {
+      "hash": "d98772a948576404fe3544c51497c118eb525e24",
+      "reason": "Comments only: upstream points at notes files that are not vendored here."
+    },
+    "components/Select/Select.tsx": {
+      "hash": "ca367a24f7b5ced2bbd3d45fecff93f07b72a3f5",
+      "reason": "Comments only: upstream points at notes files that are not vendored here."
+    },
+    "components/Tabs/Tabs.tsx": {
+      "hash": "53958fe81b6c41122e9937f1348a578c41deb396",
+      "reason": "Comments only: upstream points at notes files that are not vendored here."
+    },
+    "components/Token/styles.ts": {
+      "hash": "afd0d1390fae8ad785601e0b43db0e137ff45b52",
+      "reason": "Comments only: upstream points at notes files that are not vendored here."
+    },
+    "styles/theme.css": {
+      "hash": "fedf8ce439c9ffb39764c63237e4353f65c52aa3",
+      "reason": "Comments only: upstream points at notes files that are not vendored here."
     }
   }
 }
