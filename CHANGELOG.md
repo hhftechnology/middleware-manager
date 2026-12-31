@@ -5,6 +5,40 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [5.4.0] - 2026-12-31
+
+### Added
+
+- `PUT /api/browser-gateways/{gatewayId}/mtls` turns mutual TLS on or off for every router of a browser gateway at once, including routers Pangolin brings back later. With `?dry_run=true` it lists the routers it would change and a `revision`; sent back with the change, a gateway that has changed since is refused with 409. The resource's Security tab shows that preview before anything is applied.
+- `/api/traefik-config/status` warns with `gateway_mtls_held` when mutual TLS is on for a browser gateway but cannot cover all of its routers, for example because one does not use TLS or another router serves the same host with other TLS options. The gateway is then not served, rather than served without the certificate check. Other sites are not affected.
+- `/api/traefik-config/status` warns with `repeated_plugin` when a router runs one plugin as two or more middlewares, such as Middleware Manager's Crowdsec and `crowdsec@file`. It counts what the router's entry points add, its own list and the chains in it, from any provider. Nothing is removed or refused.
+- The middleware, service and gateway pickers can be searched. The gateway's list shows the middlewares made here apart from those of other providers.
+
+### Changed
+
+- Settings opens the data source in use and shows the other as its address with an Edit button.
+- A client certificate's Revoke and Delete are in a More actions menu, and Delete certificate authority is the last row of its block, with a sentence on what is lost. Each still asks first.
+- The dashboard lists Traefik's HTTP, TCP and UDP routers, services and middlewares in one table with their totals, warnings and errors, in place of eight cards. Each row opens its live view.
+- Form fields are sized by what they hold, and pages read from top to bottom keep to a narrower column.
+- On a phone, the kinds of object in the Traefik live view are chosen from a menu instead of tabs that ran off the screen.
+
+### Fixed
+
+- A resource with mutual TLS whose External Data was left blank no longer has its routers disabled. Middleware Manager sent `externalData: {}`, which Traefik reads as an empty string and the `mtlswhitelist` plugin refuses (`'ExternalData' expected a map, got 'string'`). Empty objects and lists are now left out, and settings saved before are repaired when served.
+- On a phone, Test the saved connection on the Settings screen is no longer cut off, and long router names and the buttons of notices wrap.
+
+### Security
+
+- With the Traefik API as the data source, mutual TLS also needs the client certificate check on the original router. The TLS option alone lets a visitor without a certificate through whenever Traefik falls back to that router. Until every original router that uses `mm-mtls-verify@http` has its own check first, the option is withheld and those sites are not served. Turning mutual TLS on or off is refused with 409 and says what to change.
+- A router that shares a protected host under other TLS options is found wherever its rule names that host, not only when the host comes first. Traefik drops the options of a host that two routers name with different ones, and then asks for no client certificate.
+- The certificate authority cannot be deleted or replaced while any resource, active or disabled, has mutual TLS on; the request is refused with 409. Replace certificate authority (a rollover) keeps those resources protected.
+- `GET /api/mtls/revocation` reports `unchecked` and names the Traefik data sources without an API URL, instead of confirming a revocation it could not check on all of them.
+- Mutual TLS rules, headers, refresh intervals and external data are checked before they are saved, and invalid ones are refused with 400. An external policy URL must use HTTPS and hold no credentials.
+
+### Migration
+
+- **With the Traefik API as the data source, change your own routers before upgrading if a resource uses mutual TLS, or those sites stop being served.** On each original router, set `tls.options` to `mm-mtls-verify@http` and put `<resource-id>-mtlsauth@http` first in its middlewares. The README's "Standalone mTLS migration required" has the steps. Pangolin deployments need no change.
+
 ## [5.3.0] - 2026-12-30
 
 ### Added
@@ -362,6 +396,7 @@ Upgrading from 4.x:
 - **The shipped templates need Traefik v3.2 or later.** They were loaded on Traefik v3.2, v3.3, v3.4, v3.6 and v3.8.2 with the CrowdSec bouncer v1.8.4, geoblock v0.3.9, mtlswhitelist v0.4.2 and badger v1.8.0 plugins; the README's example configuration names those versions.
 - **A templates file in `CONFIG_DIR` is now read.** If the folder holds a `templates.yaml` or `templates_services.yaml` an earlier release wrote, its entries are used for templates not yet stored, and the Compress and In-Flight Request entries in it are repaired after loading. Remove the file to have the shipped copy written in its place.
 
+[5.4.0]: https://github.com/hhftechnology/middleware-manager/compare/v5.3.0...v5.4.0
 [5.3.0]: https://github.com/hhftechnology/middleware-manager/compare/v5.2.0...v5.3.0
 [5.2.0]: https://github.com/hhftechnology/middleware-manager/compare/v5.1.0...v5.2.0
 [5.1.0]: https://github.com/hhftechnology/middleware-manager/compare/v5.0.0...v5.1.0

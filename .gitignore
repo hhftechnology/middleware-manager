@@ -55,3 +55,6 @@ ui/vite.config.d.ts
 ui/test-results/
 ui/playwright-report/
 ui/coverage/
+
+# Local agent session logs
+team-session/
