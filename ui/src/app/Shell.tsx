@@ -48,11 +48,7 @@ export function Shell() {
           key={link.href}
           size="small"
           href={link.href}
-          render={(props) => (
-            <a {...props} target="_blank" rel="noopener noreferrer">
-              {props.children}
-            </a>
-          )}
+          render={<RouterLink to={link.href} target="_blank" rel="noopener noreferrer" />}
           aria-label={`${link.label} (opens in new tab)`}
           startIcon={link.icon}
           end={<Icon icon={ArrowUpRight} size="small" />}
@@ -78,7 +74,7 @@ export function Shell() {
 
   return (
     <>
-      <AppShell mode="contained">
+      <AppShell page="contained">
         <SideNav
           aria-label="Main"
           logo={<HomeLogo />}

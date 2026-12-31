@@ -64,9 +64,8 @@ const popup = tv({
     // 324 is right and those 2px are the border Figma's frames do not carry.
     // Do not "fix" this to 326.
     'flex w-(--popover-width) flex-col',
-    // An invention, and labelled one. Figma binds the slot's gap to spacing/0,
-    // but the frame has exactly one child, so its itemSpacing was never a
-    // decision anybody made — mechanism, not decision. Owed to the file.
+    // Figma binds the slot's gap to spacing/2 now. It was spacing/0 on a frame
+    // with one child, so this began as an invention; the file caught up.
     'gap-2',
     // p-3 = spacing/3 (12px); rounded-lg = border-radius/rounded-lg (12px);
     // border = border-width/border (1px) on Surface/Border, over Surface/

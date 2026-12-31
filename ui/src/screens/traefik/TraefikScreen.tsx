@@ -77,6 +77,7 @@ export function TraefikScreen() {
     <Screen title="Traefik live view" actions={<TraefikVersion />}>
       <RoutedTabs
         label="Traefik objects"
+        crowded
         current={readTab(TRAEFIK_TABS, tab)}
         pathFor={(next) => `/traefik/${next}`}
         tabs={[

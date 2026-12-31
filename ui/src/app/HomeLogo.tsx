@@ -13,7 +13,7 @@ export function HomeLogo() {
     <RouterLink
       to="/"
       aria-label={`${PRODUCT_NAME} dashboard`}
-      className={cn('flex size-10 items-center justify-center rounded-lg', focusRing)}
+      className={cn('flex size-10 items-center justify-center rounded-container-outer', focusRing)}
     >
       <BrandMark className="w-10" />
     </RouterLink>

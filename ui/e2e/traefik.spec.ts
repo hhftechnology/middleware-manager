@@ -1,6 +1,6 @@
 import type { Page } from '@playwright/test'
 
-import { expect, checkScreen, open, test } from './fixtures'
+import { choose, expect, checkScreen, open, test } from './fixtures'
 
 /** The first column of each body row, which names the Traefik object. */
 async function names(page: Page, table: string) {
@@ -47,4 +47,15 @@ test('each kind of Traefik object has its own tab and address', async ({ page })
   await page.goBack()
   await expect(page).toHaveURL(/\/traefik\/middlewares$/)
   await expect(page.getByRole('tab', { name: 'Middlewares' })).toHaveAttribute('aria-selected', 'true')
+})
+
+test('on a phone the kinds of Traefik object are a menu, and nothing scrolls sideways', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await open(page, '/traefik/routers', 'Traefik live view')
+  await expect(page.getByRole('tab')).toHaveCount(0)
+  await expect(page.getByRole('combobox', { name: 'Traefik objects' })).toHaveText('Routers')
+  await choose(page, page, 'Traefik objects', 'Entry points')
+  await expect(page).toHaveURL(/\/traefik\/entrypoints$/)
+  await expect(page.getByRole('table', { name: 'entry points' })).toContainText('websecure')
+  await checkScreen(page)
 })

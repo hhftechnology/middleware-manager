@@ -340,18 +340,25 @@
   --text-2xl--line-height: 2rem;
   --text-3xl: 1.875rem;
   --text-3xl--line-height: 2.25rem;
+  --text-3xl--letter-spacing: -0.02em;
   --text-4xl: 2.25rem;
   --text-4xl--line-height: 2.5rem;
+  --text-4xl--letter-spacing: -0.02em;
   --text-5xl: 3rem;
   --text-5xl--line-height: 3rem;
+  --text-5xl--letter-spacing: -0.02em;
   --text-6xl: 3.75rem;
   --text-6xl--line-height: 3.75rem;
+  --text-6xl--letter-spacing: -0.02em;
   --text-7xl: 4.5rem;
   --text-7xl--line-height: 4.5rem;
+  --text-7xl--letter-spacing: -0.02em;
   --text-8xl: 6rem;
   --text-8xl--line-height: 6rem;
+  --text-8xl--letter-spacing: -0.02em;
   --text-9xl: 8rem;
   --text-9xl--line-height: 8rem;
+  --text-9xl--letter-spacing: -0.02em;
 
   /* blur */
   --blur-xs: 4px;
@@ -400,7 +407,9 @@
 /*    shadow the real Neutral primitive scale's utilities. The tier is an       */
 /*    indirection for the semantic layer, not a palette anyone paints with.     */
 /*    :root[data-neutral=…] is (0,2,0) so it beats bare :root whatever the      */
-/*    source order — both land on the same <html> element.                      */
+/*    source order — both land on the same <html> element. The bare          */
+/*    [data-neutral=…] lets one section carry its own ramp, as a Figma frame   */
+/*    can carry its own mode; section 2 is declared again there to follow it.  */
 :root {
   --neutral-50: var(--color-stone-50);
   --neutral-100: var(--color-stone-100);
@@ -415,7 +424,8 @@
   --neutral-950: var(--color-stone-950);
 }
 
-:root[data-neutral="stone"] {
+:root[data-neutral="stone"],
+[data-neutral="stone"] {
   --neutral-50: var(--color-stone-50);
   --neutral-100: var(--color-stone-100);
   --neutral-200: var(--color-stone-200);
@@ -429,7 +439,8 @@
   --neutral-950: var(--color-stone-950);
 }
 
-:root[data-neutral="taupe"] {
+:root[data-neutral="taupe"],
+[data-neutral="taupe"] {
   --neutral-50: var(--color-taupe-50);
   --neutral-100: var(--color-taupe-100);
   --neutral-200: var(--color-taupe-200);
@@ -443,7 +454,8 @@
   --neutral-950: var(--color-taupe-950);
 }
 
-:root[data-neutral="mauve"] {
+:root[data-neutral="mauve"],
+[data-neutral="mauve"] {
   --neutral-50: var(--color-mauve-50);
   --neutral-100: var(--color-mauve-100);
   --neutral-200: var(--color-mauve-200);
@@ -457,7 +469,8 @@
   --neutral-950: var(--color-mauve-950);
 }
 
-:root[data-neutral="mist"] {
+:root[data-neutral="mist"],
+[data-neutral="mist"] {
   --neutral-50: var(--color-mist-50);
   --neutral-100: var(--color-mist-100);
   --neutral-200: var(--color-mist-200);
@@ -471,7 +484,8 @@
   --neutral-950: var(--color-mist-950);
 }
 
-:root[data-neutral="olive"] {
+:root[data-neutral="olive"],
+[data-neutral="olive"] {
   --neutral-50: var(--color-olive-50);
   --neutral-100: var(--color-olive-100);
   --neutral-200: var(--color-olive-200);
@@ -485,7 +499,8 @@
   --neutral-950: var(--color-olive-950);
 }
 
-:root[data-neutral="slate"] {
+:root[data-neutral="slate"],
+[data-neutral="slate"] {
   --neutral-50: var(--color-slate-50);
   --neutral-100: var(--color-slate-100);
   --neutral-200: var(--color-slate-200);
@@ -499,7 +514,8 @@
   --neutral-950: var(--color-slate-950);
 }
 
-:root[data-neutral="gray"] {
+:root[data-neutral="gray"],
+[data-neutral="gray"] {
   --neutral-50: var(--color-gray-50);
   --neutral-100: var(--color-gray-100);
   --neutral-200: var(--color-gray-200);
@@ -513,7 +529,8 @@
   --neutral-950: var(--color-gray-950);
 }
 
-:root[data-neutral="zinc"] {
+:root[data-neutral="zinc"],
+[data-neutral="zinc"] {
   --neutral-50: var(--color-zinc-50);
   --neutral-100: var(--color-zinc-100);
   --neutral-200: var(--color-zinc-200);
@@ -527,7 +544,8 @@
   --neutral-950: var(--color-zinc-950);
 }
 
-:root[data-neutral="neutral"] {
+:root[data-neutral="neutral"],
+[data-neutral="neutral"] {
   --neutral-50: var(--color-neutral-50);
   --neutral-100: var(--color-neutral-100);
   --neutral-200: var(--color-neutral-200);
@@ -1037,7 +1055,13 @@
 }
 
 /* ---- 2. Semantic tokens (theme-aware). Light is default; .dark overrides. ---- */
-:root {
+/*    Declared again on any element with data-neutral, because a custom       */
+/*    property resolves on the element that declares it: without this, a     */
+/*    section's ramp would move --neutral-* and nothing painted with it.      */
+/*    .dark [data-neutral] is (0,2,0), so a ramp inside a dark page stays     */
+/*    dark; .dark[data-neutral] covers both on one element.                   */
+:root,
+[data-neutral] {
   --surface-canvas: var(--neutral-100);
   --surface-canvas-transparent: color-mix(in oklab, var(--neutral-100) 0%, transparent);
   --surface-canvas-overlay: color-mix(in oklab, var(--neutral-800) 10%, transparent);
@@ -1239,7 +1263,9 @@
   --syntax-removed-marker: var(--neutral-600);
 }
 
-.dark {
+.dark,
+.dark[data-neutral],
+.dark [data-neutral] {
   --surface-canvas: var(--neutral-950);
   --surface-canvas-transparent: color-mix(in oklab, var(--neutral-950) 0%, transparent);
   --surface-canvas-overlay: color-mix(in oklab, var(--neutral-100) 10%, transparent);
@@ -1871,7 +1897,9 @@
 
 /* ---- 2c. The radius roles. Eight corner radii across 4 modes, switched by ---- */
 /*     one attribute: <html data-radius="soft">. Default is the default, and   */
-/*     also has its own block so the attribute is never a lie.                 */
+/*     also has its own block so the attribute is never a lie. It works on a   */
+/*     section too: the roles are declared right here and the utilities read   */
+/*     them inline, so the element that carries the attribute re-rounds.       */
 /*                                                                              */
 /*     A component rounds with a role (rounded-button, rounded-container-outer) */
 /*     wherever Figma binds one, and with a primitive step only where Figma     */
@@ -1888,7 +1916,8 @@
   --shape-bubble-tip: var(--radius-xs);
 }
 
-:root[data-radius="default"] {
+:root[data-radius="default"],
+[data-radius="default"] {
   --shape-button: var(--radius-md);
   --shape-input: var(--radius-md);
   --shape-input-inner: var(--radius-sm);
@@ -1899,7 +1928,8 @@
   --shape-bubble-tip: var(--radius-xs);
 }
 
-:root[data-radius="soft"] {
+:root[data-radius="soft"],
+[data-radius="soft"] {
   --shape-button: var(--radius-lg);
   --shape-input: var(--radius-lg);
   --shape-input-inner: var(--radius-md);
@@ -1910,7 +1940,8 @@
   --shape-bubble-tip: var(--radius-sm);
 }
 
-:root[data-radius="round"] {
+:root[data-radius="round"],
+[data-radius="round"] {
   --shape-button: var(--radius-2xl);
   --shape-input: var(--radius-2xl);
   --shape-input-inner: var(--radius-xl);
@@ -1921,7 +1952,8 @@
   --shape-bubble-tip: var(--radius-sm);
 }
 
-:root[data-radius="sharp"] {
+:root[data-radius="sharp"],
+[data-radius="sharp"] {
   --shape-button: var(--radius-xs);
   --shape-input: var(--radius-xs);
   --shape-input-inner: var(--radius-2xs);
@@ -2201,7 +2233,7 @@
 /*     and `both`. It was also MobileNav's entrance until 2026-09-19, paired  */
 /*     with a `slide-out-to-bottom` that left with it — the sheet is now a    */
 /*     Drawer, and slides both ways on Drawer's transition. See               */
-/*     the upstream Nav notes for why it was ever a fade.                    */
+/*     src/components/Nav/CLAUDE.md for why it was ever a fade.              */
 @keyframes fade-in {
   from { opacity: 0; }
   to   { opacity: 1; }
@@ -2223,7 +2255,7 @@
 /*     Section 5 below clamps this to 1ms with one iteration under           */
 /*     prefers-reduced-motion, which would strand the fill off the end of    */
 /*     the track. ProgressBar turns the animation off instead — see          */
-/*     the upstream ProgressBar notes.                                       */
+/*     src/components/ProgressBar/CLAUDE.md.                                 */
 @keyframes progress-indeterminate {
   from { transform: translateX(-100%); }
   to   { transform: translateX(250%); }
@@ -2237,7 +2269,7 @@
 /*     at both ends, and `--ease-standard` only slows at one. Not Tailwind's  */
 /*     own `animate-pulse`, whose 2s and bezier are literals Figma cannot     */
 /*     reach. Skeleton adds `motion-reduce:animate-none` for the same reason  */
-/*     ProgressBar does — see the upstream Skeleton notes.                    */
+/*     ProgressBar does — see src/components/Skeleton/CLAUDE.md.              */
 @keyframes skeleton-pulse {
   from { opacity: 1; }
   to   { opacity: 0.5; }

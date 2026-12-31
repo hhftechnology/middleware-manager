@@ -28,8 +28,9 @@ import {
  * its steppers are a stacked column flush at the trailing edge — a different
  * drawing, so none of its parts carry over.)
  *
- * The inner radius matches the box's own `rounded-md` so a hovered cell's wash
- * follows the corner instead of squaring it off.
+ * The cell's outer corners are `rounded-l-input` / `rounded-r-input`, the box's
+ * own `rounded-input`, so a hovered cell's wash follows the corner instead of
+ * squaring it off.
  */
 const stepper = tv({
   base: [
@@ -143,8 +144,10 @@ export interface NumberInputProps
  * icon-only form.
  *
  * **Formatting is `format` and `locale`, straight through to Base UI.** The
- * primitive already shows the formatted value at rest and the raw number on
- * focus, and exposes the formatted one through `aria-valuetext`. Astryx models
+ * primitive writes the formatted value into the input's text and normalizes it
+ * on blur; focus only moves the caret. The input is `type="text"` with
+ * `aria-roledescription="Number field"` and no `aria-valuetext`, so a screen
+ * reader reads that formatted text itself. Astryx models
  * this as a `formatValue` callback; `Intl.NumberFormatOptions` is the same idea
  * with a shared vocabulary, so there is nothing to write.
  *

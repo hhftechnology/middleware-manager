@@ -208,7 +208,7 @@ export function DataSourceBlock({
                   />
                 </Field>
               ) : null}
-              <Form.Actions>
+              <Form.Actions className="flex-wrap">
                 <Button
                   type="button"
                   appearance="secondary"

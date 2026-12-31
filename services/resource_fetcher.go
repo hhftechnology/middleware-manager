@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"strings"
 
 	"github.com/hhftechnology/middleware-manager/models"
@@ -23,6 +24,27 @@ func NewResourceFetcher(config models.DataSourceConfig) (ResourceFetcher, error)
 	default:
 		return nil, fmt.Errorf("unknown data source type: %s", config.Type)
 	}
+}
+
+var (
+	hostMatcher = regexp.MustCompile(`(?i)\bHost\(([^)]*)\)`)
+	hostValue   = regexp.MustCompile("[`\"]([^`\"]+)[`\"]")
+)
+
+// hostsFromRule returns every host a rule names, in lower case. Traefik
+// chooses TLS options for each of them, so a check on one host must not stop
+// at the first.
+func hostsFromRule(rule string) []string {
+	var hosts []string
+	for _, matcher := range hostMatcher.FindAllStringSubmatch(rule, -1) {
+		for _, value := range hostValue.FindAllStringSubmatch(matcher[1], -1) {
+			hosts = append(hosts, strings.ToLower(value[1]))
+		}
+	}
+	if host := extractHostFromRule(rule); len(hosts) == 0 && host != "" {
+		hosts = append(hosts, strings.ToLower(host))
+	}
+	return hosts
 }
 
 // Helper function to extract host from a Traefik rule

@@ -9,7 +9,7 @@ export function JsonView({ value, label }: { value: unknown; label: string }) {
     <section
       aria-label={label}
       tabIndex={0}
-      className="max-h-96 overflow-auto rounded-md border border-surface-border bg-surface-background-subtle p-3"
+      className="max-h-96 overflow-auto rounded-container-inner border border-surface-border bg-surface-background-subtle p-3"
     >
       <pre className="font-mono text-sm text-content-primary">{formatJson(value)}</pre>
     </section>

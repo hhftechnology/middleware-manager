@@ -111,3 +111,42 @@ func TestGatewayMTLSRefusals(t *testing.T) {
 	testutil.MustExec(t, db, "ALTER TABLE resources RENAME TO gone")
 	put("17", `{"mtls_enabled":false}`, http.StatusInternalServerError)
 }
+
+func TestGatewayMTLSTurnOff(t *testing.T) {
+	db := seedGateway(t)
+	h := NewConfigHandler(db.DB)
+	put := func(body string, status int) gatewayChange {
+		t.Helper()
+		rec := call(t, h.UpdateGatewayMTLS, http.MethodPut, "/api/browser-gateways/17/mtls", body, params("gatewayId", "17"))
+		if rec.Code != status {
+			t.Fatalf("%s: status %d, want %d: %s", body, rec.Code, status, rec.Body)
+		}
+		var answer gatewayChange
+		_ = json.Unmarshal(rec.Body.Bytes(), &answer)
+		return answer
+	}
+	testutil.MustExec(t, db, "UPDATE mtls_config SET enabled=1")
+	put(`{"mtls_enabled":true}`, http.StatusOK)
+
+	// Hardening left on beside mutual TLS is cleared, though mutual TLS stays as it was.
+	testutil.MustExec(t, db, "UPDATE resources SET tls_hardening_enabled=1 WHERE id='gw-ui'")
+	again := put(`{"mtls_enabled":true}`, http.StatusOK)
+	if len(again.Changed) != 1 || again.Changed[0].ResourceID != "gw-ui" || resourceColumn(t, db, "gw-ui", "tls_hardening_enabled") != "0" {
+		t.Errorf("leftover hardening: %+v", again)
+	}
+
+	put(`{"mtls_enabled":`, http.StatusBadRequest)
+	// A paused global switch must not trap a gateway in mutual TLS, and a
+	// router that is away must not come back with it.
+	testutil.MustExec(t, db, "UPDATE mtls_config SET enabled=0")
+	testutil.MustExec(t, db, "UPDATE resources SET mtls_enabled=1 WHERE id='gw-old'")
+	put(`{"mtls_enabled":false}`, http.StatusOK)
+	for _, id := range []string{"gw-ui", "gw-assets", "gw-ssh", "gw-old"} {
+		if resourceColumn(t, db, id, "mtls_enabled") != "0" {
+			t.Errorf("%s still has mutual TLS", id)
+		}
+	}
+
+	testutil.MustExec(t, db, "UPDATE resources SET status='disabled'")
+	put(`{"mtls_enabled":false}`, http.StatusNotFound)
+}

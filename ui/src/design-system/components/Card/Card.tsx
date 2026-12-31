@@ -13,8 +13,9 @@ import { card, type CardEmphasis, type CardPadding } from './styles'
  * compound part here, because there is none in the file.
  *
  * **This is not a headerless `ContentBlock`, and the roadmap entry that asked
- * the question is answered by the geometry.** A card is `rounded-md` (8px) with
- * 12px of padding; a block is `rounded-lg` (12px) with 16. They are drawn to
+ * the question is answered by the geometry.** A card is `rounded-container-inner`
+ * (8px at the default radius) with 12px of padding; a block is
+ * `rounded-container-outer` (12px) with 16. They are drawn to
  * nest — the compositions at `40004220:13045` put four of these inside one
  * block as a KPI row — and an 8px corner inside a 12px one is the right way
  * round.

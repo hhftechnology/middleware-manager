@@ -3,8 +3,7 @@ import { Plus } from 'lucide-react'
 import { Link as RouterLink, useLinkClickHandler } from 'react-router'
 
 import { Breadcrumbs } from '@/design-system/components/Breadcrumbs'
-import { buttonStyles } from '@/design-system/components/Button'
-import { Icon } from '@/design-system/components/Icon'
+import { Button } from '@/design-system/components/Button'
 import { Link, type LinkSize } from '@/design-system/components/Link'
 
 /** A crumb that moves within the app instead of reloading the page. */
@@ -33,9 +32,8 @@ export function AppLink({ to, size, children }: { to: string; size?: LinkSize; c
  */
 export function NewLink({ to, children }: { to: string; children: ReactNode }) {
   return (
-    <RouterLink to={to} className={buttonStyles({ appearance: 'secondary', size: 'default' })}>
-      <Icon icon={Plus} size="base" />
+    <Button appearance="secondary" startIcon={Plus} render={<RouterLink to={to} />}>
       {children}
-    </RouterLink>
+    </Button>
   )
 }

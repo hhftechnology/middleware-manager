@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, it } from 'vitest'
 
@@ -45,4 +45,28 @@ it('keeps manual cleanup paths visible after the authority goes away, without of
   await user.click(screen.getByRole('button', { name: 'Dismiss manual cleanup warning' }))
   expect(screen.queryByRole('list', { name: 'Folders requiring manual cleanup' })).not.toBeInTheDocument()
   expect(server.writes()).toEqual([{ method: 'DELETE', path: '/api/mtls/ca', body: undefined }])
+})
+
+it('keeps the authority and the open dialog, with the reason, when deleting it is refused', async () => {
+  const reason = 'Resources still have mutual TLS enabled. Check active and disabled resources.'
+  fakeServer({ 'DELETE /api/mtls/ca': { status: 409, body: { message: reason } } })
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <Toast.Provider>
+        <CertificateAuthority
+          config={{ enabled: true, ca_subject: 'CN=Home Lab CA', certs_base_path: '/certs', has_ca: true, client_count: 0, ca_expiry: null }}
+        />
+      </Toast.Provider>
+    </QueryClientProvider>,
+  )
+  const user = userEvent.setup()
+  await user.click(screen.getByRole('button', { name: 'Delete certificate authority' }))
+  const dialog = await screen.findByRole('alertdialog', { name: 'Delete the certificate authority?' })
+  // Yads starts a dialog that cannot be undone on its safe choice.
+  await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Cancel' })).toHaveFocus())
+  await user.click(within(dialog).getByRole('button', { name: 'Delete certificate authority' }))
+  expect(await within(dialog).findByText(reason)).toBeInTheDocument()
+  expect(dialog).toBeVisible()
+  await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+  expect(screen.getByText(/CN=Home Lab CA/)).toBeInTheDocument()
 })

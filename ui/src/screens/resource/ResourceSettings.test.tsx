@@ -257,6 +257,34 @@ describe('Resource security', () => {
     ])
   })
 
+  it('says what to change in Traefik when mutual TLS is refused, and stays off', async () => {
+    const message = 'router b@file shares app1.example.test and must also use mm-mtls-verify@http with its own mTLS middleware first'
+    const { user } = renderApp(PATH, {
+      ...readyMTLS,
+      'PUT /api/resources/app1-router/config/mtls': { status: 409, body: { message } },
+    })
+    await user.click(await screen.findByRole('button', { name: 'Turn on Mutual TLS' }))
+    expect(await screen.findByText(message)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Turn on Mutual TLS' })).toBeEnabled()
+    expect(screen.queryByText('Mutual TLS turned on')).not.toBeInTheDocument()
+  })
+
+  it('keeps what was typed when the server refuses the certificate rules', async () => {
+    const rules = '[{"type":"ipRange","ranges":["10.0.0.0/99"]}]'
+    const { user } = renderApp(PATH, {
+      ...readyMTLS,
+      'GET /api/resources/app1-router': { body: makeResource({ mtls_enabled: true }) },
+      'PUT /api/resources/app1-router/config/mtlswhitelist': { status: 400, body: { message: '10.0.0.0/99 is not a network.' } },
+    })
+    const form = await screen.findByRole('form', { name: 'Certificate rules' })
+    await user.click(within(form).getByRole('textbox', { name: 'Rules' }))
+    await user.paste(rules)
+    await user.click(within(form).getByRole('button', { name: 'Save rules' }))
+    expect(await screen.findByText('10.0.0.0/99 is not a network.')).toBeInTheDocument()
+    expect(within(form).getByRole('textbox', { name: 'Rules' })).toHaveValue(rules)
+    expect(screen.queryByText('Certificate rules saved')).not.toBeInTheDocument()
+  })
+
   it('turns mutual TLS off for a resource that has it', async () => {
     const { user, server } = renderApp(PATH, {
       'GET /api/resources/app1-router': { body: makeResource({ mtls_enabled: true }) },

@@ -101,7 +101,7 @@ type DividerVariants = VariantProps<typeof divider>
 export interface DividerProps extends Omit<ComponentPropsWithRef<'div'>, 'children'> {
   /** Maps to the Figma `Orientation` property. Passed through to Base UI. */
   orientation?: 'horizontal' | 'vertical'
-  /** Maps to the Figma `Style` property. Dashed is 4px on, 4px off. */
+  /** Maps to the Figma `Line Style` property. Dashed is 4px on, 4px off. */
   lineStyle?: DividerVariants['lineStyle']
   /** Visual weight. `emphasized` swaps Surface/Border for Surface/Border/Emphasized. */
   emphasis?: DividerVariants['emphasis']

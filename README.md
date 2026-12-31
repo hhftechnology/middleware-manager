@@ -881,7 +881,7 @@ make test-ui    # interface unit tests
 make e2e        # browser tests against the real binary
 ```
 
-The interface is React with TypeScript, built with Vite and pnpm on a vendored copy of the YADS design system in `ui/src/design-system`. Styling uses the design system's semantic tokens only; `pnpm run check:ui` fails on inline styles and raw colours.
+The interface is React with TypeScript, built with Vite and pnpm on a vendored copy of the YADS design system in `ui/src/design-system`. Styling uses the design system's semantic tokens only; `pnpm run check:ui` fails on inline styles, raw colours, raw elements and wording the design system rules out, and on any vendored file that differs from `YADS-MANIFEST.json`, which pins the upstream commit and records each patch with its reason.
 
 ## Get help and get involved
 

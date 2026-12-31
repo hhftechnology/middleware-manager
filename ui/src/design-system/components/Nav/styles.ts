@@ -42,7 +42,6 @@ export const navItem = tv({
     // Not `focusRingUnhovered`: a nav item is a real tab stop, not a row that
     // takes focus because you pointed at it. The menu rule does not apply.
     ...focusRing,
-    'data-disabled:pointer-events-none data-disabled:opacity-40',
   ],
 
   variants: {
@@ -70,12 +69,22 @@ export const navItem = tv({
       true: 'w-10 justify-center',
       false: '',
     },
+    /**
+     * A flat 40%, as everywhere. A variant rather than a `disabled:` modifier,
+     * because a disabled link is a `<span>` with no native attribute to match:
+     * ClickableCard's shape, for its reason.
+     */
+    disabled: {
+      true: 'pointer-events-none opacity-40',
+      false: '',
+    },
   },
 
   defaultVariants: {
     size: 'default',
     selected: false,
     iconOnly: false,
+    disabled: false,
   },
 })
 
@@ -134,8 +143,8 @@ export const navSurface = tv({
  * the bottom edge — and the sheet's own surface goes over it. The same
  * primitive, so the same recipe, which is the sharing rule ContextMenu and
  * Autocomplete follow; before 2026-09-19 this was its own recipe on Dialog's
- * parts, fading in because a slide on a Dialog never read right. See the
- * upstream Nav notes.
+ * parts, fading in because a slide on a Dialog never read right. See
+ * `CLAUDE.md`.
  */
 export const navSheet = () =>
   cn(
@@ -151,7 +160,7 @@ export const navSheet = () =>
     // surface at all — but the sheet opens over content, so an alpha-0 value
     // there would show the page straight through these rows. That mode was
     // transparent until 2026-09-02 and was made solid for this component. See
-    // the upstream Nav notes; do not turn it back.
+    // `CLAUDE.md`; do not turn it back.
     'bg-nav-background text-nav-content-primary after:bg-nav-background',
     // Figma binds no stroke on the popover; Drawer's bottom sheet has one.
     'border-t-0',

@@ -67,14 +67,16 @@ func (cp *ConfigProxy) holdUnprotectedGateways(config *ProxiedTraefikConfig, sta
 		r := covered[name]
 		group, _ := models.ClassifyRouter(r.SourceType, r.PangolinRouterID)
 		members[group.Key] = append(members[group.Key], name)
-		host, option, problem := cp.gatewayRouterTLS(config, state, name, r)
+		served, option, problem := cp.gatewayRouterTLS(config, state, name, r)
 		if problem != "" && problems[group.Key] == "" {
 			problems[group.Key] = problem
 		}
 		if hosts[group.Key] == nil {
 			hosts[group.Key] = map[string]string{}
 		}
-		hosts[group.Key][host] = option
+		for _, host := range served {
+			hosts[group.Key][host] = option
+		}
 	}
 	for _, name := range sortedKeys(config.HTTP.Routers) {
 		router, _ := config.HTTP.Routers[name].(map[string]any)
@@ -82,13 +84,14 @@ func (cp *ConfigProxy) holdUnprotectedGateways(config *ProxiedTraefikConfig, sta
 			continue // The redirect to HTTPS.
 		}
 		rule, _ := router["rule"].(string)
-		host := strings.ToLower(extractHostFromRule(rule))
 		tls, _ := router["tls"].(map[string]any)
 		option, _ := state.effectiveTLSOption(tls)
 		for key, wanted := range hosts {
-			want, same := wanted[host]
-			if same && problems[key] == "" && (tls == nil || option != want) {
-				problems[key] = fmt.Sprintf("router %s serves the same host with other TLS options", name)
+			for _, host := range hostsFromRule(rule) {
+				want, same := wanted[host]
+				if same && problems[key] == "" && (tls == nil || option != want) {
+					problems[key] = fmt.Sprintf("router %s serves the same host with other TLS options", name)
+				}
 			}
 		}
 	}
@@ -107,24 +110,24 @@ func (cp *ConfigProxy) holdUnprotectedGateways(config *ProxiedTraefikConfig, sta
 	}
 }
 
-// gatewayRouterTLS returns the host and the TLS option a gateway's router is
+// gatewayRouterTLS returns the hosts and the TLS option a gateway's router is
 // served with, and what keeps mutual TLS off it, if anything does.
-func (cp *ConfigProxy) gatewayRouterTLS(config *ProxiedTraefikConfig, state *mergeState, name string, r *resourceData) (host, option, problem string) {
+func (cp *ConfigProxy) gatewayRouterTLS(config *ProxiedTraefikConfig, state *mergeState, name string, r *resourceData) (hosts []string, option, problem string) {
 	router, _ := config.HTTP.Routers[name].(map[string]any)
 	rule, _ := router["rule"].(string)
-	host = strings.ToLower(extractHostFromRule(rule))
+	hosts = hostsFromRule(rule)
 	tls, _ := router["tls"].(map[string]any)
-	if host == "" || tls == nil {
-		return host, "", fmt.Sprintf("router %s has no host or does not use TLS", name)
+	if len(hosts) == 0 || tls == nil {
+		return hosts, "", fmt.Sprintf("router %s has no host or does not use TLS", name)
 	}
 	option, upstream := state.effectiveTLSOption(tls)
 	if upstream && state.upstreamClientAuth(config, option) {
-		return host, option, ""
+		return hosts, option, ""
 	}
 	chain := cp.getRouterMiddlewares(router)
 	guard := resourceMTLSName(r.ID)
 	if option != mtlsVerifyOption || len(chain) == 0 || chain[0] != guard || !state.isOurs(guard) {
-		return host, option, fmt.Sprintf("router %s uses the TLS option %q", name, option)
+		return hosts, option, fmt.Sprintf("router %s uses the TLS option %q", name, option)
 	}
-	return host, option, ""
+	return hosts, option, ""
 }

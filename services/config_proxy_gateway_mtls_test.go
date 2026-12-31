@@ -78,7 +78,7 @@ func TestGatewayMTLSHostConsistency(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, mode := range []string{"native", "mixed", "unknown", "unrelated", "missing-tls"} {
+	for _, mode := range []string{"native", "mixed", "unknown", "unrelated", "second-host", "own-second-host", "missing-tls"} {
 		t.Run(mode, func(t *testing.T) {
 			cfg, err := cp.decodePangolinConfig(raw)
 			if err != nil {
@@ -100,6 +100,13 @@ func TestGatewayMTLSHostConsistency(t *testing.T) {
 			}
 			if mode == "unrelated" {
 				routers["unrelated"] = map[string]any{"rule": "Host(\x60gw17.lab.test\x60)", "tls": map[string]any{}}
+			}
+			if mode == "second-host" { // Traefik reads every host of a rule, not only the first.
+				routers["unrelated"] = map[string]any{"rule": "Host(\x60other.lab.test\x60) || Host(\x60GW17.lab.test\x60)", "tls": map[string]any{}}
+			}
+			if mode == "own-second-host" {
+				routers["bg-r17-ui-router"].(map[string]any)["rule"] = "Host(\x60gw17.lab.test\x60) || Host(\x60alias.lab.test\x60)"
+				routers["unrelated"] = map[string]any{"rule": "Host(\x60alias.lab.test\x60)", "tls": map[string]any{}}
 			}
 			others := len(routers) - 3
 			warnings, _, err := cp.mergeMiddlewareManagerConfig(cfg, nil)
@@ -131,5 +138,48 @@ func TestGatewayMTLSHostConsistency(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The watcher spreads mutual TLS to every role of one gateway and to
+// nothing else, and never turns back on what was turned off.
+func TestGatewayMTLSWatcherSync(t *testing.T) {
+	db := newTestDB(t)
+	_, resources := pangolinFixture(t, "pangolin-1.28.3-20-resources.json")
+	rw := ResourceWatcher{db: db, fetcher: resources}
+	sync := func() {
+		t.Helper()
+		if err := rw.checkResources(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	count := func(where string) (n int) {
+		t.Helper()
+		if err := db.QueryRow("SELECT COUNT(*) FROM resources WHERE " + where).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	sync()
+	if n := count("mtls_enabled=1"); n != 0 {
+		t.Fatalf("%d routers protected before anyone asked", n)
+	}
+	mustExec(t, db.DB, `UPDATE resources SET tls_hardening_enabled=1 WHERE pangolin_router_id LIKE 'bg-r17-%'`)
+	mustExec(t, db.DB, `UPDATE resources SET mtls_enabled=1, tls_hardening_enabled=0 WHERE pangolin_router_id='bg-r17-ui-router-auth'`)
+	mustExec(t, db.DB, `INSERT INTO resources (id,pangolin_router_id,source_type,status,host,service_id,org_id,site_id) VALUES
+		('far','bg-r170-ui-router-auth','pangolin','active','gw170.lab.test','s','o','s'),
+		('plain','17-ssh-router-auth','pangolin','active','app17.lab.test','s','o','s'),
+		('origin','bg-r17-rdp-router-auth','traefik','active','gw17.lab.test','s','o','s')`)
+	sync()
+	if n := count("pangolin_router_id IN ('bg-r17-ui-router-auth','bg-r17-assets-router-auth','bg-r17-ssh-router-auth') AND mtls_enabled=1 AND tls_hardening_enabled=0"); n != 3 {
+		t.Errorf("%d of gateway 17's 3 routers are protected without separate hardening", n)
+	}
+	if n := count("mtls_enabled=1"); n != 3 {
+		t.Errorf("%d routers protected in all, want only gateway 17's 3", n)
+	}
+	mustExec(t, db.DB, "UPDATE resources SET mtls_enabled=0")
+	sync()
+	if n := count("mtls_enabled=1"); n != 0 {
+		t.Errorf("%d routers got mutual TLS back after it was turned off", n)
 	}
 }

@@ -27,6 +27,16 @@ func originGuarded(router map[string]interface{}, id string) bool {
 	return id != "" && len(chain) > 0 && chain[0] == resourceMTLSName(id)+"@http"
 }
 
+// guardedByAny reports whether a chain starts with some resource's own mTLS
+// middleware. Without it the shared option lets a missing certificate pass.
+func guardedByAny(chain []interface{}) bool {
+	if len(chain) == 0 {
+		return false
+	}
+	first, _ := chain[0].(string)
+	return strings.HasSuffix(first, "-mtlsauth@http")
+}
+
 // Traefik can disable a copied router independently of the original. The
 // shared option requests a certificate but permits a missing one, so only
 // publish it when every original using it has its own policy as the guard.
@@ -67,6 +77,13 @@ func CheckStandaloneMTLS(ctx context.Context, ds models.DataSourceConfig, id, ro
 		return fmt.Errorf("cannot verify the original routers, check the Traefik API connection")
 	}
 	guard := resourceMTLSName(id) + "@http"
+	hosts := []string{strings.ToLower(host)}
+	for _, router := range routers {
+		name, _ := router["name"].(string)
+		if rule, _ := router["rule"].(string); util.NormalizeID(name) == routerID {
+			hosts = append(hosts, hostsFromRule(rule)...)
+		}
+	}
 	matches := 0
 	for _, router := range routers {
 		name, _ := router["name"].(string)
@@ -96,8 +113,15 @@ func CheckStandaloneMTLS(ctx context.Context, ds models.DataSourceConfig, id, ro
 			if host == "" || !strings.EqualFold(extractHostFromRule(rule), host) || option != standaloneMTLSOption || !originGuarded(router, id) {
 				return fmt.Errorf("on original router %s for %s, set tls.options to %s and put %s first in middlewares before enabling mutual TLS", name, host, standaloneMTLSOption, guard)
 			}
-		} else if router["tls"] != nil && strings.EqualFold(extractHostFromRule(rule), host) && option != standaloneMTLSOption {
-			return fmt.Errorf("router %s shares %s and must also use %s with its own mTLS middleware", name, host, standaloneMTLSOption)
+			continue
+		}
+		if router["tls"] == nil || (option == standaloneMTLSOption && guardedByAny(chain)) {
+			continue
+		}
+		for _, shared := range hostsFromRule(rule) {
+			if slices.Contains(hosts, shared) {
+				return fmt.Errorf("router %s shares %s and must also use %s with its own mTLS middleware first", name, shared, standaloneMTLSOption)
+			}
 		}
 	}
 	if enable && matches != 1 {

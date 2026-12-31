@@ -31,6 +31,7 @@ test.afterEach(async ({ page }) => {
     const body = setting === 'mtls' ? { mtls_enabled: false } : { enabled: false }
     await send(page, 'PUT', `/api/resources/${app}/config/${setting}`, body)
   }
+  await send(page, 'PUT', '/api/browser-gateways/9/mtls', { mtls_enabled: false })
   await send(page, 'PUT', '/api/security/post-quantum-only/disable')
   await send(page, 'PUT', '/api/security/secure-headers/disable')
   await send(page, 'PUT', `/api/resources/${app}/config/mtlswhitelist`, {})
@@ -258,4 +259,49 @@ test('set up mutual TLS: authority, client certificate, default rules, a resourc
   await page.getByRole('alertdialog', { name: 'Delete Laptop?' }).getByRole('button', { name: 'Delete certificate', exact: true }).click()
   await confirmed(page, 'Laptop deleted')
   await expect(page.getByText('No client certificates yet. Make one for each person or device.')).toBeVisible()
+})
+
+/** The three routers the fake Pangolin serves for browser gateway 9. */
+const GATEWAY = { host: 'ssh.example.com', routers: ['bg-r9-ui-router', 'bg-r9-assets-router', 'bg-r9-ssh-router'] }
+
+/** Each gateway router's TLS option and whether its own policy runs first, as Traefik is handed them. */
+async function gatewayAsServed(page: Parameters<typeof traefikConfig>[0]) {
+  const { routers } = (await traefikConfig(page)).http
+  return GATEWAY.routers.map((name) => {
+    const { tls, middlewares } = routers[name] as { tls?: { options?: string }; middlewares?: string[] }
+    return { name, option: tls?.options, guarded: middlewares?.[0]?.endsWith('-mtlsauth') ?? false }
+  })
+}
+
+test('mutual TLS covers every router of a gateway, holds the authority in place, and comes off again', async ({ page }) => {
+  await send(page, 'PUT', '/api/mtls/config/path', { certs_base_path: CERTS_FOLDER })
+  await send(page, 'POST', '/api/mtls/ca', { common_name: 'Gateway CA', organization: '', country: 'IN', validity_days: 30 })
+  await send(page, 'PUT', '/api/mtls/enable')
+
+  const id = await resourceId(page, GATEWAY.host)
+  await open(page, `/resources/${id}/security`, GATEWAY.host)
+  await page.getByRole('button', { name: 'Turn on Gateway mutual TLS' }).click()
+  await confirmed(page, 'Gateway mutual TLS turned on')
+  await expect
+    .poll(() => gatewayAsServed(page))
+    .toEqual(GATEWAY.routers.map((name) => ({ name, option: 'mm-mtls-verify', guarded: true })))
+  await checkScreen(page)
+
+  // The authority these routers trust cannot be taken from under them.
+  await open(page, '/security/mtls', 'Security')
+  expectRefusal(page, 409, /\/api\/mtls\/ca$/)
+  await page.getByRole('button', { name: 'Delete certificate authority', exact: true }).click()
+  const dialog = page.getByRole('alertdialog', { name: 'Delete the certificate authority?' })
+  await expect(dialog.getByRole('button', { name: 'Cancel' })).toBeFocused()
+  await dialog.getByRole('button', { name: 'Delete certificate authority', exact: true }).click()
+  await expect(dialog.getByText(/Resources still have mutual TLS enabled/)).toBeVisible()
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(page.getByText(/CN=Gateway CA/)).toBeVisible()
+
+  await open(page, `/resources/${id}/security`, GATEWAY.host)
+  await page.getByRole('button', { name: 'Turn off Gateway mutual TLS' }).click()
+  await confirmed(page, 'Gateway mutual TLS turned off')
+  await expect
+    .poll(() => gatewayAsServed(page))
+    .toEqual(GATEWAY.routers.map((name) => ({ name, option: undefined, guarded: false })))
 })

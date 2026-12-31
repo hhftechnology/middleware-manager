@@ -68,7 +68,7 @@ function InstalledCard({ plugin, entry }: { plugin: Plugin; entry: CataloguePlug
           <PluginLogo />
           <div className="flex min-w-0 flex-1 flex-col">
             <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-              <Heading level={3} size="base" truncate>
+              <Heading level={2} size="base" truncate>
                 {plugin.name}
               </Heading>
               <Text size="sm" color="subtle" mono>

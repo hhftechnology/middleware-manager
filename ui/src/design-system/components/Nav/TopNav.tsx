@@ -1,8 +1,8 @@
-import { useContext, useMemo } from 'react'
+import { useMemo } from 'react'
 import type { ComponentPropsWithRef, ReactNode } from 'react'
 
 import { cn } from '../../lib/cn'
-import { AppShellContext } from '../AppShell/context'
+import { useNavShell } from '../AppShell/context'
 import { NavContext, type NavContextValue } from './context'
 import { navSurface } from './styles'
 
@@ -75,9 +75,9 @@ export function TopNav({
   className,
   ...props
 }: TopNavProps) {
-  const shell = useContext(AppShellContext)
+  const shell = useNavShell()
   // Same as SideNav: the shell states what the bar sits in, the bar reads it.
-  const floating = floatingProp ?? (shell ? shell.mode === 'floating' && shell.frame : false)
+  const floating = floatingProp ?? (shell ? shell.page === 'floating' && shell.frame : false)
   // Square corners against the window edge. Only the shell can say it.
   const docked = shell ? !shell.frame : false
   const ctx = useMemo<NavContextValue>(

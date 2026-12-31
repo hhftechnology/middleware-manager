@@ -1,4 +1,9 @@
-import { useRef, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react'
+import {
+  useRef,
+  type ComponentPropsWithRef,
+  type KeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react'
 import { tv } from 'tailwind-variants'
 
 import { cn } from '../../lib/cn'
@@ -42,7 +47,7 @@ import { focusRing } from '../../lib/focus'
  * A keystroke is one resize, complete in itself; a drag is a stream of them,
  * and a caller whose size is on a CSS transition needs to know when the stream
  * starts and stops so it can switch the transition off for its length — a
- * 400ms ease trailing the pointer reads as a broken handle.
+ * 410ms ease trailing the pointer reads as a broken handle.
  *
  * **The pill follows the pointer along the strip**, as the prototype's does:
  * hovering a 160px-tall handle near its top puts the pill near the top, and
@@ -102,7 +107,33 @@ const PILL_REACH = 20
 
 export type ResizeHandleOrientation = 'vertical' | 'horizontal'
 
-export interface ResizeHandleProps {
+/**
+ * What the handle owns, and so a caller can't override: the separator's role,
+ * name and value attributes, its tab stop and its pointer and key handlers.
+ * Everything else a `<span>` takes (`id`, `data-*`, `aria-describedby`, `ref`)
+ * passes through.
+ */
+type OwnedSpanProps =
+  | 'children'
+  | 'role'
+  | 'tabIndex'
+  | 'aria-orientation'
+  | 'aria-label'
+  | 'aria-valuenow'
+  | 'aria-valuemin'
+  | 'aria-valuemax'
+  | 'aria-valuetext'
+  | 'onPointerDown'
+  | 'onPointerEnter'
+  | 'onPointerMove'
+  | 'onPointerLeave'
+  | 'onPointerUp'
+  | 'onPointerCancel'
+  | 'onKeyDown'
+  // Redeclared below: the DOM's `onResize` is a media event.
+  | 'onResize'
+
+export interface ResizeHandleProps extends Omit<ComponentPropsWithRef<'span'>, OwnedSpanProps> {
   /** What this resizes, as the accessible name: "Resize Revenue", "Resize Row 1 height". */
   label: string
   /** `vertical` sits between two blocks and changes a width; `horizontal` sits under a row and changes a height. */
@@ -159,6 +190,7 @@ export function ResizeHandle({
   onResizeEnd,
   sized = 'before',
   className,
+  ...props
 }: ResizeHandleProps) {
   const start = useRef<{ at: number; value: number; unit: number } | null>(null)
   const vertical = orientation === 'vertical'
@@ -261,6 +293,7 @@ export function ResizeHandle({
 
   return (
     <span
+      {...props}
       role="separator"
       // The line's orientation, which is what ARIA asks for.
       aria-orientation={orientation}

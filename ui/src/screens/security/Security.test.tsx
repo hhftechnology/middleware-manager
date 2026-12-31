@@ -444,6 +444,26 @@ describe('Security: mutual TLS', () => {
     expect(server.writes()).toEqual([])
   })
 
+  // The most seconds Go's duration holds, and 0, which means never.
+  it.each([
+    ['0', 'Default rules saved', [0]],
+    ['9223372036', 'Default rules saved', [9223372036]],
+    ['9223372037', 'Enter a whole number of seconds from 0 to 9223372036.', []],
+    ['1.5', 'Enter a whole number of seconds from 0 to 9223372036.', []],
+  ])('answers a default refresh of %s seconds with: %s', async (typed, answer, saved) => {
+    const { user, server } = renderApp(PATH, {
+      'GET /api/mtls/config': { body: withCA },
+      'PUT /api/mtls/middleware/config': { body: {} },
+    })
+    const form = await screen.findByRole('form', { name: 'Default certificate rules' })
+    const refresh = within(form).getByLabelText('Refresh external data every, in seconds')
+    await user.clear(refresh)
+    await user.type(refresh, typed)
+    await user.click(within(form).getByRole('button', { name: 'Save default rules' }))
+    expect(await screen.findByText(answer)).toBeInTheDocument()
+    expect(server.writes().map((write) => (write.body as { refresh_interval: number }).refresh_interval)).toEqual(saved)
+  })
+
   it('saves the default rules and names a bad line first', async () => {
     const { user, server } = renderApp(PATH, {
       'GET /api/mtls/config': { body: withCA },

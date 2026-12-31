@@ -106,3 +106,20 @@ export const focusRingFromParent = [
   '[:focus-visible>&]:ring-2 [:focus-visible>&]:ring-focus-focus-outer-border',
   '[:focus-visible>&]:ring-offset-2 [:focus-visible>&]:ring-offset-focus-focus-inner-border',
 ]
+
+/**
+ * The ring on a chart's plot — Recharts' `<svg>`, which takes focus through its
+ * `accessibilityLayer` and carries no class of ours — set from the element that
+ * holds it (`ChartContainer`'s `role="img"` box).
+ *
+ * The ring still lands on the focused element itself, the library's one rule;
+ * only the selector reaches down to it. A box-shadow paints on an outer `<svg>`
+ * like any box (measured on the doc site), so this is `focusRing` exactly, with
+ * Chrome's default outline taken off the surface as `focusRing` takes it off
+ * its own element. Before this, a focused plot showed the browser's outline.
+ */
+export const focusRingOnPlot = [
+  '[&_.recharts-surface]:outline-none',
+  '[&_.recharts-surface:focus-visible]:ring-2 [&_.recharts-surface:focus-visible]:ring-focus-focus-outer-border',
+  '[&_.recharts-surface:focus-visible]:ring-offset-2 [&_.recharts-surface:focus-visible]:ring-offset-focus-focus-inner-border',
+]

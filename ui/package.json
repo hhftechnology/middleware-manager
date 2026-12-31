@@ -18,7 +18,7 @@
     "test:e2e:ui": "playwright test --ui",
     "audit:high": "pnpm audit --audit-level=high",
     "check:ui": "node scripts/check-ui.mjs",
-    "test:rules": "node --test scripts/ui-rules.test.mjs"
+    "test:rules": "node --test scripts/ui-rules.test.mjs scripts/yads-verify.test.mjs"
   },
   "dependencies": {
     "@base-ui/react": "^1.7.0",

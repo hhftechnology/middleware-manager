@@ -9,6 +9,7 @@ import { ChangeError } from '@/components/ChangeError'
 import { AppLink } from '@/components/RouterLinks'
 import { ToggleRow } from '@/components/ToggleRow'
 import { Banner } from '@/design-system/components/Banner'
+import { Code } from '@/design-system/components/Code'
 import { ContentBlock } from '@/design-system/components/ContentBlock'
 import { Divider } from '@/design-system/components/Divider'
 import { GATEWAY_KIND, gatewayIdOf } from '@/lib/resourceGroups'
@@ -143,8 +144,10 @@ export function SecurityTab({ resource }: { resource: Resource }) {
                 description={
                   resource.source_type === 'traefik' ? (
                     <span className="wrap-anywhere">
-                      Before enabling, set tls.options to mm-mtls-verify@http on the original router and add{' '}
-                      {resource.id}-mtlsauth@http as its first middleware. Remove both references there before disabling.
+                      Before enabling, set <Code color="secondary">tls.options</Code> to{' '}
+                      <Code color="secondary">mm-mtls-verify@http</Code> on the original router and add{' '}
+                      <Code color="secondary">{`${resource.id}-mtlsauth@http`}</Code> as its first middleware. Remove both
+                      references there before disabling.
                     </span>
                   ) : 'Visitors must show a client certificate signed by your certificate authority.'
                 }

@@ -1,4 +1,4 @@
-import type { ComponentPropsWithRef, ReactNode } from 'react'
+import { Children, type ComponentPropsWithRef, type ReactNode } from 'react'
 import { Form as FormPrimitive } from '@base-ui/react/form'
 import { tv, type VariantProps } from 'tailwind-variants'
 
@@ -58,8 +58,9 @@ const formRow = tv({
 /**
  * The button row. `end` is the shape twelve story files had hand-rolled as
  * `flex justify-end gap-2`. `stretch` is the sign-in shape: every button full
- * width, and `flex-col-reverse` so the *last* child — the primary, as in every
- * other footer — lands on top without the caller reordering its children.
+ * width, and the *last* child — the primary, as in every other footer — on top
+ * without the caller reordering its children. `FormActions` reverses them in
+ * the DOM, so the focus order is the drawn order.
  */
 const formActions = tv({
   base: 'flex gap-2',
@@ -67,7 +68,7 @@ const formActions = tv({
     align: {
       end: 'flex-row justify-end',
       start: 'flex-row justify-start',
-      stretch: 'flex-col-reverse items-stretch',
+      stretch: 'flex-col items-stretch',
     },
   },
   defaultVariants: {
@@ -129,8 +130,17 @@ export interface FormActionsProps extends ComponentPropsWithRef<'div'> {
   children: ReactNode
 }
 
-function FormActions({ align = 'end', className, ...props }: FormActionsProps) {
-  return <div className={cn(formActions({ align }), className)} {...props} />
+function FormActions({ align = 'end', className, children, ...props }: FormActionsProps) {
+  // `stretch` puts the primary (the last child) on top. It reverses the
+  // children in the DOM rather than with `flex-col-reverse`, which only moves
+  // them on screen: Tab would reach Cancel first while Save is drawn first, a
+  // focus order that doesn't follow the reading order (WCAG 2.4.3).
+  const ordered = align === 'stretch' ? Children.toArray(children).reverse() : children
+  return (
+    <div className={cn(formActions({ align }), className)} {...props}>
+      {ordered}
+    </div>
+  )
 }
 
 FormActions.displayName = 'Form.Actions'

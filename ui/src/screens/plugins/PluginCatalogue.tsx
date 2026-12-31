@@ -77,7 +77,7 @@ function CatalogueCard({ plugin, onInstall, pending }: CatalogueCardProps) {
         <div className="flex min-w-0 items-start gap-3">
           <PluginLogo />
           <div className="flex min-w-0 flex-1 flex-col">
-            <Heading level={3} size="base">
+            <Heading level={2} size="base">
               <Link href={`https://plugins.traefik.io/plugins/${plugin.id}/${plugin.name}`} external>
                 {plugin.displayName}
               </Link>

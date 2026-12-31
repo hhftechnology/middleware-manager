@@ -54,6 +54,17 @@ const ARROW = {
   down: ArrowDownRight,
 } as const
 
+/**
+ * The arrow is `aria-hidden` (every Icon is), so the direction is said in
+ * words for a screen reader: "Up 8%", not a bare "8%" that reads the same for
+ * +8 and −8.
+ */
+const SPOKEN = {
+  up: 'Up',
+  flat: 'No change',
+  down: 'Down',
+} as const
+
 const COLOR = {
   good: 'green',
   flat: 'neutral',
@@ -73,6 +84,7 @@ export function TrendBadge({ trend, goodDirection = 'up', format = defaultFormat
 
   return (
     <Badge color={COLOR[sentiment]} startIcon={ARROW[direction]} className={className}>
+      <span className="sr-only">{SPOKEN[direction]} </span>
       {format(trend)}
     </Badge>
   )

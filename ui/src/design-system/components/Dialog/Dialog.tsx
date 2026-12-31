@@ -25,7 +25,8 @@ import { backdrop, body, popup, viewport } from './styles'
  * **Sixth Base UI component that portals**, and the second to carry
  * `role="dialog"` — but the first that is genuinely modal, which changes three
  * things Popover settled the other way. Focus moves *into* the dialog on open
- * rather than staying on the trigger. Everything outside the portal goes inert.
+ * rather than staying on the trigger. Everything outside the portal is hidden
+ * from assistive technology (`aria-hidden`) and the page's scroll is locked.
  * And a Backdrop is required rather than skippable.
  *
  * **What Figma draws, exactly.** 600 wide; padding 12 / 16 / 16 / 16, and the 12

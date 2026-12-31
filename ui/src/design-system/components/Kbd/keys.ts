@@ -40,6 +40,9 @@ export const KEY_MAP: Record<string, KbdKey> = {
   option: { glyph: '⌥', label: 'Alt' },
   opt: { glyph: '⌥', label: 'Alt' },
   shift: { glyph: '⇧', label: 'Shift' },
+  // The literal key, as `splitKeys` hands it over, and a spelled-out alias.
+  '+': { glyph: '+', label: 'Plus' },
+  plus: { glyph: '+', label: 'Plus' },
   enter: { glyph: '↵', label: 'Enter' },
   return: { glyph: '↵', label: 'Enter' },
   backspace: { glyph: '⌫', label: 'Backspace' },
@@ -75,17 +78,45 @@ const MOD: Record<'apple' | 'other', KbdKey> = {
  * shouted at. Empty segments are dropped, which keeps a trailing `+` or a stray
  * double `++` from drawing a blank key.
  */
+/**
+ * Splits a shortcut on `+`, the separator, except where a `+` stands where a
+ * key should: `ctrl++` is Control then Plus, `+` alone is Plus. A plain
+ * `split('+')` turned `ctrl++` into Control and two empty strings, and the
+ * plus key vanished.
+ */
+function splitKeys(keys: string): string[] {
+  const tokens: string[] = []
+  let current = ''
+  // True right after a literal plus, when the next `+` can only be a separator.
+  let afterPlus = false
+  for (const char of keys) {
+    if (char !== '+') {
+      current += char
+      continue
+    }
+    if (current.trim() !== '') {
+      tokens.push(current.trim())
+      current = ''
+      afterPlus = false
+    } else if (afterPlus) {
+      afterPlus = false
+    } else {
+      tokens.push('+')
+      current = ''
+      afterPlus = true
+    }
+  }
+  if (current.trim() !== '') tokens.push(current.trim())
+  return tokens
+}
+
 export function parseKeys(keys: string, isApple: boolean): KbdKey[] {
-  return keys
-    .split('+')
-    .map((token) => token.trim())
-    .filter(Boolean)
-    .map((token) => {
-      const lookup = token.toLowerCase()
-      if (lookup === 'mod') return MOD[isApple ? 'apple' : 'other']
-      const mapped = KEY_MAP[lookup]
-      if (mapped) return mapped
-      const glyph = token.length === 1 ? token.toUpperCase() : token
-      return { glyph, label: glyph }
-    })
+  return splitKeys(keys).map((token) => {
+    const lookup = token.toLowerCase()
+    if (lookup === 'mod') return MOD[isApple ? 'apple' : 'other']
+    const mapped = KEY_MAP[lookup]
+    if (mapped) return mapped
+    const glyph = token.length === 1 ? token.toUpperCase() : token
+    return { glyph, label: glyph }
+  })
 }
