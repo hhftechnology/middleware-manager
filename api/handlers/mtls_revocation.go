@@ -161,6 +161,18 @@ func (h *MTLSHandler) revocationStatus(ctx context.Context) RevocationStatus {
 		return status
 	}
 
+	var missing []string
+	for _, instance := range instances {
+		if strings.TrimSpace(instance.Source.URL) == "" {
+			missing = append(missing, instance.Name)
+		}
+	}
+	if len(missing) > 0 {
+		status.State = services.RevocationUnchecked
+		status.Message = "Revocations could not be confirmed. Set the API URL for these Traefik data sources: " + strings.Join(missing, ", ") + "."
+		return status
+	}
+
 	// Each Traefik loads its plugin build from its own static configuration,
 	// so each is checked against the file it loads.
 	builds := make([]pluginBuild, len(instances))

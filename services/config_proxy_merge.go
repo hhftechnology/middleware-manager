@@ -45,11 +45,13 @@ func (cp *ConfigProxy) mergeMiddlewareManagerConfig(config *ProxiedTraefikConfig
 		return resource.SourceType == string(otherSource)
 	})
 
+	var gatewayRouters map[string]*resourceData
 	if owned == nil {
 		if err := cp.validateProtectedRouterBindings(config.HTTP.Routers, resources); err != nil {
 			return nil, nil, err
 		}
 		resources = append(resources, cp.returningResources(config, state, resources, dormant)...)
+		resources, gatewayRouters = cp.gatewayMTLSResources(config.HTTP.Routers, resources, dormant)
 	}
 
 	// Load global security config
@@ -121,6 +123,18 @@ func (cp *ConfigProxy) mergeMiddlewareManagerConfig(config *ProxiedTraefikConfig
 	// Apply resource-specific overrides (middleware attachments, priorities, headers, mtls, security)
 	if len(resources) > 0 {
 		cp.applyResourceOverrides(config, state, resources, mtlsCfg, securityCfg, owned)
+	}
+	if mtlsCfg != nil && len(gatewayRouters) > 0 {
+		cp.holdUnprotectedGateways(config, state, gatewayRouters)
+	}
+
+	// Never make an unguarded original routable, even through an option
+	// emitted for a different resource. An unresolved option fails closed.
+	if owned != nil && len(config.unsafeOrigins) != 0 {
+		delete(config.TLS.Options, mtlsVerifyOption)
+		for _, warning := range config.unsafeOrigins {
+			state.warn(warning)
+		}
 	}
 
 	// Sanitize mtlswhitelist requestHeaders to ensure map type (Traefik plugin is strict)

@@ -554,8 +554,8 @@ func TestStandaloneTLSOption(t *testing.T) {
 			wantWarning: "Traefik's default TLS options",
 		},
 		{
-			name:       "an original that names this service's mTLS option gets it on the copy",
-			routers:    withOptions(`"options":"mm-mtls-verify@http"`),
+			name:       "an original with the same enforcement gets it once on the copy",
+			routers:    strings.Replace(withOptions(`"options":"mm-mtls-verify@http"`), `["authelia"]`, `["res-1-mtlsauth@http","authelia"]`, 1),
 			statements: []string{globalMTLS, mtlsRes},
 			wantOption: mtlsVerifyOption,
 		},
@@ -619,8 +619,8 @@ func TestStandaloneTLSOption(t *testing.T) {
 			if option != tt.wantOption {
 				t.Errorf("the copy's TLS option = %q, want %q", option, tt.wantOption)
 			}
-			if tt.wantOption == mtlsVerifyOption && !strings.Contains(string(middlewares), "mtlsauth") {
-				t.Errorf("the copy has no mTLS middleware: %s", middlewares)
+			if tt.wantOption == mtlsVerifyOption && (strings.Count(string(middlewares), "mtlsauth") != 1 || config.HTTP.Middlewares["res-1-mtlsauth"] == nil) {
+				t.Errorf("expected a single shared mTLS middleware: %s", middlewares)
 			}
 		})
 	}

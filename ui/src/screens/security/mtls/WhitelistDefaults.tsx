@@ -13,35 +13,44 @@ import { ContentBlock } from '@/design-system/components/ContentBlock'
 import { Field } from '@/design-system/components/Field'
 import { Form } from '@/design-system/components/Form'
 import { Input } from '@/design-system/components/Input'
-import { NumberInput } from '@/design-system/components/NumberInput'
 import { TextArea } from '@/design-system/components/TextArea'
 import { formatHeaderLines, parseHeaderLines } from '@/lib/headers'
-import { parseList, parseStringMap, prettyStored } from '@/lib/json'
+import { parseStringMap, prettyStored } from '@/lib/json'
+import { parseMTLSRules } from '@/lib/mtlsPolicy'
 import { width } from '@/lib/widths'
 
 import { useChange } from '../../shared/useChange'
 
 export type DefaultsResult =
   | { ok: true; value: Defaults }
-  | { ok: false; problems: Problems<'rules' | 'request_headers'> }
+  | { ok: false; problems: Problems<'rules' | 'request_headers' | 'refresh_interval'> }
+
+type Draft = Omit<Defaults, 'refresh_interval'> & { refresh_interval: string }
 
 /**
  * Reads the form back into what the server stores: the rules as JSON text,
  * the headers written as Name: value lines turned into a JSON object.
  */
-export function readDefaults(draft: Defaults): DefaultsResult {
-  const rules = parseList(draft.rules)
+export function readDefaults(draft: Draft | Defaults): DefaultsResult {
+  const rules = parseMTLSRules(draft.rules)
   const headers = parseHeaderLines(draft.request_headers)
-  if (!rules.ok || !headers.ok) {
+  const seconds = String(draft.refresh_interval).trim()
+  const refreshOK = /^\d+$/.test(seconds) && Number(seconds) <= 9223372036
+  if (!rules.ok || !headers.ok || !refreshOK) {
     return {
       ok: false,
-      problems: { rules: rules.ok ? undefined : rules.error, request_headers: headers.ok ? undefined : headers.error },
+      problems: {
+        rules: rules.ok ? undefined : rules.error,
+        request_headers: headers.ok ? undefined : headers.error,
+        refresh_interval: refreshOK ? undefined : 'Enter a whole number of seconds from 0 to 9223372036.',
+      },
     }
   }
   return {
     ok: true,
     value: {
       ...draft,
+      refresh_interval: Number(seconds),
       rules: draft.rules.trim() === '' ? '' : JSON.stringify(rules.value),
       request_headers: Object.keys(headers.headers).length === 0 ? '' : JSON.stringify(headers.headers),
     },
@@ -49,8 +58,9 @@ export function readDefaults(draft: Defaults): DefaultsResult {
 }
 
 function DefaultsForm({ initial }: { initial: Defaults }) {
-  const [draft, setDraft] = useState<Defaults>({
+  const [draft, setDraft] = useState<Draft>({
     ...initial,
+    refresh_interval: String(initial.refresh_interval),
     rules: prettyStored(initial.rules, ''),
     request_headers: formatHeaderLines(parseStringMap(initial.request_headers)),
   })
@@ -60,8 +70,8 @@ function DefaultsForm({ initial }: { initial: Defaults }) {
     success: 'Default rules saved',
   })
   const set =
-    <K extends keyof Defaults>(key: K) =>
-    (value: Defaults[K]) => {
+    <K extends keyof Draft>(key: K) =>
+    (value: Draft[K]) => {
       setDraft((d) => ({ ...d, [key]: value }))
       problems.clear(key)
     }
@@ -105,8 +115,13 @@ function DefaultsForm({ initial }: { initial: Defaults }) {
         <Field name="default-reject" label="Message when refused">
           <Input className={width.full} value={draft.reject_message} onValueChange={set('reject_message')} />
         </Field>
-        <Field name="default-refresh" label="Refresh external data every, in seconds">
-          <NumberInput className={width.number} min={0} value={draft.refresh_interval} onValueChange={(v) => set('refresh_interval')(v ?? 0)} />
+        <Field
+          name="default-refresh"
+          label="Refresh external data every, in seconds"
+          description="Set to 0 to omit the refresh interval."
+          {...problems.field('refresh_interval')}
+        >
+          <Input className={width.number} inputMode="numeric" value={draft.refresh_interval} onValueChange={set('refresh_interval')} />
         </Field>
       </FieldRow>
       <Form.Actions>

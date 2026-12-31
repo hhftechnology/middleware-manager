@@ -197,6 +197,24 @@ describe('Resource security', () => {
     ])
   })
 
+  it('keeps invalid certificate policy values on the form without saving', async () => {
+    const { user, server } = renderApp(PATH, {
+      ...readyMTLS,
+      'GET /api/resources/app1-router': { body: makeResource({ mtls_enabled: true }) },
+    })
+    const form = await screen.findByRole('form', { name: 'Certificate rules' })
+    await user.click(within(form).getByRole('textbox', { name: 'Rules' }))
+    await user.paste('[{"type":"anyOf","rules":[{"type":"header","headers":{}}]}]')
+    await user.type(within(form).getByRole('textbox', { name: 'Refresh interval' }), 'abc')
+    await user.click(within(form).getByRole('textbox', { name: 'External data' }))
+    await user.paste('{"url":"http://policy.example.org"}')
+    await user.click(within(form).getByRole('button', { name: 'Save rules' }))
+    expect(await within(form).findByText(/at least one header/i)).toBeInTheDocument()
+    expect(within(form).getByText(/positive duration/i)).toBeInTheDocument()
+    expect(within(form).getByText(/https url/i)).toBeInTheDocument()
+    expect(server.writes()).toEqual([])
+  })
+
   it('saves certificate rules and checks every field first', async () => {
     const { user, server } = renderApp(PATH, {
       ...readyMTLS,
@@ -218,7 +236,7 @@ describe('Resource security', () => {
     expect(server.writes()).toEqual([])
 
     await user.clear(rules)
-    await user.paste('[{"type": "allowAll"}]')
+    await user.paste('[{"type": "ipRange","ranges":["192.0.2.0/24"]}]')
     await user.clear(within(form).getByRole('textbox', { name: 'External data' }))
     await user.type(within(form).getByRole('textbox', { name: 'Message when refused' }), 'No certificate')
     await user.click(within(form).getByRole('button', { name: 'Save rules' }))
@@ -228,7 +246,7 @@ describe('Resource security', () => {
         method: 'PUT',
         path: '/api/resources/app1-router/config/mtlswhitelist',
         body: {
-          rules: [{ type: 'allowAll' }],
+          rules: [{ type: 'ipRange', ranges: ['192.0.2.0/24'] }],
           request_headers: {},
           reject_message: 'No certificate',
           reject_code: 403,

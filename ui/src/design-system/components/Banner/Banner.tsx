@@ -163,17 +163,24 @@ export function Banner({
         <Icon icon={icon ?? TYPE_ICON[type]} size="base" />
       </div>
 
-      {/* min-w-0 lets a long unbroken word wrap instead of pushing the buttons out. */}
-      <div className="flex min-w-0 flex-1 flex-col px-2">
-        <p className="font-semibold">{title}</p>
-        {/*
-         * A div, not a p: callers pass lists and Text, which is itself a
-         * paragraph, and neither may sit inside one.
-         */}
-        {children && <div className="font-normal">{children}</div>}
-      </div>
+      {/*
+       * The action wraps under the text once the text would be narrower than
+       * basis-56, so on a phone a long message is not squeezed into a sliver
+       * beside it. gap-x-3 is the text's old 8px padding plus the root's 4px gap.
+       */}
+      <div className={cn('flex min-w-0 flex-1 flex-wrap items-start gap-x-3 gap-y-2', action ? 'pl-2' : 'px-2')}>
+        {/* min-w-0 lets a long unbroken word wrap instead of pushing the buttons out. */}
+        <div className="flex min-w-0 grow basis-56 flex-col">
+          <p className="font-semibold">{title}</p>
+          {/*
+           * A div, not a p: callers pass lists and Text, which is itself a
+           * paragraph, and neither may sit inside one.
+           */}
+          {children && <div className="font-normal">{children}</div>}
+        </div>
 
-      {action}
+        {action}
+      </div>
 
       {onDismiss && (
         <Button

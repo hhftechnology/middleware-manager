@@ -157,3 +157,45 @@ func (rw *ResourceWatcher) createNewResourceWithUUID(resource models.Resource, p
 func suppliesTLSDomains(sourceType string) bool {
 	return sourceType == string(models.TraefikAPI)
 }
+
+// Mirror gateway policy on newly stored roles and legacy partially enabled
+// gateways. Read and write in one transaction so a concurrent disable wins.
+func (rw *ResourceWatcher) syncGatewayMTLS() error {
+	return rw.db.WithTransaction(func(tx *sql.Tx) error {
+		rows, err := tx.Query(`SELECT id,COALESCE(pangolin_router_id,id),status,COALESCE(mtls_enabled,0)
+			FROM resources WHERE source_type='pangolin' AND COALESCE(pangolin_router_id,id) LIKE 'bg-r%'`)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		protected := map[string]bool{}
+		pending := map[string]string{}
+		for rows.Next() {
+			var id, router, status string
+			var on bool
+			if err := rows.Scan(&id, &router, &status, &on); err != nil {
+				return err
+			}
+			group, ok := models.ClassifyRouter(string(models.PangolinAPI), router)
+			if !ok {
+				continue
+			}
+			if on {
+				protected[group.Key] = true
+			} else if status == "active" {
+				pending[id] = group.Key
+			}
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for id, key := range pending {
+			if protected[key] {
+				if _, err := tx.Exec("UPDATE resources SET mtls_enabled=1,tls_hardening_enabled=0,updated_at=? WHERE id=?", time.Now(), id); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}

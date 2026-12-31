@@ -99,6 +99,7 @@ var wantRoutes = []route{
 	{"POST", "/api/traefik-config/invalidate"},
 	{"POST", "/api/v1/traefik-config/invalidate"},
 	{"PUT", "/api/datasource/{name}"},
+	{"PUT", "/api/browser-gateways/{gatewayId}/mtls"},
 	{"PUT", "/api/datasource/active"},
 	{"PUT", "/api/middlewares/{id}"},
 	{"PUT", "/api/mtls/clients/{id}/revoke"},

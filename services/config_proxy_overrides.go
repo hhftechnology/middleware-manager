@@ -123,7 +123,7 @@ func (cp *ConfigProxy) applyResourceOverrides(config *ProxiedTraefikConfig, stat
 			// Avoid duplicates
 			found := false
 			for _, nm := range newMiddlewares {
-				if em == nm {
+				if em == nm || (ownRouter && nm == resourceMTLSName(resource.ID) && em == nm+"@http") {
 					found = true
 					break
 				}
@@ -256,7 +256,7 @@ func resourceMTLSMiddleware(resource *resourceData, mtlsCfg *mtlsConfigData, not
 	// left blank, would reach Traefik as an empty string and disable the route.
 	dropEmptyPluginValues(pluginConfig)
 
-	middlewareName := util.TraefikObjectName(fmt.Sprintf("%s-mtlsauth", resource.ID))
+	middlewareName := resourceMTLSName(resource.ID)
 	return middlewareName, map[string]interface{}{
 		"plugin": map[string]interface{}{
 			"mtlswhitelist": pluginConfig,

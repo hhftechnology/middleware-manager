@@ -176,6 +176,9 @@ func (cg *CertGenerator) readConfig(tx *sql.Tx) (*models.MTLSConfig, error) {
 
 // EnableMTLS enables mTLS globally
 func (cg *CertGenerator) EnableMTLS() error {
+	cg.mu.Lock()
+	defer cg.mu.Unlock()
+
 	// Check if CA exists
 	config, err := cg.GetConfig()
 	if err != nil {
@@ -185,16 +188,17 @@ func (cg *CertGenerator) EnableMTLS() error {
 		return fmt.Errorf("cannot enable mTLS: CA not configured")
 	}
 
-	_, err = cg.db.Exec(`UPDATE mtls_config SET enabled = 1, updated_at = ? WHERE id = 1`, time.Now())
+	result, err := cg.db.Exec(`UPDATE mtls_config SET enabled = 1, updated_at = ? WHERE id = 1 AND ca_cert = ?`, time.Now(), config.CACert)
 	if err != nil {
 		return fmt.Errorf("failed to enable mTLS: %w", err)
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return errors.New("failed to enable mTLS: the certificate authority changed")
 	}
 
 	// Ensure CA cert is written to filesystem. A CA saved by an earlier
 	// release points at ca/ca.crt; it is moved to the file named after its
 	// content, matched on the CA so one replaced meanwhile keeps its own path.
-	cg.mu.Lock()
-	defer cg.mu.Unlock()
 	if err := cg.publishTrustLocked(); err != nil {
 		// A database failure leaves the saved path wrong, so it is reported;
 		// a file that could not be written is tried again on the next save.
@@ -219,6 +223,22 @@ func (cg *CertGenerator) DisableMTLS() error {
 	return nil
 }
 
+// ErrCAInUse prevents deletion or replacement of a protected resource's trust anchor.
+var ErrCAInUse = errors.New("resources still have mutual TLS enabled")
+
+// Check in the transaction that would discard the CA and its revocations.
+// A disabled router can return with its policy intact, even after a global pause.
+func requireUnusedCA(tx *sql.Tx) error {
+	var inUse bool
+	if err := tx.QueryRow(`SELECT EXISTS (SELECT 1 FROM resources WHERE mtls_enabled != 0)`).Scan(&inUse); err != nil {
+		return fmt.Errorf("failed to check resources using mutual TLS: %w", err)
+	}
+	if inUse {
+		return ErrCAInUse
+	}
+	return nil
+}
+
 // DeleteCA removes the CA and all client certificates, and the CA and CRL
 // files it wrote for Traefik. A trust file left on disk would let anything
 // that still names it, such as a hand-written Traefik file or a second
@@ -226,13 +246,15 @@ func (cg *CertGenerator) DisableMTLS() error {
 func (cg *CertGenerator) DeleteCA() error {
 	cg.mu.Lock()
 	defer cg.mu.Unlock()
-	cg.crlPEM = nil
 
 	tx, err := cg.db.Begin()
 	if err != nil {
 		return fmt.Errorf("failed to begin transaction: %w", err)
 	}
 	defer tx.Rollback()
+	if err := requireUnusedCA(tx); err != nil {
+		return err
+	}
 
 	var basePath, retired, caCert, rootCert, prevCert, retiredCAs, filesLeft sql.NullString
 	if err := tx.QueryRow(`SELECT certs_base_path, retired_certs_paths, ca_cert, ca_root_cert, previous_ca_cert, retired_ca_certs, ca_files_left FROM mtls_config WHERE id = 1`).Scan(&basePath, &retired, &caCert, &rootCert, &prevCert, &retiredCAs, &filesLeft); err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -295,6 +317,7 @@ func (cg *CertGenerator) DeleteCA() error {
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("failed to commit transaction: %w", err)
 	}
+	cg.crlPEM = nil
 
 	// The database is what counts: a file that cannot be removed does not
 	// undo the delete, but it is reported to the caller and its folder stays

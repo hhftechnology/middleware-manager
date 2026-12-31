@@ -34,6 +34,7 @@ it('keeps manual cleanup paths visible after the authority goes away, without of
   const user = userEvent.setup()
   await user.click(screen.getByRole('button', { name: 'Delete certificate authority' }))
   const dialog = await screen.findByRole('alertdialog', { name: 'Delete the certificate authority?' })
+  expect(dialog).toHaveAccessibleDescription(/mutual TLS.*disabled resources/i)
   await user.click(within(dialog).getByRole('button', { name: 'Delete certificate authority' }))
   await screen.findByRole('list', { name: 'Folders requiring manual cleanup' })
 

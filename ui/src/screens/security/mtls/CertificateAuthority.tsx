@@ -251,12 +251,12 @@ function ExistingAuthority({ config, reportCleanup }: { config: MTLSConfig; repo
       {config.previous_ca_until ? null : <RolloverForm config={config} />}
       <DangerRow
         title="Delete the certificate authority"
-        description="Every client certificate it signed stops working until you make a new one."
+        description="Deletion removes all client certificates. To switch authorities while keeping resources protected, use Replace certificate authority."
         action={
           <ConfirmAction
             trigger={<Button appearance="destructive">Delete certificate authority</Button>}
             title="Delete the certificate authority?"
-            description="Every client certificate it signed stops working, and resources with mutual TLS refuse all visitors until you make a new one. This cannot be undone."
+            description="You cannot delete this authority while any resource has mutual TLS enabled, including disabled resources. Deletion permanently removes the authority and all client certificates."
             actionLabel="Delete certificate authority"
             onConfirm={() => remove.mutateAsync(undefined)}
           />

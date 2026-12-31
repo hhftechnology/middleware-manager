@@ -156,6 +156,7 @@ func NewServer(dbWrapper *database.DB, config ServerConfig, configManager *servi
 	mtlsHandler.StaticConfigPath = pluginHandler.CurrentStaticConfigPath
 	if configManager != nil {
 		mtlsHandler.Sources = configManager
+		configHandler.Sources = configManager
 	}
 	mtlsHandler.CertGenerator.SetCertsRoot(config.MTLSCertsRoot)
 	mtlsHandler.CertGenerator.SetKeyPassphrase(config.MTLSKeyPassphrase)
@@ -267,6 +268,7 @@ func (s *Server) setupRoutes(uiPath, providerToken string) {
 	s.handle(http.MethodDelete, "/api/resources/{id}/middlewares/{middlewareId}", s.resourceHandler.RemoveMiddleware)
 
 	// Every router of one Pangolin browser gateway at once
+	s.handle(http.MethodPut, "/api/browser-gateways/{gatewayId}/mtls", s.configHandler.UpdateGatewayMTLS)
 	s.handle(http.MethodPost, "/api/browser-gateways/{gatewayId}/middlewares", s.resourceHandler.AssignGatewayMiddleware)
 	s.handle(http.MethodDelete, "/api/browser-gateways/{gatewayId}/middlewares/{middlewareId}", s.resourceHandler.RemoveGatewayMiddleware)
 	s.handle(http.MethodPost, "/api/browser-gateways/{gatewayId}/external-middlewares", s.resourceHandler.AssignGatewayExternalMiddleware)

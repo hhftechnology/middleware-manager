@@ -250,7 +250,9 @@ export const cell = tv({
     },
 
     textOverflow: {
-      wrap: { text: 'whitespace-normal' },
+      // An unbroken name (a router, a rule) breaks anywhere: under table-fixed
+      // the column does not grow for it, and it would paint over its neighbours.
+      wrap: { text: 'whitespace-normal wrap-anywhere' },
       truncate: { text: 'truncate' },
     },
 

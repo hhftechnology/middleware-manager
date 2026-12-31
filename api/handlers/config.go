@@ -17,7 +17,8 @@ import (
 // follows the same three steps: check the id and the body, check that the
 // resource exists and is not disabled, then write the columns in one statement.
 type ConfigHandler struct {
-	DB *sql.DB
+	DB      *sql.DB
+	Sources DataSources
 }
 
 // NewConfigHandler creates a new config handler
@@ -168,61 +169,36 @@ func (h *ConfigHandler) UpdateTCPConfig(w http.ResponseWriter, r *http.Request) 
 	})
 }
 
-// UpdateMTLSConfig turns mTLS on or off for a resource. Turning it on needs
-// global mTLS, and turns TLS hardening off because mTLS already includes it.
+// UpdateMTLSConfig also accepts a gateway child for older callers. TLS is
+// negotiated before path routing, so changing one child changes its gateway.
 func (h *ConfigHandler) UpdateMTLSConfig(w http.ResponseWriter, r *http.Request) {
 	var input struct {
-		MTLSEnabled bool `json:"mtls_enabled"`
+		MTLSEnabled *bool `json:"mtls_enabled"`
 	}
 	id, ok := h.bindResourceUpdate(w, r, &input)
 	if !ok {
 		return
 	}
 
-	if !input.MTLSEnabled {
-		if !h.updateResource(w, r, id, "mtls_enabled = 0", "Failed to update mTLS configuration") {
-			return
-		}
-		logResourceUpdate(w, r, id, "mtls")
-		httpjson.Write(w, http.StatusOK, map[string]interface{}{"id": id, "mtls_enabled": false})
+	if input.MTLSEnabled == nil {
+		ResponseWithError(w, r, http.StatusBadRequest, "mtls_enabled is required.")
 		return
 	}
-
-	var globalEnabled int
-	err := h.DB.QueryRowContext(r.Context(), "SELECT enabled FROM mtls_config WHERE id = 1").Scan(&globalEnabled)
-	if err != nil {
-		ResponseWithErrorFor(w, r, http.StatusInternalServerError, "Failed to check mTLS status", err)
+	if !h.checkStandaloneMTLS(w, r, id, *input.MTLSEnabled) {
 		return
 	}
-	if globalEnabled != 1 {
-		ResponseWithError(w, r, http.StatusBadRequest, "Cannot enable mTLS on resource: global mTLS is not enabled")
-		return
-	}
-	if !h.updateResource(w, r, id, "mtls_enabled = 1, tls_hardening_enabled = 0", "Failed to update mTLS configuration") {
-		return
-	}
-
-	logResourceUpdate(w, r, id, "mtls")
-	httpjson.Write(w, http.StatusOK, map[string]interface{}{
-		"id":                    id,
-		"mtls_enabled":          true,
-		"tls_hardening_enabled": false,
-		"message":               "mTLS enabled. TLS hardening automatically disabled (mTLS includes TLS hardening).",
-	})
+	h.changeMTLS(w, r, id, 0, *input.MTLSEnabled, "")
 }
 
 // UpdateMTLSWhitelistConfig updates per-resource mtlswhitelist plugin configuration
 func (h *ConfigHandler) UpdateMTLSWhitelistConfig(w http.ResponseWriter, r *http.Request) {
-	var input struct {
-		Rules           []interface{}          `json:"rules"`
-		RequestHeaders  map[string]string      `json:"request_headers"`
-		RejectMessage   string                 `json:"reject_message"`
-		RejectCode      *int                   `json:"reject_code"`
-		RefreshInterval string                 `json:"refresh_interval"`
-		ExternalData    map[string]interface{} `json:"external_data"`
-	}
+	var input mtlsWhitelistInput
 	id, ok := h.bindResourceUpdate(w, r, &input)
 	if !ok {
+		return
+	}
+	if err := input.validate(); err != nil {
+		ResponseWithError(w, r, http.StatusBadRequest, err.Error())
 		return
 	}
 

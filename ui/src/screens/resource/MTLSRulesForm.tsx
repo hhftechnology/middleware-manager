@@ -14,7 +14,8 @@ import { Input } from '@/design-system/components/Input'
 import { NumberInput } from '@/design-system/components/NumberInput'
 import { TextArea } from '@/design-system/components/TextArea'
 import { formatHeaderLines, parseHeaderLines } from '@/lib/headers'
-import { parseList, parseObject, parseStringMap, prettyStored } from '@/lib/json'
+import { parseStringMap, prettyStored } from '@/lib/json'
+import { parseMTLSExternal, parseMTLSRules, validMTLSRefresh } from '@/lib/mtlsPolicy'
 import { width } from '@/lib/widths'
 
 import { useChange } from '../shared/useChange'
@@ -30,7 +31,7 @@ interface Draft {
 
 export type DraftResult =
   | { ok: true; input: MTLSWhitelistInput }
-  | { ok: false; problems: Problems<'rules' | 'headers' | 'external'> }
+  | { ok: false; problems: Problems<'rules' | 'headers' | 'external' | 'refresh'> }
 
 export function draftFrom(resource: Resource): Draft {
   return {
@@ -45,16 +46,18 @@ export function draftFrom(resource: Resource): Draft {
 
 /** Checks every field at once, so a person sees all that needs fixing in one go. */
 export function readDraft(draft: Draft): DraftResult {
-  const rules = parseList(draft.rules)
+  const rules = parseMTLSRules(draft.rules)
   const headers = parseHeaderLines(draft.headers)
-  const external = parseObject(draft.external)
-  if (!rules.ok || !headers.ok || !external.ok) {
+  const external = parseMTLSExternal(draft.external)
+  const refreshOK = validMTLSRefresh(draft.refresh)
+  if (!rules.ok || !headers.ok || !external.ok || !refreshOK) {
     return {
       ok: false,
       problems: {
         rules: rules.ok ? undefined : rules.error,
         headers: headers.ok ? undefined : headers.error,
         external: external.ok ? undefined : external.error,
+        refresh: refreshOK ? undefined : 'Enter a positive duration such as 30s or 5m, or leave it blank.',
       },
     }
   }
@@ -113,7 +116,7 @@ export function MTLSRulesForm({ resource, locked }: { resource: Resource; locked
           <Field
             name="mtls-rules"
             label="Rules"
-            description="A JSON list of mtlswhitelist rules, such as allowed IP ranges or certificate fields. Leave empty to use the shared defaults."
+            description="A JSON list of header, ipRange, allOf, anyOf or noneOf rules. Leave empty to use the shared defaults."
             {...problems.field('rules')}
           >
             <TextArea
@@ -156,13 +159,14 @@ export function MTLSRulesForm({ resource, locked }: { resource: Resource; locked
             name="mtls-refresh"
             label="Refresh interval"
             description="How often external data is fetched again, such as 30m. Leave empty for the default."
+            {...problems.field('refresh')}
           >
             <Input className={width.number} value={draft.refresh} onValueChange={set('refresh')} disabled={locked} />
           </Field>
           <Field
             name="mtls-external"
             label="External data"
-            description="A JSON object that points the rules at a list kept elsewhere. Leave empty if you do not use one."
+            description="A JSON object with an HTTPS policy endpoint in the url field. Leave empty if you do not use one."
             {...problems.field('external')}
           >
             <TextArea

@@ -168,8 +168,8 @@ func (cg *CertGenerator) storedCertsDir() (string, string, error) {
 	return dir, stored.String, err
 }
 
-// beforeCASaved runs between writing a new CA's file and saving the CA. Tests
-// set it to change the database at that moment.
+// beforeCASaved lets tests change the database after the folder is chosen
+// but before the transaction that saves the CA.
 var beforeCASaved = func() {}
 
 // generateCA makes the CA. With fixed set it is made in basePath; otherwise
@@ -198,17 +198,6 @@ func (cg *CertGenerator) generateCA(req models.CreateCARequest, basePath string,
 		}
 	}
 
-	// The CA file holds the root and the intermediate, and is named after
-	// its content, so a new CA gives Traefik a new path and a running Traefik
-	// loads it; see caFileName.
-	bundle := caBundle(string(pair.rootPEM), string(pair.issuerPEM))
-	// The file is written before anything is saved: a new CA clears the
-	// revoked list, and a CA whose file Traefik cannot read would leave the
-	// old CA trusted with nothing it revoked still refused.
-	certPath, err := cg.stageCA(basePath, []byte(bundle))
-	if err != nil {
-		return nil, fmt.Errorf("the CA certificate could not be written for Traefik, so nothing was changed: %w", err)
-	}
 	beforeCASaved()
 	now := time.Now()
 	notAfter := pair.notAfter
@@ -218,7 +207,6 @@ func (cg *CertGenerator) generateCA(req models.CreateCARequest, basePath string,
 		Enabled:       false,
 		CACert:        string(pair.issuerPEM),
 		CAKey:         issuerKey,
-		CACertPath:    certPath,
 		CASubject:     pair.subject,
 		CAExpiry:      &notAfter,
 		CertsBasePath: basePath,
@@ -244,7 +232,17 @@ func (cg *CertGenerator) generateCA(req models.CreateCARequest, basePath string,
 	}
 	pending := parseFilesLeft(filesLeft.String)
 	if oldCert.String != "" {
+		if err := requireUnusedCA(tx); err != nil {
+			return nil, err
+		}
 		pending = filesLeftFor(pending, withRetiredPath(parseRetiredPaths(retired.String), oldBase.String, ""), identityOf(oldCert.String, oldRoot.String, oldPrev.String, retiredCAs.String))
+	}
+	// Stage the content-addressed bundle only after checking for protected
+	// resources, and before saving the CA and clearing the revoked list.
+	bundle := caBundle(string(pair.rootPEM), string(pair.issuerPEM))
+	config.CACertPath, err = cg.stageCA(basePath, []byte(bundle))
+	if err != nil {
+		return nil, fmt.Errorf("the CA certificate could not be written for Traefik, so nothing was changed: %w", err)
 	}
 	result, err := tx.Exec(`
 		UPDATE mtls_config SET

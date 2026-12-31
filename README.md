@@ -159,9 +159,19 @@ middleware-manager:
 
 In this mode Middleware Manager reads the routers Traefik runs from `TRAEFIK_API_URL` and never contacts Pangolin. For each resource you give a middleware, a custom service, headers or a TLS setting, it serves a copy of that resource's router named `<router>-auth`, with the original's own middlewares kept and your additions applied, at one priority step above the original so it takes the traffic. Every middleware and service you create is also served on its own, so a router in your Docker labels or files can use it as `name@http`.
 
-Mutual TLS and hardened TLS need one more step in this mode. Traefik picks a host's TLS options during the handshake, before router priority counts, so the copy and the original router must name the same option, or Traefik falls back to its defaults and asks for no client certificate. Set `tls.options` on the original router to `mm-mtls-verify@http` (or `mm-tls-hardened@http` for hardening alone), for example with the label `traefik.http.routers.<router>.tls.options=mm-mtls-verify@http`. Until it does, the setting is not applied and `/api/traefik-config/status` explains why with `standalone_tls_option`.
+**Standalone mTLS migration required.** Traefik can fall back to the original router whenever a higher-priority copy fails. The TLS option alone allows a missing client certificate. Put the same client check on the original **before upgrading** or enabling a resource. Schedule a maintenance window. A reference to a middleware that has not been published yet will temporarily disable the route.
 
-Standalone mode is partial in 5.0.0 and will be completed in 5.1.
+1. Sync the router and copy the resource ID from its Security tab. Install the supported plugin and configure the CA as described below.
+2. In the original file or Docker labels, set both references together. Replace the placeholders, retain any existing middlewares after the guard, and cover every HTTPS route for the hostname. Keep plain HTTP limited to redirects.
+
+   ```yaml
+   labels:
+     - "traefik.http.routers.<router>.tls.options=mm-mtls-verify@http"
+     - "traefik.http.routers.<router>.middlewares=<resource-id>-mtlsauth@http,<existing-middlewares>"
+   ```
+
+3. Enable mutual TLS on the resource. Verify both routers in Traefik and test with and without a client certificate. A missing or incorrect guard on an original referencing the shared option causes Middleware Manager to withhold that option **for all standalone consumers** until corrected. Check `standalone_tls_option` in `/api/traefik-config/status`. Middleware Manager cannot modify routes in your own providers. Removing the references outside the app can expose the origin immediately.
+4. To intentionally return to ordinary HTTPS, remove both references together in the original configuration first. Then disable the resource or global setting. The app refuses changes that would leave the original depending on removed definitions. Hardening alone uses `mm-tls-hardened@http`.
 
 </details>
 
@@ -530,7 +540,11 @@ The menu folds into a sheet on small screens, and on a desktop the rail collapse
 2. Set `MTLS_CA_KEY_PASSPHRASE_FILE` (or `MTLS_CA_KEY_PASSPHRASE`) on the Middleware Manager container, so the authority's private keys are stored encrypted. Middleware Manager reads it only when it starts, so recreate the container before you create the authority (with Compose, `docker compose up -d middleware-manager`). A key created before that is stored unencrypted.
 3. In **Security**, **Mutual TLS**: set the certificate folder (inside `MTLS_CERTS_ROOT`, and mounted into Traefik at the same path), create the certificate authority, then turn mutual TLS on.
 4. Create a client certificate for each device and download its `.p12` file. Each file downloads once, and Middleware Manager then forgets its private key, so keep the file; a lost one is replaced by creating a new client certificate. Import it as shown in [Importing a client certificate](#importing-a-client-certificate).
-5. On the resource's **Security** tab, turn **Mutual TLS** on. A request without a certificate from your authority gets your refusal message instead of the site.
+5. In standalone mode configure both references on the original router first. On the resource's **Security** tab, turn **Mutual TLS** on. For a Pangolin browser gateway, review the affected routers before applying. The change covers the entire gateway, including returning roles. Pangolin's own mutual TLS takes precedence.
+
+Use a nonnegative number of seconds for the shared refresh interval (zero omits it). A resource accepts a positive duration such as `30s` or `5m`, or a blank value to inherit. External policy URLs require HTTPS without embedded credentials. Saving checks syntax. Traefik still needs to be able to reach the policy server.
+
+Use rollover to change a live CA. Deletion and replacement are blocked while any resource still has mutual TLS selected, including disabled resources and those paused with the global switch. Clear those assignments explicitly before retiring the CA. If an earlier version already deleted the CA, keep affected hosts offline until you recreate it, issue replacement clients, explicitly re-enable global mutual TLS and verify access.
 
 ### Revoking client certificates
 
@@ -837,7 +851,8 @@ Keeping certificates safe:
   - `pangolin_mtls`: Pangolin's own mutual TLS covers the resource, so Middleware Manager leaves its TLS as Pangolin set it.
   - `upstream_tls_options`: Pangolin already chose TLS options for the router.
   - `router_without_tls`: the router does not use TLS, so there is nothing to harden.
-  - `standalone_tls_option`: with the Traefik API as the data source, the router Traefik already runs for the host names other TLS options than mutual TLS or hardening needs. Traefik picks a host's TLS options before router priority counts, so different options on the copy would make it fall back to its defaults and ask for no client certificate. Set `tls.options` on that router to `mm-mtls-verify@http` (or `mm-tls-hardened@http`) and the setting applies at the next refresh.
+  - `standalone_tls_option` means an original router needs attention. For mutual TLS, set both `tls.options=mm-mtls-verify@http` and the first middleware `<resource-id>-mtlsauth@http` on the original. For hardening alone use `mm-tls-hardened@http`.
+  - `gateway_mtls_held`: mutual TLS is on for a browser gateway but cannot cover all of its routers, for example because one does not use TLS or another router serves the same host with other TLS options. The gateway is not served, rather than served open; other sites are not affected.
   - `name_in_use`: Pangolin already declares an object with that name.
   - `file_provider_reference`: a chain names a member with `@file` while file output is off.
   - `entrypoint_duplicate`: every entry point of the router already adds that middleware, as Traefik confirmed, so it is not added to the router a second time.

@@ -23,7 +23,10 @@ const (
 	warnFileReference    = "file_provider_reference"
 	// A router came back from Pangolin and more than one stored resource
 	// with policies could be its own, so it is not served.
-	warnReturningHeld    = "returning_router_held"
+	warnReturningHeld = "returning_router_held"
+	// A gateway asked for mutual TLS that cannot cover all of its routers,
+	// so none of them is served.
+	warnGatewayHeld      = "gateway_mtls_held"
 	objectKindMiddleware = "middleware"
 	objectKindService    = "service"
 	objectKindTLSOption  = "TLS option"

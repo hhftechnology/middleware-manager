@@ -18,7 +18,8 @@ import (
 // serves a copy of the router, under its own name and one priority step above
 // the original, with those changes made. Traefik then sends the host's traffic
 // to the copy, and the original stays as it was, so removing the copy hands
-// the traffic straight back.
+// the traffic straight back. For mTLS the original must enforce the very
+// same policy independently of that priority decision.
 
 // standaloneRouterSuffix ends the name of every router this service serves in
 // standalone mode. It is the suffix the file generator of earlier releases gave
@@ -215,10 +216,12 @@ func (cp *ConfigProxy) standaloneBaseConfig(ctx context.Context, ds models.DataS
 		return config, owned, nil
 	}
 
-	running, err := runningRoutersByID(ctx, ds)
+	originals, err := standaloneOriginals(ctx, ds)
 	if err != nil {
 		return nil, nil, err
 	}
+	running := runningRoutersByID(originals)
+	config.unsafeOrigins = unsafeMTLSOrigins(originals, resources)
 
 	for _, resource := range wanting {
 		key, router := cp.findRouterByPangolinID(running, resource.PangolinRouterID)
@@ -246,12 +249,9 @@ func (cp *ConfigProxy) standaloneBaseConfig(ctx context.Context, ds models.DataS
 	return config, owned, nil
 }
 
-// runningRoutersByID reads the routers Traefik is running and keys them by
-// the id a resource stores for its router, the name without its provider.
-// Traefik's internal routers and this service's own copies are left out. When
-// two providers run routers of the same name, the first by full name is kept,
-// so the choice is the same on every poll.
-func runningRoutersByID(ctx context.Context, ds models.DataSourceConfig) (map[string]interface{}, error) {
+// standaloneOriginals retains duplicate names across providers so a check
+// of references to the shared TLS option cannot overlook one of them.
+func standaloneOriginals(ctx context.Context, ds models.DataSourceConfig) ([]map[string]interface{}, error) {
 	routers, err := NewTraefikFetcher(ds).RunningHTTPRouters(ctx)
 	if err != nil {
 		return nil, err
@@ -270,7 +270,7 @@ func runningRoutersByID(ctx context.Context, ds models.DataSourceConfig) (map[st
 		b, _ := routers[j]["name"].(string)
 		return a < b
 	})
-	byID := make(map[string]interface{}, len(routers))
+	originals := routers[:0]
 	for _, router := range routers {
 		name, _ := router["name"].(string)
 		provider, _ := router["provider"].(string)
@@ -280,13 +280,23 @@ func runningRoutersByID(ctx context.Context, ds models.DataSourceConfig) (map[st
 		if _, ok := own[name]; ok {
 			continue
 		}
+		originals = append(originals, router)
+	}
+	return originals, nil
+}
+
+// When names coincide, keep the first by full name for copying.
+func runningRoutersByID(routers []map[string]interface{}) map[string]interface{} {
+	byID := make(map[string]interface{}, len(routers))
+	for _, router := range routers {
+		name, _ := router["name"].(string)
 		id := util.NormalizeID(name)
 		if _, taken := byID[id]; taken {
 			continue
 		}
 		byID[id] = router
 	}
-	return byID, nil
+	return byID
 }
 
 // dropUnchangedRouters removes each copy the merge left as it was built: a

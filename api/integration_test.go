@@ -235,6 +235,7 @@ func walk() []call {
 			keep: gatewayChanged(3)},
 		{route: "DELETE /api/browser-gateways/{gatewayId}/external-middlewares/{name}", path: "/api/browser-gateways/9/external-middlewares/walk@file", want: ok,
 			keep: gatewayChanged(3)},
+		{route: "PUT /api/browser-gateways/{gatewayId}/mtls", path: "/api/browser-gateways/9/mtls", body: `{"mtls_enabled":false}`, want: ok},
 		{route: "GET /api/resources/{id}/external-middlewares", path: "/api/resources/{res}/external-middlewares", want: ok},
 		{route: "POST /api/resources/{id}/external-middlewares", path: "/api/resources/{res}/external-middlewares", body: `{"middleware_name":"walk@file","priority":100}`, want: ok},
 		{route: "DELETE /api/resources/{id}/external-middlewares/{name}", path: "/api/resources/{res}/external-middlewares/walk@file", want: ok},

@@ -40,8 +40,8 @@ func TestMTLSHandler_RevocationAndRollover(t *testing.T) {
 	}
 
 	revoked := wantStatus(t, call(t, handler.RevokeClient, http.MethodPut, "/api/mtls/clients/"+id+"/revoke", "", params("id", id)), http.StatusOK)
-	if revoked["supported"] != true || revoked["message"] != RevokedEnforced {
-		t.Errorf("revoke = %v, want the plugin reported as able to refuse it", revoked)
+	if revoked["supported"] != true || !strings.HasPrefix(revoked["message"].(string), RevokedUnconfirmed) {
+		t.Errorf("revoke = %v, want support without confirmation from Traefik", revoked)
 	}
 	// No Traefik answered, so nothing confirms the revocation is loaded.
 	if revoked["enforced"] != false || revoked["state"] == services.RevocationEnforced {
